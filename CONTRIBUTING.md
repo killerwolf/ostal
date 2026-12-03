@@ -5,7 +5,7 @@ rapports de bugs, idées et propositions de modification sont les bienvenus.
 
 ## Signaler un problème ou proposer une idée
 
-Ouvrez une [issue](https://github.com/killerwolf/matter-home-desktop/issues) en précisant :
+Ouvrez une [issue](https://github.com/killerwolf/ostal/issues) en précisant :
 la version de macOS, les appareils concernés (marque, modèle, Thread ou Wi-Fi), ce que vous
 avez fait, ce qui s'est passé, et les journaux utiles
 (`RUST_LOG=debug ./target/release/ostal`).

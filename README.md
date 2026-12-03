@@ -5,8 +5,8 @@
   </picture>
 </h1>
 
-[![Build](https://github.com/killerwolf/matter-home-desktop/actions/workflows/release.yml/badge.svg)](https://github.com/killerwolf/matter-home-desktop/actions/workflows/release.yml)
-[![Dernière version](https://img.shields.io/github/v/release/killerwolf/matter-home-desktop)](https://github.com/killerwolf/matter-home-desktop/releases/latest)
+[![Build](https://github.com/killerwolf/ostal/actions/workflows/release.yml/badge.svg)](https://github.com/killerwolf/ostal/actions/workflows/release.yml)
+[![Dernière version](https://img.shields.io/github/v/release/killerwolf/ostal)](https://github.com/killerwolf/ostal/releases/latest)
 
 Pilote et observe vos appareils **Matter** (Thread ou Wi-Fi) déjà installés dans Apple Maison :
 mesures en direct, plan de la maison, automatisations. Il s'ajoute comme un contrôleur de plus.
@@ -89,10 +89,10 @@ encore été vérifiée avec une TaHoma réelle : les retours sont bienvenus.
 ## Installation
 
 Téléchargez la dernière version sur la
-[page des versions](https://github.com/killerwolf/matter-home-desktop/releases/latest) ;
+[page des versions](https://github.com/killerwolf/ostal/releases/latest) ;
 les nouveautés de chacune sont dans [CHANGELOG.md](CHANGELOG.md). (Cette adresse ne montre que les
 versions définitives : pour une pré-version, `-rc.1` par exemple, voir la
-[liste complète](https://github.com/killerwolf/matter-home-desktop/releases).) Deux fichiers, un par partie :
+[liste complète](https://github.com/killerwolf/ostal/releases).) Deux fichiers, un par partie :
 
 ### 1. Le serveur, sur le Mac qui reste allumé
 
@@ -167,7 +167,7 @@ Lancez le client et connectez-le à `https://127.0.0.1:8443`.
 Avec [Rust](https://rustup.rs) installé :
 
 ```bash
-git clone https://github.com/killerwolf/matter-home-desktop.git && cd matter-home-desktop
+git clone https://github.com/killerwolf/ostal.git && cd ostal
 ```
 
 ```bash

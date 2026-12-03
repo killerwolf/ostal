@@ -142,7 +142,7 @@ pub fn encrypt(ua_public: &[u8], auth: &[u8], plaintext: &[u8]) -> Result<Vec<u8
 
 /// Le `sub` du jeton : une adresse de contact du serveur d'application. Celle du projet, jamais
 /// celle de l'utilisateur (le service de push la voit).
-pub const VAPID_SUBJECT: &str = "https://github.com/killerwolf/matter-home-desktop";
+pub const VAPID_SUBJECT: &str = "https://github.com/killerwolf/ostal";
 /// Durée de validité d'un jeton (un neuf à chaque envoi). Le RFC 8292 accepte 24 h au plus.
 pub const VAPID_TTL_S: u64 = 3600;
 

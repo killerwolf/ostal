@@ -4,8 +4,9 @@ Ostal (anciennement Matter Home) est une domotique Matter locale pour Mac. Ses p
 (serveur axum et app web dans `crates/server/web`), `crates/server-app` (app de barre de menus
 « Ostal Server »), `crates/client` (app de bureau egui « Ostal »), `crates/protocol`,
 `crates/theme` et `crates/video`. Les couleurs viennent de `design/tokens.json` (voir
-`docs/design-system.md`). Le dossier du dépôt et le dépôt GitHub gardent l'ancien nom
-`matter-home-desktop` : c'est voulu.
+`docs/design-system.md`). Le dépôt GitHub s'appelle `killerwolf/ostal` ; le dossier local garde
+l'ancien nom `matter-home-desktop` : c'est voulu. Ne jamais recréer de dépôt GitHub
+`matter-home-desktop` : cela couperait les redirections.
 
 ## Le serveur de production tourne sur ce Mac
 

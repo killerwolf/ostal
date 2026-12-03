@@ -37,7 +37,7 @@ Le programme installé : /usr/local/bin/ostal-server
 Journal :              ~/Library/Logs/OstalServer/server.log
 
 Guide complet : docs/installation-serveur.md dans le dépôt
-https://github.com/killerwolf/matter-home-desktop
+https://github.com/killerwolf/ostal
 
 Plus simple : l'application « Ostal Server »
   Le fichier OstalServer-<version>-universal.dmg (même page de téléchargement) contient le

@@ -178,7 +178,7 @@ impl HelpPage {
             HelpPage::TailscaleDownload => "https://tailscale.com/download",
             HelpPage::AnthropicConsole => "https://console.anthropic.com",
             HelpPage::ShortcutsGuide => {
-                "https://github.com/killerwolf/matter-home-desktop/blob/main/docs/modes.md"
+                "https://github.com/killerwolf/ostal/blob/main/docs/modes.md"
             }
         }
     }
