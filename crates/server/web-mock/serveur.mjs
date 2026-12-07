@@ -38,6 +38,8 @@ export const SCENARIOS = {
   "commande-erreur": "Toute commande d'appareil est refusée (erreur 500).",
   meteo: "L'extension Météo a un relevé : « À l'extérieur » 8,4 °C, et sa courbe horaire sur 7 jours.",
   "sans-evenement": "Aucun événement de détection.",
+  energie: "L'extension Électricité (Linky) a 400 jours de relevés et la courbe de la veille : section « Électricité » de Maison, page Consommation.",
+  "energie-jeton-refuse": "Électricité : le jeton Conso API est refusé ; les relevés d'avant restent montrés.",
   "grande-maison": "Dix pièces (six de plus que la démo, chacune avec une lampe) : l'écran Maison défile, le grand titre se replie.",
 };
 
@@ -221,6 +223,7 @@ function seedState(scenario, nowMs = Date.now()) {
     weather: scenario === "meteo"
       ? { enabled: true, place: "Lyon", reading: { temperature: 8.4, humidity: 82, pressure: 1014, at: now - 600 }, failing: false, hourly: outsideHourly(now) }
       : { enabled: true, place: "Lyon", reading: null, failing: false },
+    energy: { electricity: seedElectricity(scenario, nowMs) },
     pushEnabled: true,
     pushSubs: [],
     connections: [
@@ -278,6 +281,47 @@ function outsideHourly(now) {
     out.push([now - k * 3600, Math.round((curveAt(OUTSIDE_DAY, h) + wobble) * 10) / 10]);
   }
   return out;
+}
+
+// La consommation d'électricité (GET /api/energy) : 400 jours jusqu'à la veille (date locale), plus en hiver, et
+// la courbe à la demi-heure des 7 derniers jours (nuit basse, pics le matin et le soir). Déterministe.
+const pad2 = (n) => String(n).padStart(2, "0");
+const localKey = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+function seedElectricity(scenario, nowMs) {
+  if (scenario !== "energie" && scenario !== "energie-jeton-refuse") {
+    return { enabled: false, state: "off", yesterday: null, daily: [], curve: [], last_ok: null, backfilling: false, curve_unavailable: false };
+  }
+  const today = new Date(nowMs);
+  today.setHours(12, 0, 0, 0);
+  const daily = [];
+  for (let k = 400; k >= 1; k--) {
+    const d = new Date(today);
+    d.setDate(d.getDate() - k);
+    const doy = Math.floor((d - new Date(d.getFullYear(), 0, 0)) / 86400000);
+    const kwh = 9 + 4.5 * Math.cos((2 * Math.PI * (doy - 15)) / 365) + 1.8 * Math.sin(k * 1.7) + 0.7 * Math.cos(k * 0.37);
+    daily.push([localKey(d), Math.round(kwh * 1000) / 1000]);
+  }
+  const midnight = new Date(nowMs);
+  midnight.setHours(0, 0, 0, 0);
+  const end = midnight.getTime() / 1000;
+  const bump = (h, c, w, a) => a * Math.exp(-(((h - c) / w) ** 2));
+  const curve = [];
+  for (let t = end - 7 * 86400; t < end; t += 1800) {
+    const h = new Date(t * 1000).getHours() + new Date(t * 1000).getMinutes() / 60 + 0.5;
+    const w = 180 + bump(h, 7.5, 1, 1400) + bump(h, 12.5, 1.2, 700) + bump(h, 19.5, 1.6, 2100) + 120 * Math.abs(Math.sin(t / 1800 * 0.9));
+    curve.push([t, Math.round(w) / 1000]);
+  }
+  const last = daily[daily.length - 1];
+  return {
+    enabled: true,
+    state: scenario === "energie" ? "ok" : "rejected",
+    yesterday: { date: last[0], kwh: last[1] },
+    daily,
+    curve,
+    last_ok: Math.floor(nowMs / 1000) - (scenario === "energie" ? 3 * 3600 : 3 * 86400),
+    backfilling: false,
+    curve_unavailable: false,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -453,12 +497,14 @@ export function start({ port = 0, scenario = "normal", quiet = true, web = WEB }
       return sendJson(res, 200, S.phones);
     }
     if (method === "GET" && pathname === "/api/weather") return sendJson(res, 200, S.weather);
+    if (method === "GET" && pathname === "/api/energy") return sendJson(res, 200, S.energy);
     if (method === "GET" && pathname === "/api/extensions") {
       return sendJson(res, 200, {
         extensions: [
           { id: "weather", name: "Météo extérieure", description: "La température dehors, relevée sur Open-Meteo.", disclosure: "Ostal appelle open-meteo.com avec le lieu choisi.", enabled: true, status: { place: S.weather.place, reading: S.weather.reading, failing: false } },
           { id: "somfy", name: "Volets Somfy", description: "Les volets RTS, par le cloud de Somfy.", disclosure: "Ostal appelle le cloud de Somfy avec le compte TaHoma.", enabled: false, status: { state: "off", devices: 0 } },
           { id: "bbox", name: "Bbox", description: "La présence par le Wi-Fi de la box.", disclosure: "Ostal interroge la box sur le réseau de la maison.", enabled: false, status: { state: "off", devices: 0 } },
+          { id: "linky", name: "Électricité (Linky)", description: "La consommation d'électricité de la veille, relevée chez Enedis.", disclosure: "Ostal interroge Conso API (conso.boris.sh) avec le jeton et le numéro de compteur, une fois par jour.", enabled: S.energy.electricity.enabled, status: { state: S.energy.electricity.state, yesterday: S.energy.electricity.yesterday, days: S.energy.electricity.daily.length, last_ok: S.energy.electricity.last_ok, backfilling: false, curve_unavailable: false } },
         ],
       });
     }

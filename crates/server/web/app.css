@@ -433,6 +433,8 @@ button.row:active, a.row:active { background-color: var(--color-state-hover); }
 .chart .grid { stroke: var(--color-line); stroke-width: 1; }
 .chart .line { fill: none; stroke: var(--series); stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: butt; }
 .chart .line.dash { stroke-dasharray: 6 4; }
+/* Les barres de Consommation : coins droits (charte v2), couleur de série 1, aucune bordure. */
+.chart .bar { fill: var(--series); stroke: none; }
 .chart .cursor { stroke: var(--color-text-secondary); stroke-width: 1.5; pointer-events: none; }
 /* « À l'extérieur » : la couleur de texte secondaire, jamais une couleur de pièce. */
 .s0 { --series: var(--color-text-secondary); }
@@ -626,6 +628,8 @@ button.ev:active { background-color: var(--color-state-hover); }
 }
 /* Un appareil qui ne répond plus : trait de 2 pt orange en haut de la section (jamais seul : le mot « Ne répond plus » est dans la rangée). */
 .room.alert { border-top: 2px solid var(--color-warn); }
+/* La section « Électricité » (extension Linky) : la bande d'en-tête des pièces, puis une rangée-lien de 45 (trait haut + 44). */
+.room.energy .energy-row { min-height: calc(var(--h-row) + 1px); border-top: var(--web-line) solid var(--color-line); }
 /* La bande d'en-tête (44 pt) en aplat « surface » ; une lampe allumée : l'aplat « allumée » (surface + 16 % de lueur), sans bord. */
 .room-head { min-height: var(--h-band); display: flex; flex-wrap: wrap; align-items: center; padding: 0; background: var(--color-surface); }
 .room.lit .room-head { background: color-mix(in srgb, var(--color-lueur) calc(var(--tile-on-tint-alpha) * 100%), var(--color-surface)); }

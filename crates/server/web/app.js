@@ -24,6 +24,8 @@ import { countValue, lastSeenShort, sortConnections, viaShort } from "./connecti
 import * as presence from "./presence.js";
 import * as agents from "./agents.js";
 import * as ext from "./extensions.js";
+import * as en from "./energie.js";
+import { barChart, lineChart } from "./charts.js";
 import { ANDROID_NOTE, SHORTCUT_NAMES, copyLater, installedValue, isAndroid, myTokens, originInfo, prepareShortcuts, prepareWidget, sinceText, tokenHere, widgetsValue } from "./widgets.js";
 
 const $ = (sel) => document.querySelector(sel);
@@ -44,6 +46,7 @@ const state = {
   lostAt: null, // la liaison perdue après avoir été établie : la ligne d'alerte « Plus de connexion à la maison »
   startedAt: null, // l'instant du démarrage (squelettes pendant 3 s, puis « Plus de connexion à la maison »)
   presence: null, // GET /api/presence/people : { people, auto_mode, box_link, updated_at } ; null : rien à montrer (pas de box, serveur plus ancien)
+  energy: null, // GET /api/energy : { electricity: { enabled, state, yesterday, daily, curve, … } } ; null : rien à montrer (serveur plus ancien)
   weather: null, // GET /api/weather : { enabled, place, reading: { temperature, humidity, pressure, at }, failing } ; null : rien à montrer (extension éteinte ou serveur plus ancien)
   phones: null, // GET /api/wifi/phones : { linked, box_link, mine, free } (noms seulement)
   requests: [], // GET /api/agent-requests : les demandes d'agents d'IA qui attendent mon accord (cartes de agents.js)
@@ -300,7 +303,26 @@ function startPresence() {
   clearInterval(presenceTimer);
   loadPresence();
   loadWeather();
-  presenceTimer = setInterval(() => { if (!document.hidden) { loadPresence(); loadWeather(); } }, 60_000);
+  loadEnergy();
+  presenceTimer = setInterval(() => { if (!document.hidden) { loadPresence(); loadWeather(); loadEnergy(); } }, 60_000);
+}
+
+/** Les consommations (GET /api/energy), pour la tuile « Électricité » et la page Consommation. Elles ne
+ *  changent qu'une fois par jour : relues au plus toutes les 10 minutes, et à l'ouverture de la page. Un
+ *  serveur plus ancien n'a pas la route : rien à montrer, sans erreur. */
+let energyAt = 0;
+async function loadEnergy(force = false) {
+  if (!api.hasToken()) return;
+  if (!force && Date.now() - energyAt < 10 * 60_000) return;
+  energyAt = Date.now();
+  try {
+    state.energy = await api.request("GET", "/api/energy");
+  } catch (error) {
+    if (en.isMissingRoute(error)) state.energy = null;
+    else energyAt = 0; // réseau coupé : on réessaie au prochain tour, en gardant ce qu'on savait
+  }
+  scheduleRender(false);
+  if (energyUi.open) renderEnergySheet();
 }
 
 /** La météo extérieure (GET /api/weather), pour l'étiquette du plan : en même temps que la présence. */
@@ -320,6 +342,8 @@ function stopPresence() {
   presenceTimer = null;
   state.presence = null;
   state.weather = null;
+  state.energy = null;
+  energyAt = 0;
   state.phones = null;
   closePhonePick();
 }
@@ -927,6 +951,11 @@ function renderDevices() {
       section.classList.add("bridges");
       rooms.appendChild(section);
     }
+    // La section « Électricité » (extension Linky) : en fin de liste, seulement quand elle a un relevé.
+    const energySlot = make("div");
+    energySlot.id = "energy-slot";
+    energySlot.hidden = true;
+    rooms.appendChild(energySlot);
     if (canReorder) {
       // La rangée-lien « Modifier l'ordre des pièces » : en fin de liste, seulement s'il y a au moins deux pièces.
       const edit = make("button", "room-edit-link", "Modifier l'ordre des pièces");
@@ -947,7 +976,102 @@ function renderDevices() {
   const bridges = view.querySelector(".room.bridges");
   if (bridges) fillRoom(bridges, "Ponts", { pills: [], temp: null, rows: bridgeRows(layout.bridges, state.devices), lit: false, alert: layout.bridges.some((id) => state.devices.get(id)?.status?.state === "unreachable") }, lost);
   patchRequests();
+  patchEnergy();
   if (sheetId) renderSheet();
+}
+
+/** La section « Électricité » de Maison : la bande d'en-tête (aplat `surface`, 44) puis une rangée-lien
+ *  « Hier · 12,3 kWh » (45) qui ouvre la page Consommation. Cachée sans relevé. */
+function patchEnergy() {
+  const slot = $("#energy-slot");
+  if (!slot) return;
+  const model = en.tileModel(state.energy);
+  slot.hidden = !model;
+  const key = JSON.stringify(model);
+  if (slot._key === key) return;
+  slot._key = key;
+  if (!model) { slot.replaceChildren(); return; }
+  const section = make("section", "room energy");
+  const head = make("div", "room-head");
+  const title = make("h2", "room-name", "Électricité");
+  title.id = "room-energy";
+  section.setAttribute("aria-labelledby", title.id);
+  head.appendChild(title);
+  const row = make("button", "row energy-row");
+  row.type = "button";
+  row.dataset.focus = "energy";
+  row.setAttribute("aria-label", model.aria);
+  row.append(make("span", "row-text", model.label), make("span", "row-value", model.value), icon("chevron", "ico chev"));
+  row.addEventListener("click", openEnergySheet);
+  section.append(head, row);
+  slot.replaceChildren(section);
+}
+
+// ---- Page Consommation (feuille) ---------------------------------------------------------------------
+const energyUi = { open: false, period: "days" };
+const ENERGY_PERIODS = [{ key: "days", label: "30 jours" }, { key: "months", label: "12 mois" }];
+
+function openEnergySheet() {
+  closeSheet();
+  energyUi.open = true;
+  $("#sheet-title").textContent = "Consommation";
+  renderEnergySheet();
+  showSheet("tall");
+  loadEnergy(true);
+}
+
+function renderEnergySheet() {
+  const body = $("#sheet-body");
+  body.dataset.id = "energy";
+  const e = en.electricity(state.energy);
+  const stack = make("div", "stack energy-page");
+  if (!e) {
+    stack.appendChild(make("p", "group-note", "Pas encore de relevé d'électricité. L'extension « Électricité (Linky) » se règle dans Ostal Server, sur le Mac."));
+    body.replaceChildren(stack);
+    return;
+  }
+  const today = en.dateKey(new Date());
+  const seg = make("div", "segment");
+  seg.setAttribute("role", "group");
+  seg.setAttribute("aria-label", "Période");
+  for (const p of ENERGY_PERIODS) {
+    const b = make("button");
+    b.type = "button";
+    b.setAttribute("aria-pressed", String(energyUi.period === p.key));
+    b.appendChild(make("span", "", p.label));
+    b.addEventListener("click", () => { if (energyUi.period !== p.key) { energyUi.period = p.key; renderEnergySheet(); } });
+    seg.appendChild(b);
+  }
+  const months = energyUi.period === "months";
+  const bars = months ? en.monthBars(e.daily, 12, today) : en.dayBars(e.daily, 30, today);
+  const sum = en.total(bars);
+  const facts = make("div", "list");
+  const fact = (label, value) => {
+    const row = make("div", "row");
+    row.append(make("span", "row-text", label), make("span", "row-value", value));
+    return row;
+  };
+  facts.appendChild(fact("Hier", e.yesterday ? en.kwhText(e.yesterday.kwh) : "pas encore relevé"));
+  facts.appendChild(fact(months ? "Sur 12 mois" : "Sur 30 jours", sum.count ? en.kwhText(sum.kwh) : "—"));
+  const chart = make("div", "chart-host");
+  chart.appendChild(barChart(bars, { ariaLabel: months ? "Consommation d'électricité par mois, sur 12 mois, en kWh" : "Consommation d'électricité par jour, sur 30 jours, en kWh" }));
+  stack.append(seg, make("p", "group-title", months ? "kWh par mois" : "kWh par jour"), chart, facts);
+  // La veille à la demi-heure, si la courbe est là.
+  const ykey = e.yesterday?.date;
+  const curve = ykey ? en.dayCurve(e.curve, ykey) : [];
+  if (curve.length) {
+    const start = en.fromKey(ykey);
+    start.setHours(0, 0, 0, 0);
+    const t0 = start.getTime() / 1000;
+    const host = make("div", "chart-host");
+    host.appendChild(lineChart([{ colorIndex: 1, points: curve }], t0, t0 + 86400, { width: 393, height: 160, ariaLabel: `Puissance moyenne par demi-heure, ${en.dayLabel(ykey)}, en kW` }));
+    stack.append(make("p", "group-title", `${en.dayLabel(ykey)}, kW par demi-heure`), host);
+  }
+  const note = en.stateNote(e);
+  if (note) stack.appendChild(make("p", "group-note", note));
+  const at = Number.isFinite(e.last_ok) ? ` Dernier relevé à ${clockText(e.last_ok * 1000)}.` : "";
+  stack.appendChild(make("p", "group-note", `Relevés d'Enedis par Conso API, avec un jour de retard.${at}`));
+  body.replaceChildren(stack);
 }
 
 // ---------------------------------------------------------------------------
@@ -1517,6 +1641,7 @@ function closeSheet() {
   modeUi.open = false;
   connUi.open = false;
   extUi.open = false;
+  energyUi.open = false;
   widgetsUi.open = false;
   extUi.page = null;
   settingsUi.open = false;
@@ -2200,6 +2325,11 @@ function renderSomfyPage(parent, view) {
   parent.appendChild(make("p", "group-note", "Les volets se pilotent depuis leurs tuiles et le plan : ouvrir et fermer seulement. Un volet RTS ne renvoie pas son état : Ostal affiche le dernier ordre qu'il lui a donné, pas l'état réel. Si vous bougez le volet à la télécommande, Ostal ne le sait pas."));
 }
 
+function renderLinkyPage(parent, view) {
+  parent.appendChild(make("p", "group-note", en.linkyStatusText(view)));
+  parent.appendChild(make("p", "group-note", "La consommation de la veille, jour par jour et à la demi-heure, se voit dans la section « Électricité » de Maison. Le numéro de compteur et le jeton restent sur le Mac : ils ne sont jamais montrés ici."));
+}
+
 function renderBboxPage(parent, view) {
   parent.appendChild(make("p", "group-note", ext.bboxStatusText(view)));
   parent.appendChild(make("p", "group-note", "Ostal lit seulement la liste des appareils connectés à la box (leurs noms, jamais leurs adresses) : c'est ce qui dit quels téléphones sont à la maison. Il ne modifie rien sur la box. Chaque personne associe ensuite son téléphone dans « Mon téléphone »."));
@@ -2239,6 +2369,7 @@ function renderExtensions() {
   if (page.id === "weather") renderWeatherPage(detail, page);
   if (page.id === "somfy") renderSomfyPage(detail, page);
   if (page.id === "bbox") renderBboxPage(detail, page);
+  if (page.id === "linky") renderLinkyPage(detail, page);
   stack.append(callout, state_, detail, make("p", "group-note center", `${ext.ON_THE_MAC}.`));
   body.replaceChildren(stack);
 }

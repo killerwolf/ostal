@@ -1,9 +1,9 @@
-// Courbes de température en SVG dessiné à la main, sans bibliothèque. Les couleurs viennent des
+// Courbes et barres en SVG dessiné à la main, sans bibliothèque. Les couleurs viennent des
 // classes CSS (.s1 à .s8, variables --color-series-*), donc elles suivent le thème.
 // `lineChart` sert la fiche d'un appareil ; `tempChart` (toutes les courbes sur un graphique, avec
 // curseur) sert la page Températures. Les règles de `tempChart` sont celles du client de bureau
 // (crates/client/src/temperatures.rs) : heures rondes en heure locale, courbe coupée sur les
-// vrais trous, virgule décimale.
+// vrais trous, virgule décimale. `barChart` sert la page Consommation (une barre par jour ou par mois).
 const NS = "http://www.w3.org/2000/svg";
 const el = (name, attrs = {}, text) => {
   const node = document.createElementNS(NS, name);
@@ -34,9 +34,9 @@ export function rangeOf(series) {
  * series : [{ colorIndex (1 à 8), points: [{at, value}] }] ; start/end en secondes Unix.
  * Rend un <svg> adaptatif (viewBox), avec des repères horaires toutes les 6 h.
  */
-export function lineChart(series, start, end, { width = 340, height = 150 } = {}) {
+export function lineChart(series, start, end, { width = 340, height = 150, ariaLabel = "Courbe de température sur 24 heures" } = {}) {
   const pad = { l: 34, r: 8, t: 8, b: 20 };
-  const svg = el("svg", { viewBox: `0 0 ${width} ${height}`, class: "chart", role: "img", "aria-label": "Courbe de température sur 24 heures" });
+  const svg = el("svg", { viewBox: `0 0 ${width} ${height}`, class: "chart", role: "img", "aria-label": ariaLabel });
   const range = rangeOf(series);
   if (!range) {
     svg.appendChild(el("text", { x: width / 2, y: height / 2, "text-anchor": "middle" }, "Aucune mesure sur cette période"));
@@ -355,4 +355,61 @@ export function tempChart(series, start, end, { width = 393, height = 300 } = {}
     },
   };
   return api;
+}
+
+// ---------------------------------------------------------------------------
+// Page Consommation : une barre par jour ou par mois
+// ---------------------------------------------------------------------------
+
+/** L'axe vertical d'un histogramme : de 0 à un maximum rond, trois ou quatre repères. `max` ≤ 0 : 0 à 1. */
+export function barScale(max) {
+  const top = Math.max(max, 0) || 1;
+  const step = niceStep(top, 4);
+  const yMax = Math.ceil((top - 1e-9) / step) * step;
+  const marks = [];
+  for (let v = 0; v <= yMax + 1e-9; v += step) marks.push(Math.round(v * 1000) / 1000);
+  return { max: yMax, step, marks };
+}
+
+/** Une étiquette sur `every` sous l'axe : assez de place pour chacune (environ 28 px), la dernière toujours. */
+export const labelEvery = (count, plotW, labelW = 28) => Math.max(1, Math.ceil((labelW * count) / Math.max(1, plotW)));
+
+/**
+ * bars : [{ label, title, value (nombre ou null : pas de relevé) }] ; rend un <svg> adaptatif, pleine largeur,
+ * à coins droits (charte v2) : fond de tracé `surface`, traits de repère `line`, barres de la couleur de série 1.
+ * Les repères sont des nombres seuls (l'unité est dans le titre). Chaque barre a un <title> (« sam. 6 déc. : 12,3 kWh »).
+ */
+export function barChart(bars, { width = 393, height = 220, unit = "kWh", ariaLabel = "Consommation" } = {}) {
+  const pad = { l: 44, r: 16, t: 12, b: 24 };
+  const svg = el("svg", { viewBox: `0 0 ${width} ${height}`, class: "chart bars", role: "img", "aria-label": ariaLabel });
+  const known = bars.filter((b) => Number.isFinite(b.value));
+  if (!known.length) {
+    svg.appendChild(el("text", { x: width / 2, y: height / 2, "text-anchor": "middle" }, "Aucun relevé sur cette période"));
+    return svg;
+  }
+  const plotW = width - pad.l - pad.r;
+  const plotH = height - pad.b;
+  svg.appendChild(el("rect", { class: "plotbg", x: pad.l, y: 0, width: width - pad.l, height: plotH }));
+  const scale = barScale(Math.max(...known.map((b) => b.value)));
+  const y = (v) => pad.t + (1 - v / scale.max) * (plotH - pad.t);
+  const fmt = (v) => (scale.step < 1 ? v.toFixed(1).replace(".", ",") : v.toFixed(0));
+  for (const v of scale.marks) {
+    svg.appendChild(el("line", { class: "grid", x1: pad.l, x2: width, y1: y(v).toFixed(1), y2: y(v).toFixed(1) }));
+    svg.appendChild(el("text", { x: 16, y: (y(v) + 4).toFixed(1), "text-anchor": "start" }, fmt(v)));
+  }
+  const slot = plotW / bars.length;
+  const barW = Math.max(1, slot * 0.7);
+  const every = labelEvery(bars.length, plotW);
+  bars.forEach((b, i) => {
+    const cx = pad.l + slot * (i + 0.5);
+    if (Number.isFinite(b.value)) {
+      const top = y(b.value);
+      const rect = el("rect", { class: "bar s1", x: (cx - barW / 2).toFixed(1), y: top.toFixed(1), width: barW.toFixed(1), height: Math.max(0, y(0) - top).toFixed(1) });
+      const text = `${b.value.toLocaleString("fr-FR", { maximumFractionDigits: 1 })} ${unit}`;
+      rect.appendChild(el("title", {}, b.title ? `${b.title} : ${text}` : text));
+      svg.appendChild(rect);
+    }
+    if ((bars.length - 1 - i) % every === 0) svg.appendChild(el("text", { x: cx.toFixed(1), y: height - 6, "text-anchor": "middle" }, b.label));
+  });
+  return svg;
 }

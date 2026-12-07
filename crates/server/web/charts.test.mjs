@@ -1,7 +1,7 @@
 // Essai à la main (non embarqué dans le serveur) : node crates/server/web/charts.test.mjs
 // Les repères d'axe au changement d'heure (offset injecté, comme Europe/Paris).
 import assert from "node:assert/strict";
-import { axisRange, dayBands, roundMarks, tempChart, valueOnCurve, yLabel } from "./charts.js";
+import { axisRange, barChart, barScale, dayBands, labelEvery, lineChart, roundMarks, tempChart, valueOnCurve, yLabel } from "./charts.js";
 
 const sec = (iso) => Date.parse(iso) / 1000;
 const fall = sec("2026-10-25T01:00:00Z"); // 3 h d'été -> 2 h d'hiver
@@ -102,5 +102,27 @@ console.log("ok");
   withOutside.cursor.show((t0 + t1) / 2, [{ colorIndex: 0, value: 6 }, { colorIndex: 1, value: 20 }, { colorIndex: 2, value: null }]);
   const cursorSquares = walk(withOutside.svg).filter((n) => n.name === "rect" && n.attrs.class?.startsWith("dot")).length;
   assert.equal(cursorSquares, 4, "2 marqueurs de fin + 2 carrés du curseur (la valeur nulle n'en a pas)");
+}
+// L'histogramme de Consommation : axe de 0 à un maximum rond, une barre par valeur relevée, rien pour un trou.
+{
+  assert.deepEqual(barScale(13.2), { max: 15, step: 5, marks: [0, 5, 10, 15] });
+  assert.deepEqual(barScale(0).marks, [0, 0.5, 1]);
+  assert.ok(barScale(412).max >= 412 && barScale(412).marks.length <= 6);
+  assert.equal(labelEvery(30, 333), 3, "30 jours : une étiquette sur trois");
+  assert.equal(labelEvery(12, 333), 2, "12 mois : une sur deux");
+  const walk = (n) => [n, ...n.children.flatMap(walk)];
+  const bars = [{ label: "1", title: "lun. 1 déc.", value: 10 }, { label: "2", value: null }, { label: "3", value: 12.4 }];
+  const svg = barChart(bars, { width: 393, height: 220 });
+  const nodes = walk(svg);
+  const rects = nodes.filter((n) => n.name === "rect" && n.attrs.class === "bar s1");
+  assert.equal(rects.length, 2, "pas de barre pour un jour sans relevé");
+  assert.ok(Number(rects[1].attrs.height) > Number(rects[0].attrs.height));
+  assert.ok(rects.every((r) => r.attrs.rx === undefined), "coins droits");
+  assert.equal(rects[0].children[0].textContent, "lun. 1 déc. : 10 kWh");
+  assert.ok(nodes.some((n) => n.name === "text" && n.textContent === "15"), "le repère du haut");
+  const empty = walk(barChart([{ label: "1", value: null }]));
+  assert.ok(empty.some((n) => n.textContent === "Aucun relevé sur cette période"));
+  const line = lineChart([], 0, 86400, { ariaLabel: "Puissance d'hier" });
+  assert.equal(line.attrs["aria-label"], "Puissance d'hier");
 }
 console.log("charts ok");

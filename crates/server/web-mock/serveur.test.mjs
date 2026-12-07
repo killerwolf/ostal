@@ -104,6 +104,24 @@ try {
   assert.equal(Math.min(...dernieres), 3.1);
   assert.equal(Math.max(...dernieres), 9.6);
   assert.ok(meteo.hourly.every(([, c]) => c >= 1.5 && c <= 11.5), "entre 2 et 11 °C environ");
+  // L'électricité : éteinte par défaut ; « energie » : 400 jours jusqu'à la veille, la courbe sur 7 jours ; jamais de PRM.
+  const elecOff = (await (await get("/api/energy", token)).json()).electricity;
+  assert.equal(elecOff.enabled, false);
+  assert.deepEqual(elecOff.daily, []);
+  await get("/__mock/scenario/energie");
+  const energy = await (await get("/api/energy", token)).json();
+  const e = energy.electricity;
+  assert.equal(e.state, "ok");
+  assert.equal(e.daily.length, 400);
+  assert.ok(e.daily.every(([d, k], i) => /^\d{4}-\d{2}-\d{2}$/.test(d) && k > 0 && k < 30 && (i === 0 || d > e.daily[i - 1][0])), "jours triés, plausibles");
+  assert.equal(e.yesterday.date, e.daily.at(-1)[0]);
+  assert.equal(e.curve.length, 7 * 48);
+  assert.ok(e.curve.every(([t, kw]) => t <= nowS && kw > 0 && kw < 5));
+  assert.ok(!/\d{14}/.test(JSON.stringify(energy)), "jamais de numéro de compteur");
+  const linky = (await (await get("/api/extensions", token)).json()).extensions.find((x) => x.id === "linky");
+  assert.equal(linky.enabled, true);
+  await get("/__mock/scenario/energie-jeton-refuse");
+  assert.equal((await (await get("/api/energy", token)).json()).electricity.state, "rejected");
   await get("/__mock/scenario/alerte");
   await get("/app/?scenario=sans-plan");
   const probe = new WebSocket(`ws://127.0.0.1:${server.port}/api/ws?protocol=4`, ["ostal.v1", `bearer.${token}`]);
