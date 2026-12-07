@@ -1,5 +1,5 @@
 //! Les routes des extensions, sous le même jeton de session que le reste. **Lecture seule** : les
-//! extensions (Météo extérieure, Volets Somfy, Bbox) s'activent et se règlent seulement sur le Mac,
+//! extensions (Météo extérieure, Volets Somfy, Bbox, Électricité) s'activent et se règlent seulement sur le Mac,
 //! dans Ostal Server (`hub/extensions.rs`, `hub/wifi.rs`).
 //!
 //! - `GET /api/extensions` : la liste (`{"extensions": [View…]}`), pour toute personne connectée,
@@ -8,6 +8,10 @@
 //! - `GET /api/weather` : ce que montrent le plan et l'accueil, et `hourly` (paires `[t, °C]`, une
 //!   par heure sur 7 jours, triées, passées seulement ; vide sans lieu, éteinte ou sans données)
 //!   pour la courbe de Températures ;
+//! - `GET /api/energy` : les consommations, `{"electricity": {enabled, state, yesterday, daily,
+//!   curve, last_ok, backfilling, curve_unavailable}}` (jours `[date locale, kWh]` sur 3 ans au
+//!   plus, courbe `[début de la demi-heure, kW]` sur 7 jours) ; vide tant que l'extension Linky est
+//!   éteinte ou sans compteur. Jamais le numéro du compteur ni le jeton ;
 //! - `PUT /api/extensions/{id}`, `GET /api/extensions/weather/search`,
 //!   `GET /api/extensions/somfy/devices` et `POST /api/extensions/somfy/refresh` : **refusés à
 //!   tous** (403), avec la phrase qui renvoie vers Ostal Server. Une extension inconnue : 404.
@@ -24,13 +28,15 @@ use protocol::wire::{ApiError, ErrorCode};
 use super::routes::ApiErr;
 use super::AppState;
 use crate::extensions::weather::Status;
-use crate::extensions::{bbox, somfy, weather, View};
+use crate::extensions::{bbox, linky, somfy, weather, View};
 
 /// La phrase renvoyée quand un compte tente de régler la box par l'API.
 pub const BOX_ON_THE_MAC: &str = "La box se règle dans Ostal Server, sur le Mac";
 /// Les mêmes pour la météo et les volets.
 pub const WEATHER_ON_THE_MAC: &str = "La météo extérieure se règle dans Ostal Server, sur le Mac";
 pub const SOMFY_ON_THE_MAC: &str = "Les volets Somfy se règlent dans Ostal Server, sur le Mac";
+pub const LINKY_ON_THE_MAC: &str =
+    "Le compteur Linky et son jeton se règlent dans Ostal Server, sur le Mac";
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -40,6 +46,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/extensions/somfy/devices", get(somfy_on_the_mac))
         .route("/api/extensions/somfy/refresh", post(somfy_on_the_mac))
         .route("/api/weather", get(weather))
+        .route("/api/energy", get(energy))
 }
 
 #[derive(Serialize)]
@@ -80,6 +87,7 @@ async fn change(Path(id): Path<String>) -> ApiErr {
         bbox::ID => on_the_mac(BOX_ON_THE_MAC),
         weather::ID => on_the_mac(WEATHER_ON_THE_MAC),
         somfy::ID => on_the_mac(SOMFY_ON_THE_MAC),
+        linky::ID => on_the_mac(LINKY_ON_THE_MAC),
         _ => unknown(),
     }
 }
@@ -111,5 +119,17 @@ async fn weather(State(state): State<AppState>) -> Json<Weather> {
         enabled,
         status,
         hourly,
+    })
+}
+
+#[derive(Serialize)]
+struct Energy {
+    electricity: linky::Energy,
+}
+
+/// Les consommations (électricité seulement pour l'instant ; le gaz et l'eau viendront à côté).
+async fn energy(State(state): State<AppState>) -> Json<Energy> {
+    Json(Energy {
+        electricity: state.hub.extensions().electricity(),
     })
 }

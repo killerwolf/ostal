@@ -168,6 +168,10 @@ const EXEMPT: &[(&str, &str)] = &[
     ),
     ("/api/weather", "lecture"),
     (
+        "/api/energy",
+        "lecture (jamais le numéro du compteur ni le jeton)",
+    ),
+    (
         "/api/extensions/{id}",
         "lecture ; le PUT est refusé à tous (403) : les extensions se règlent dans Ostal Server, sur le Mac",
     ),

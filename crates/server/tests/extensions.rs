@@ -406,3 +406,73 @@ fn the_bbox_is_read_only_for_accounts_and_its_password_is_never_shown() {
     assert!(!audit_text(&dir).contains("MOT-DE-PASSE"));
     assert!(!server.log().contains("MOT-DE-PASSE"));
 }
+
+/// L'électricité (Linky) en démonstration (Conso API fictif : **aucun appel réseau**) : éteinte, rien
+/// à montrer ; réglée sur le Mac (compteur et jeton gardés avant le démarrage), ses relevés sont lus
+/// par `GET /api/energy`, sans jamais le numéro du compteur ni le jeton, et rien ne la règle par
+/// l'API.
+#[test]
+fn linky_is_read_only_and_never_shows_the_meter_or_the_token() {
+    const PRM: &str = "12345678901234";
+    let dir = temp_dir("extensions-linky-off");
+    let server = Server::start(&dir);
+    let client = server.client();
+    common::runtime().block_on(async {
+        let token = client.login().await;
+        let off = client.get("/api/energy", &token).await;
+        assert_eq!(off.status, 200, "{}", off.text());
+        let e = &off.json()["electricity"];
+        assert_eq!(e["enabled"], false);
+        assert_eq!(e["state"], "off");
+        assert_eq!(e["daily"], json!([]));
+        assert!(e["yesterday"].is_null());
+        assert_settings_refused(&client, &token, "linky").await;
+        let r = client.request("GET", "/api/energy", None, None).await;
+        assert_eq!(r.status, 401);
+    });
+    drop(server);
+
+    let dir = temp_dir("extensions-linky-on");
+    seed(
+        &dir,
+        json!({"linky": {"enabled": true, "config": {"prm": PRM},
+            "secrets": {"token": "aaa.JETON-SECRET.zzz"}}}),
+    );
+    let server = Server::start(&dir);
+    let client = server.client();
+    common::runtime().block_on(async {
+        let token = client.login().await;
+        let mut now = serde_json::Value::Null;
+        for _ in 0..100 {
+            now = client.get("/api/energy", &token).await.json();
+            if now["electricity"]["yesterday"]["kwh"].is_number() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let e = &now["electricity"];
+        assert_eq!(e["enabled"], true);
+        assert_eq!(e["state"], "ok", "{now}");
+        assert!(e["yesterday"]["kwh"].as_f64().unwrap() > 0.0);
+        let daily = e["daily"].as_array().unwrap();
+        assert!(daily.len() >= 30, "{}", daily.len());
+        assert!(daily
+            .windows(2)
+            .all(|w| w[0][0].as_str() < w[1][0].as_str()));
+        let text = now.to_string();
+        assert!(!text.contains(PRM) && !text.contains("JETON"), "{text}");
+        let list = client.get("/api/extensions", &token).await.text();
+        assert!(
+            !list.contains(PRM) && !list.contains("JETON-SECRET"),
+            "{list}"
+        );
+        assert!(list.contains("Conso API"));
+        assert_settings_refused(&client, &token, "linky").await;
+        let still = client.get("/api/energy", &token).await.json();
+        assert_eq!(still["electricity"]["enabled"], true);
+    });
+    let state = std::fs::read_to_string(dir.join("serveur/linky.json")).unwrap();
+    assert!(!state.contains(PRM) && !state.contains("JETON"), "{state}");
+    assert!(!audit_text(&dir).contains("JETON"));
+    assert!(!server.log().contains(PRM) && !server.log().contains("JETON"));
+}
