@@ -258,6 +258,7 @@ d'usage. Rien de la maison ne part sans une option que vous activez, ou un servi
 | Webhooks | Si une automatisation en contient un | L'adresse que vous avez choisie |
 | Extension « Météo extérieure » | Si vous l'activez (Ostal Server › Extensions, sur le Mac ; éteinte par défaut) : le texte cherché (ville, code postal), puis la latitude et la longitude du lieu choisi, toutes les 15 minutes | Open-Meteo (`open-meteo.com`), sans compte ni clé |
 | Extension « Volets Somfy » | Si vous l'activez (Ostal Server › Extensions, sur le Mac ; éteinte par défaut) : l'identifiant et le mot de passe de votre compte TaHoma à chaque connexion, la liste de vos appareils quand vous l'activez ou l'actualisez, et chaque ordre (ouvrir, fermer) | Le cloud de Somfy (`ha101-1.overkiz.com`, l'API de l'app TaHoma) : le Kit n'a pas d'API locale |
+| Extension « Électricité (Linky) » ([détails](docs/energie.md)) | Si vous l'activez (Ostal Server › Extensions, sur le Mac ; éteinte par défaut) : votre jeton et votre numéro de compteur (PRM), une fois par jour entre 6 h et 10 h, et à l'activation pour reprendre l'historique | Conso API (`conso.boris.sh`, service indépendant), qui relaie à Enedis |
 
 Le reste (appareils, plan, règles, comptes, caméras) ne quitte jamais le Mac du serveur ; l'historique
 des mesures y est gardé **7 jours**.
