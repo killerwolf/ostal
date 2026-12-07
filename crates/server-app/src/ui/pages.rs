@@ -183,6 +183,7 @@ impl App {
                         Some(extensions_ui::Ask::LinkBox) => Some(Sheet::LinkBox),
                         Some(extensions_ui::Ask::Weather) => Some(Sheet::Weather),
                         Some(extensions_ui::Ask::Somfy) => Some(Sheet::Somfy),
+                        Some(extensions_ui::Ask::Linky) => Some(Sheet::Linky),
                         None => self.sheet,
                     };
                 }
@@ -358,6 +359,7 @@ impl App {
             (Sheet::LinkBox, Some(hub), _) => self.presence.link_sheet(ctx, &hub),
             (Sheet::Weather, Some(hub), _) => self.extensions.weather_sheet(ctx, &hub),
             (Sheet::Somfy, Some(hub), _) => self.extensions.somfy_sheet(ctx, &hub),
+            (Sheet::Linky, Some(hub), _) => self.extensions.linky_sheet(ctx, &hub),
             (Sheet::Protected, hub, Some(auth)) => {
                 self.agents
                     .lists_sheet(ctx, &st.data_dir, &auth, hub.as_ref())

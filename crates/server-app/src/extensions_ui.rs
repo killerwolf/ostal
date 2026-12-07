@@ -1,9 +1,10 @@
-//! Le dessin de la page « Extensions » et de ses feuilles « Météo extérieure » et « Volets
-//! Somfy ». Les extensions s'activent et se règlent **seulement ici**, sur le Mac : l'app web ne
+//! Le dessin de la page « Extensions » et de ses feuilles « Météo extérieure », « Volets
+//! Somfy » et « Électricité (Linky) ». Les extensions s'activent et se règlent **seulement ici**, sur le Mac : l'app web ne
 //! fait que les montrer. Les phrases d'état sont dans `ostal_server_app::extensions`, le travail
 //! dans `ostal_server::hub` (`extension_update`, `weather_search`, `somfy_*`, `wifi_*`). Tout ce
 //! qui peut appeler Internet (premier relevé, recherche de lieu, liste des appareils) part dans un
-//! fil, jamais dans celui du dessin. Le mot de passe TaHoma est saisi ici et n'est jamais réaffiché.
+//! fil, jamais dans celui du dessin. Le mot de passe TaHoma et le jeton Conso API sont saisis ici et
+//! ne sont jamais réaffichés.
 
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
@@ -11,6 +12,7 @@ use std::time::Duration;
 
 use eframe::egui::{self, RichText};
 use ostal_server::audit::Who;
+use ostal_server::extensions::linky;
 use ostal_server::extensions::somfy::{self, Choices, RefreshError};
 use ostal_server::extensions::weather::{self, Place};
 use ostal_server::extensions::{bbox, SearchError, Update, UpdateError, View};
@@ -19,6 +21,7 @@ use ostal_server_app::confirm::{self, Confirmation};
 use ostal_server_app::controller::Notice;
 use ostal_server_app::extensions as text;
 use ostal_server_app::overview::Level;
+use ostal_server_app::system::{self, HelpPage};
 use ostal_theme as theme;
 
 use crate::ui::{sheet, widgets};
@@ -31,6 +34,7 @@ pub enum Ask {
     LinkBox,
     Weather,
     Somfy,
+    Linky,
 }
 
 /// Le résultat d'un travail parti dans un fil.
@@ -86,6 +90,11 @@ pub struct ExtensionsUi {
     exposed: Option<Vec<String>>,
     choices: Option<Choices>,
     somfy_error: Option<String>,
+    // Feuille « Électricité (Linky) ».
+    linky_open: bool,
+    prm: String,
+    token: String,
+    linky_error: Option<String>,
     /// La feuille à ouvrir quand le travail en cours a fini.
     then: Option<Ask>,
     /// La feuille ouverte a été enregistrée : elle se ferme.
@@ -93,9 +102,11 @@ pub struct ExtensionsUi {
 }
 
 impl ExtensionsUi {
-    /// Une saisie est en cours (le mot de passe TaHoma, un lieu cherché).
+    /// Une saisie est en cours (le mot de passe TaHoma, le jeton Conso API, un lieu cherché).
     pub fn editing(&self) -> bool {
-        !self.password.is_empty() || (self.weather_open && !self.query.is_empty())
+        !self.password.is_empty()
+            || !self.token.is_empty()
+            || (self.weather_open && !self.query.is_empty())
     }
 
     /// Efface la saisie (le mot de passe d'abord).
@@ -141,11 +152,14 @@ impl ExtensionsUi {
                     self.then = then;
                     if closes {
                         self.password.clear();
+                        self.token.clear();
                         self.close_sheet = true;
                     }
                 }
                 Err(e) => {
-                    if self.somfy_open {
+                    if self.linky_open {
+                        self.linky_error = Some(e);
+                    } else if self.somfy_open {
                         self.somfy_error = Some(e);
                     } else if self.weather_open {
                         self.weather_error = Some(e);
@@ -180,6 +194,8 @@ impl ExtensionsUi {
             Some(Ask::Weather)
         } else if id == somfy::ID && !view.secrets.iter().any(|s| s.set) {
             Some(Ask::Somfy)
+        } else if id == linky::ID && !view.secrets.iter().any(|s| s.set) {
+            Some(Ask::Linky)
         } else {
             None
         };
@@ -222,6 +238,10 @@ impl ExtensionsUi {
                 somfy::ID => {
                     let (l, t) = text::somfy_line(&view.status);
                     (l, t, text::somfy_last_error(&view.status))
+                }
+                linky::ID => {
+                    let (l, t) = text::linky_line(&view.status);
+                    (l, t, None)
                 }
                 _ => {
                     let (l, t) = text::bbox_line(&view.status);
@@ -273,6 +293,15 @@ impl ExtensionsUi {
                                 .clicked();
                         }
                     }
+                    if view.id == linky::ID {
+                        let account = view.secrets.iter().any(|s| s.set)
+                            || view.config["prm"].as_str().is_some_and(|p| !p.is_empty());
+                        if account {
+                            unlink = ui
+                                .add_enabled(!busy, egui::Button::new("Délier le compteur…"))
+                                .clicked();
+                        }
+                    }
                     if is_box && linked {
                         unlink = ui
                             .add_enabled(!busy, egui::Button::new("Délier la box…"))
@@ -299,6 +328,7 @@ impl ExtensionsUi {
                 ask = Some(match view.id {
                     weather::ID => Ask::Weather,
                     somfy::ID => Ask::Somfy,
+                    linky::ID => Ask::Linky,
                     _ => Ask::LinkBox,
                 });
             } else if refresh {
@@ -322,6 +352,18 @@ impl ExtensionsUi {
                     if confirm::ask(&Confirmation::UnlinkBox) {
                         self.unlink_box(ctx, hub);
                     }
+                } else if view.id == linky::ID {
+                    if confirm::ask(&Confirmation::UnlinkLinky) {
+                        let hub = hub.clone();
+                        self.spawn(ctx, move || Done::Saved {
+                            result: hub
+                                .linky_unlink(&Who::server_app())
+                                .map(|_| "Compteur Linky délié.".to_string())
+                                .map_err(update_error),
+                            then: None,
+                            closes: false,
+                        });
+                    }
                 } else if confirm::ask(&Confirmation::UnlinkSomfy) {
                     let hub = hub.clone();
                     self.spawn(ctx, move || Done::Saved {
@@ -335,7 +377,7 @@ impl ExtensionsUi {
                 }
             }
         }
-        if self.busy() && !self.weather_open && !self.somfy_open {
+        if self.busy() && !self.weather_open && !self.somfy_open && !self.linky_open {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label("Un instant…");
@@ -654,6 +696,126 @@ impl ExtensionsUi {
                         .map_err(update_error)
                         .and_then(|view| {
                             let (level, line) = text::somfy_line(&view.status);
+                            if level == Level::Error {
+                                Err(line)
+                            } else {
+                                Ok(format!("Enregistré. {line}"))
+                            }
+                        });
+                    Done::Saved {
+                        result,
+                        then: None,
+                        closes: true,
+                    }
+                });
+                false
+            }
+        }
+    }
+}
+
+impl ExtensionsUi {
+    // ---- la feuille « Électricité (Linky) » ---------------------------------------------------
+
+    /// La feuille du compteur et du jeton. Rend `true` quand elle se ferme.
+    pub fn linky_sheet(&mut self, ctx: &egui::Context, hub: &Arc<Hub>) -> bool {
+        self.poll();
+        if std::mem::take(&mut self.close_sheet) {
+            self.linky_open = false;
+            self.token.clear();
+            return true;
+        }
+        let saved_prm = hub.extensions().config(linky::ID)["prm"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        if !self.linky_open {
+            self.linky_open = true;
+            self.prm = saved_prm.clone();
+            self.token.clear();
+            self.linky_error = None;
+        }
+        let busy = self.busy();
+        let enabled = hub.extensions().is_enabled(linky::ID);
+        let token_set = hub.extensions().secret_is_set(linky::ID, linky::TOKEN);
+        let prm: String = self.prm.chars().filter(|c| !c.is_whitespace()).collect();
+        let prm_changed = prm != saved_prm;
+        // Un autre compteur demande le jeton : il ne part jamais pour un autre PRM.
+        let needs_token = prm_changed || !token_set;
+        let changed = prm_changed || !self.token.is_empty();
+        let prm_ok = prm.len() == 14 && prm.chars().all(|c| c.is_ascii_digit());
+        let ready = prm_ok && (!needs_token || !self.token.trim().is_empty());
+        let spec = sheet::Sheet {
+            primary: Some("Enregistrer"),
+            enabled: !busy && enabled && changed && ready,
+            dirty: changed,
+            cancel: (!busy).then_some("Annuler"),
+            ..sheet::Sheet::new("Électricité (Linky)")
+        };
+        let prm_error = (!prm.is_empty() && !prm_ok)
+            .then_some("14 chiffres, sur votre facture ou dans votre espace Enedis.");
+        let (prm_field, token, error) = (&mut self.prm, &mut self.token, self.linky_error.clone());
+        let event = sheet::show(ctx, spec, |ui| {
+            let p = theme::palette(ui);
+            if !enabled {
+                widgets::hint(ui, "Activez d'abord l'électricité : tant que l'extension est inactive, rien ne part chez Conso API.");
+                return;
+            }
+            ui.label("Ostal lit votre consommation chez Enedis par Conso API, un service gratuit et indépendant. Donnez-y d'abord votre accord depuis votre espace client Enedis : vous obtenez un jeton à coller ici.");
+            widgets::hint(
+                ui,
+                &format!("Sur {} : « Commencer », connexion à votre espace Enedis, accord, puis copiez le jeton.", HelpPage::ConsoApi.shown()),
+            );
+            if ui.button("Ouvrir Conso API").clicked() {
+                system::open_help(HelpPage::ConsoApi);
+            }
+            ui.add_space(8.0);
+            widgets::section_title(ui, "Compteur");
+            ui.add_enabled_ui(!busy, |ui| {
+                widgets::field(
+                    ui,
+                    "Numéro de compteur (PRM)",
+                    prm_field,
+                    false,
+                    "14 chiffres",
+                    prm_error,
+                );
+                let hint = if token_set && !prm_changed {
+                    "Défini : laissez vide pour le garder"
+                } else {
+                    ""
+                };
+                widgets::field(ui, "Jeton Conso API", token, true, hint, None);
+            });
+            widgets::hint(ui, "Le jeton reste sur ce Mac et n'est jamais réaffiché. Changer de compteur demande de redonner le jeton. La courbe à la demi-heure demande d'activer sa collecte dans votre espace Enedis.");
+            if let Some(e) = &error {
+                widgets::error_line(ui, e);
+            }
+            if busy {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new("Un instant…").color(p.text_secondary));
+                });
+            }
+        });
+        match event {
+            sheet::Event::Open => false,
+            sheet::Event::Cancel => {
+                self.linky_open = false;
+                self.token.clear();
+                true
+            }
+            sheet::Event::Primary => {
+                let token = std::mem::take(&mut self.token);
+                let hub = hub.clone();
+                self.linky_error = None;
+                self.spawn(ctx, move || {
+                    let token = (!token.trim().is_empty()).then_some(token);
+                    let result = hub
+                        .linky_set_account(&prm, token.as_deref(), &Who::server_app())
+                        .map_err(update_error)
+                        .and_then(|view| {
+                            let (level, line) = text::linky_line(&view.status);
                             if level == Level::Error {
                                 Err(line)
                             } else {

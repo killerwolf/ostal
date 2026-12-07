@@ -101,6 +101,61 @@ pub fn somfy_last_error(status: &Value) -> Option<String> {
         .map(|e| format!("Dernier ordre non transmis : {e}"))
 }
 
+/// « 12,3 kWh ».
+pub fn kwh_text(kwh: f64) -> String {
+    format!("{} kWh", format!("{kwh:.1}").replace('.', ","))
+}
+
+/// L'état de l'électricité (Linky), d'après `View::status` (`state`, `yesterday`, `days`,
+/// `last_ok`, `backfilling`, `curve_unavailable`). Ni le PRM ni le jeton.
+pub fn linky_line(status: &Value) -> (Level, String) {
+    let yesterday = status["yesterday"]["kwh"].as_f64().map(kwh_text);
+    let at = status["last_ok"]
+        .as_f64()
+        .map(|t| format!(" · relevé à {}", clock_text(t)))
+        .unwrap_or_default();
+    match status["state"].as_str().unwrap_or("off") {
+        "unconfigured" => (
+            Level::Info,
+            "Aucun compteur : saisissez le numéro de compteur (PRM) et le jeton Conso API.".into(),
+        ),
+        "waiting" => (Level::Info, "Premier relevé en cours…".into()),
+        "offline" => (
+            Level::Warn,
+            match yesterday {
+                Some(y) => format!("Conso API ne répond pas pour l'instant. Hier : {y}{at}."),
+                None => "Conso API ne répond pas pour l'instant : nouvel essai dans quelques minutes."
+                    .into(),
+            },
+        ),
+        "unexpected" => (
+            Level::Warn,
+            "Réponse inattendue de Conso API : relevé sauté, nouvel essai demain. Voir le journal technique.".into(),
+        ),
+        "rejected" => (
+            Level::Error,
+            "Jeton refusé par Conso API (expiré, révoqué ou sans accès à ce compteur) : à renouveler. Ostal n'essaiera plus tant qu'il ne change pas.".into(),
+        ),
+        "ok" => {
+            let mut line = match yesterday {
+                Some(y) => format!("Hier : {y}{at}."),
+                None => format!("Relevés reçus, la veille n'est pas encore disponible{at}."),
+            };
+            if status["backfilling"].as_bool() == Some(true) {
+                line.push_str(" Reprise de l'historique en cours.");
+            }
+            if status["curve_unavailable"].as_bool() == Some(true) {
+                line.push_str(" Courbe à la demi-heure refusée : activez sa collecte dans votre espace Enedis.");
+            }
+            (Level::Ok, line)
+        }
+        _ => (
+            Level::Info,
+            "Inactive : Ostal n'appelle pas Conso API.".into(),
+        ),
+    }
+}
+
 /// L'état de la Bbox, d'après `View::status` (`state`, `devices`, `last_ok`).
 pub fn bbox_line(status: &Value) -> (Level, String) {
     let n = status["devices"].as_u64().unwrap_or(0);
@@ -215,5 +270,29 @@ mod tests {
         assert!(bbox_line(&json!({"state": "ok", "devices": 6}))
             .1
             .contains("6 appareils actifs"));
+    }
+
+    #[test]
+    fn linky_says_yesterday_and_its_troubles_without_meter_or_token() {
+        assert_eq!(linky_line(&json!({"state": "off"})).0, Level::Info);
+        assert!(linky_line(&json!({"state": "unconfigured"}))
+            .1
+            .contains("PRM"));
+        let (level, text) =
+            linky_line(&json!({"state": "ok", "yesterday": {"date": "2026-12-06", "kwh": 12.34}}));
+        assert_eq!(level, Level::Ok);
+        assert!(text.starts_with("Hier : 12,3 kWh"), "{text}");
+        let (_, text) =
+            linky_line(&json!({"state": "ok", "backfilling": true, "curve_unavailable": true}));
+        assert!(
+            text.contains("historique") && text.contains("Enedis"),
+            "{text}"
+        );
+        assert_eq!(linky_line(&json!({"state": "rejected"})).0, Level::Error);
+        assert!(linky_line(&json!({"state": "rejected"}))
+            .1
+            .contains("renouveler"));
+        assert_eq!(linky_line(&json!({"state": "offline"})).0, Level::Warn);
+        assert_eq!(linky_line(&json!({"state": "unexpected"})).0, Level::Warn);
     }
 }

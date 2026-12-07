@@ -164,13 +164,16 @@ pub enum HelpPage {
     AnthropicConsole,
     /// Le pas-à-pas des Raccourcis de l'iPhone (docs/modes.md).
     ShortcutsGuide,
+    /// Conso API : l'accord donné dans l'espace Enedis et le jeton de l'extension Linky.
+    ConsoApi,
 }
 
 impl HelpPage {
-    pub const ALL: [HelpPage; 3] = [
+    pub const ALL: [HelpPage; 4] = [
         HelpPage::TailscaleDownload,
         HelpPage::AnthropicConsole,
         HelpPage::ShortcutsGuide,
+        HelpPage::ConsoApi,
     ];
 
     pub fn url(self) -> &'static str {
@@ -180,6 +183,7 @@ impl HelpPage {
             HelpPage::ShortcutsGuide => {
                 "https://github.com/killerwolf/ostal/blob/main/docs/modes.md"
             }
+            HelpPage::ConsoApi => ostal_server::extensions::linky::CONSENT_URL,
         }
     }
 
