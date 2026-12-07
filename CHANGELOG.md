@@ -6,7 +6,7 @@ Le format suit [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) et le pr
 respecte le [versionnage sémantique](https://semver.org/lang/fr/).
 
 Les téléchargements de chaque version sont sur la
-[page des versions](https://github.com/killerwolf/matter-home-desktop/releases).
+[page des versions](https://github.com/killerwolf/ostal/releases).
 
 ## [Unreleased]
 
@@ -900,7 +900,7 @@ reprise ici telle quelle.
 
 - **Fenêtre d'installation du DMG** : taille fixe, fond avec la consigne et une flèche vers
   le dossier Applications, grandes icônes bien placées, fond net sur écran Retina
-  ([#1](https://github.com/killerwolf/matter-home-desktop/issues/1)).
+  ([#1](https://github.com/killerwolf/ostal/issues/1)).
 
 ## [0.1.0] - 2026-10-29
 

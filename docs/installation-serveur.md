@@ -20,12 +20,12 @@ comme option avancée.
 
 ### Installer
 
-1. Sur la [page des versions](https://github.com/killerwolf/matter-home-desktop/releases/latest),
+1. Sur la [page des versions](https://github.com/killerwolf/ostal/releases/latest),
    téléchargez `OstalServer-<version>-universal.dmg` (macOS 10.15 ou plus récent sur Mac
    Intel, macOS 11 ou plus récent sur Apple Silicon). Attention : cette adresse (« dernière
    version ») ne montre **que les versions définitives**. Une **pré-version** (un nom comme
    `v1.0.0-rc.1`) n'y apparaît pas, même publiée : ouvrez la
-   [liste complète des versions](https://github.com/killerwolf/matter-home-desktop/releases) et
+   [liste complète des versions](https://github.com/killerwolf/ostal/releases) et
    choisissez-la là.
 2. Ouvrez le DMG et glissez **Ostal Server** dans **Applications**. Ouvrez-la depuis Applications, pas depuis le DMG :
    depuis l'image disque, l'ouverture à la connexion reste désactivée.
@@ -164,7 +164,7 @@ désinstaller, une seule fois :
    données et vos journaux restent en place.
 2. **Si ce dossier n'existe plus** (archive supprimée, déplacée) : retéléchargez la même archive
    `ostal-server-<version>-macos.tar.gz` sur la
-   [page des versions](https://github.com/killerwolf/matter-home-desktop/releases), ouvrez-la, et
+   [page des versions](https://github.com/killerwolf/ostal/releases), ouvrez-la, et
    reprenez au point 1 ; ou tapez ces deux commandes, qui font la même chose (le mot de passe
    administrateur est demandé) :
 
@@ -225,7 +225,7 @@ même Mac. Cette partie explique tout pas à pas ; vous aurez besoin de l'applic
 
 ## 1. Télécharger et ouvrir l'archive
 
-1. Sur la [page des versions](https://github.com/killerwolf/matter-home-desktop/releases/latest),
+1. Sur la [page des versions](https://github.com/killerwolf/ostal/releases/latest),
    téléchargez `ostal-server-<version>-macos.tar.gz`.
 2. Double-cliquez dessus dans le Finder : un dossier `ostal-server-<version>-macos`
    apparaît à côté (dans Téléchargements, en général).
