@@ -1895,7 +1895,7 @@ mod tests {
     }
 
     /// Le parcours complet, réponse par réponse : `(méthode, début de l'adresse, réponse)`.
-    fn journey() -> Vec<(&'static str, String, crate::curl::Reply)> {
+    fn journey() -> Script {
         let authorize = format!(
             "https://connexion.grdf.fr/oauth2/default/v1/authorize?client_id=x&state={STATE_TOKEN}"
         );
@@ -1953,12 +1953,13 @@ mod tests {
         ]
     }
 
+    /// Les réponses prévues : `(méthode, début de l'adresse, réponse)`.
+    type Script = Vec<(&'static str, String, crate::curl::Reply)>;
+
     type Sent = Vec<(String, String, Vec<String>, Option<String>)>;
 
     /// Joue une session sur ces réponses : le résultat, les lignes de diagnostic et les envois.
-    fn play(
-        script: Vec<(&'static str, String, crate::curl::Reply)>,
-    ) -> (Result<Fetched, FetchError>, Vec<String>, Sent) {
+    fn play(script: Script) -> (Result<Fetched, FetchError>, Vec<String>, Sent) {
         let mut script = std::collections::VecDeque::from(script);
         let mut sent: Sent = Vec::new();
         let mut send = |method: &str, url: &str, headers: &[String], body: Option<&str>| {
@@ -1979,10 +1980,7 @@ mod tests {
     }
 
     /// Le parcours, la réponse `at` remplacée (et la suite retirée).
-    fn failing_at(
-        at: usize,
-        r: crate::curl::Reply,
-    ) -> Vec<(&'static str, String, crate::curl::Reply)> {
+    fn failing_at(at: usize, r: crate::curl::Reply) -> Script {
         let mut j = journey();
         j.truncate(at + 1);
         j[at].2 = r;
@@ -2054,13 +2052,13 @@ mod tests {
         );
         let away = ANSWER_OK.replace("https://connexion.grdf.fr", "https://grdf.okta-emea.com");
         let pce_keyed = format!(r#"{{"{PCE}":{{"idObject":"{PCE}"}},"GI123456":1}}"#);
+        // Une réponse qui renverrait le mot de passe et le jeton : ni l'un ni l'autre au journal.
+        let echoed = format!(
+            r#"{{"debug":{{"passcode":"{PASSWORD_VALUE}","login":"{LOGIN}"}},"stateHandle":"02.id.{STATE_HANDLE}"}}"#
+        );
         let mut no_location = moved("x", None);
         no_location.location = None;
-        let cases: Vec<(
-            Step,
-            Vec<(&'static str, String, crate::curl::Reply)>,
-            &[&str],
-        )> = vec![
+        let cases: Vec<(Step, Script, &[&str])> = vec![
             (
                 Step::Home,
                 failing_at(0, reply(403, "text/html", "<html>Accès refusé</html>")),
@@ -2076,7 +2074,7 @@ mod tests {
                 failing_at(
                     0,
                     moved(
-                        &format!("https://grdf.okta-emea.com/x?stateToken={STATE_TOKEN}"),
+                        &format!("https://grdf.okta-emea.com/x?stateToken={STATE_TOKEN}&p={PASSWORD_VALUE}"),
                         None,
                     ),
                 ),
@@ -2134,8 +2132,11 @@ mod tests {
             ),
             (
                 Step::Answer,
-                failing_at(3, reply(200, "application/json", "{}")),
-                &["ni success.href ni étape suivante", "JSON {}"],
+                failing_at(3, reply(200, "application/json", &echoed)),
+                &[
+                    "ni success.href ni étape suivante",
+                    "JSON {debug, stateHandle}",
+                ],
             ),
             (
                 Step::Redirects,
