@@ -68,7 +68,7 @@ const verifPlan = [
   { verifier: `(() => { const B = ${boitesPlan}, t = ${touche}; const P = B.pastilles; return P.every((a, i) => P.every((b, j) => j <= i || !t(a, b))); })()`, message: "aucune pastille n'en chevauche une autre" },
   { verifier: `(() => { const B = ${boitesPlan}, t = ${touche}; const T = [...B.noms, ...B.pieces]; return T.every((a, i) => T.every((b, j) => j <= i || !t(a, b))) && T.every((a) => B.pastilles.every((p) => !t(a, p))); })()`, message: "aucun nom n'en chevauche un autre ni une pastille" },
 ];
-const verifSegment = { verifier: "(() => { const s = document.querySelector('.plan .segment'); if (!s || s.hidden) return false; const r = s.getBoundingClientRect(); return r.left >= 16 - 0.5 && r.right <= innerWidth - 16 + 0.5 && [...s.querySelectorAll('span')].every((x) => x.scrollWidth <= x.clientWidth); })()", message: "segment d'étages en retrait de 16 px, texte entier" };
+const verifSegment = { verifier: "(() => { const s = document.querySelector('.plan-floors'); if (!s || s.hidden) return false; const r = s.getBoundingClientRect(); return r.left >= 16 - 0.5 && r.right <= innerWidth - 16 + 0.5 && [...s.querySelectorAll('span')].every((x) => x.scrollWidth <= x.clientWidth); })()", message: "segment d'étages en retrait de 16 px, texte entier" };
 
 export default [
   { nom: "Tailles-de-texte", etapes: [...charge, { verifier: tailles, message: "html 17, corps 17, sous-titre 15, note 13, titre 2 22, grand titre 34, interligne 22" }] },
@@ -146,11 +146,11 @@ export default [
 
   // (e) Températures : la bande de lecture est superposée, rien ne bouge sous le doigt.
   { nom: "Temperatures-curseur-sans-deplacement", scenario: "meteo", etapes: [...charge, { clic: '#tabs [data-tab="temps"]' }, { attendre: { texte: "Salon" } }, { pause: 1200 },
-    { js: "window.__pos = { chart: document.querySelector('.chart-host').getBoundingClientRect().top, liste: document.querySelector('.trows').getBoundingClientRect().top, seg: document.querySelector('.segment').getBoundingClientRect().top }" },
+    { js: "window.__pos = { chart: document.querySelector('.chart-host').getBoundingClientRect().top, liste: document.querySelector('.trows').getBoundingClientRect().top, seg: document.querySelector('.temps .segment').getBoundingClientRect().top }" },
     { toucher: ["svg[tabindex='0']", "main svg", "svg"], dx: 0.5, dy: 0.5 }, { pause: 400 },
     { verifier: "(() => { const r = document.querySelector('.readout'); return !!r && !r.hidden && getComputedStyle(r).position === 'absolute'; })()", message: "la bande de lecture est visible et superposée (position absolute)" },
-    { verifier: "(() => { const p = window.__pos, c = document.querySelector('.chart-host').getBoundingClientRect().top, l = document.querySelector('.trows').getBoundingClientRect().top, g = document.querySelector('.segment').getBoundingClientRect().top; return c === p.chart && l === p.liste && g === p.seg; })()", message: "le graphique, la liste et le segment n'ont pas bougé d'un pixel" },
-    { verifier: "(() => { const r = document.querySelector('.readout').getBoundingClientRect(), s = document.querySelector('.segment').getBoundingClientRect(), c = document.querySelector('.chart-host').getBoundingClientRect(); return Math.abs(r.bottom - c.top) <= 1 && r.top <= s.top && r.height >= 72 && getComputedStyle(document.querySelector('.readout')).backgroundColor !== 'rgba(0, 0, 0, 0)'; })()", message: "la bande recouvre le segment, son bord bas touche le haut du graphique, fond opaque" }] },
+    { verifier: "(() => { const p = window.__pos, c = document.querySelector('.chart-host').getBoundingClientRect().top, l = document.querySelector('.trows').getBoundingClientRect().top, g = document.querySelector('.temps .segment').getBoundingClientRect().top; return c === p.chart && l === p.liste && g === p.seg; })()", message: "le graphique, la liste et le segment n'ont pas bougé d'un pixel" },
+    { verifier: "(() => { const r = document.querySelector('.readout').getBoundingClientRect(), s = document.querySelector('.temps .segment').getBoundingClientRect(), c = document.querySelector('.chart-host').getBoundingClientRect(); return Math.abs(r.bottom - c.top) <= 1 && r.top <= s.top && r.height >= 72 && getComputedStyle(document.querySelector('.readout')).backgroundColor !== 'rgba(0, 0, 0, 0)'; })()", message: "la bande recouvre le segment, son bord bas touche le haut du graphique, fond opaque" }] },
 
   // (g) Plan : à l'ajustement, aucune pastille ni étiquette ne sort de l'écran ni n'en chevauche une autre, et les noms
   // de pièce ne sont pas couverts ; le segment d'étages a son retrait et son texte entier (scénario `etages` : vrais mètres).
@@ -158,7 +158,7 @@ export default [
   { nom: "Plan-ajuste-clair", theme: "clair", etapes: [...charge, ongletPlan, { attendre: { texte: "Salon" } }, { pause: 800 }, ...verifPlan] },
   { nom: "Plan-etages", scenario: "etages", etapes: [...charge, ongletPlan, { attendre: { texte: "Chambre 1" } }, { pause: 800 }, ...verifPlan, verifSegment] },
   { nom: "Plan-etages-clair", scenario: "etages", theme: "clair", etapes: [...charge, ongletPlan, { attendre: { texte: "Chambre 1" } }, { pause: 800 }, ...verifPlan, verifSegment] },
-  { nom: "Plan-etage-haut", scenario: "etages", etapes: [...charge, ongletPlan, { attendre: { texte: "Chambre 1" } }, { clic: { texte: "Étage", dans: ".plan .segment" } }, { attendre: { texte: "Chambre 2" } }, { pause: 800 }, ...verifPlan, verifSegment] },
+  { nom: "Plan-etage-haut", scenario: "etages", etapes: [...charge, ongletPlan, { attendre: { texte: "Chambre 1" } }, { clic: { texte: "Étage", dans: ".plan-floors" } }, { attendre: { texte: "Chambre 2" } }, { pause: 800 }, ...verifPlan, verifSegment] },
 
   // (h) Maison › Plan (décisions du 8/12) : trois onglets, le segment Liste · Plan, le choix gardé sur l'appareil, l'ancienne
   // adresse `#plan` qui ouvre Maison › Plan, l'étage vu en dernier retrouvé.
@@ -168,12 +168,12 @@ export default [
     { verifier: `JSON.parse(localStorage.getItem("ostal.vue")).vue === "plan"`, message: "le choix Plan est gardé dans ostal.vue" },
     { verifier: `(() => { const r = document.getElementById("vue-seg").getBoundingClientRect(); return Math.round(r.height) === 44 && r.left >= 16 - 0.5; })()`, message: "segment Liste · Plan : cible de 44, en retrait de 16 px" },
     ...verifPlan, verifSegment] },
-  { nom: "Maison-Plan-etage-garde", scenario: "etages", etapes: [...charge, { js: `localStorage.removeItem("ostal.vue")` }, ongletPlan, { attendre: { texte: "Chambre 1" } }, { clic: { texte: "Étage", dans: ".plan .segment" } }, { attendre: { texte: "Chambre 2" } },
+  { nom: "Maison-Plan-etage-garde", scenario: "etages", etapes: [...charge, { js: `localStorage.removeItem("ostal.vue")` }, ongletPlan, { attendre: { texte: "Chambre 1" } }, { clic: { texte: "Étage", dans: ".plan-floors" } }, { attendre: { texte: "Chambre 2" } },
     { verifier: `JSON.parse(localStorage.getItem("ostal.vue")).dernierEtage === "2"`, message: "l'étage choisi est gardé (dernierEtage)" },
     ongletListe, { attendre: lampe }, { pause: 300 },
     { verifier: `!document.querySelector(".plan") && !!document.querySelector(".rooms") && !document.querySelector("#view .segment")`, message: "la Liste montre toute la maison, sans segment d'étage" },
     ongletPlan, { attendre: { texte: "Chambre 2" } }, { pause: 600 },
-    { verifier: `document.querySelector('.plan .segment button[aria-pressed="true"]').textContent === "Étage"`, message: "de retour sur le Plan, l'étage vu en dernier revient" }] },
+    { verifier: `document.querySelector('.plan-floors button[aria-pressed="true"]').textContent === "Étage"`, message: "de retour sur le Plan, l'étage vu en dernier revient" }] },
   { nom: "Maison-Plan-ancienne-adresse", etapes: [...charge, { js: `localStorage.removeItem("ostal.vue"); location.hash = "#plan"` }, { attendre: ".plan-svg" }, { pause: 600 },
     { verifier: `document.querySelector('#vue-seg [data-vue="plan"]').getAttribute("aria-pressed") === "true" && location.hash === ""`, message: "#plan ouvre Maison › Plan et l'adresse redevient celle de l'app" }] },
 
@@ -213,4 +213,24 @@ export default [
     { verifier: "(() => { const b = document.getElementById('pick-confirm').getBoundingClientRect(); return b.left === 16 && b.right === innerWidth - 16; })()", message: "le bouton est en retrait de 16 px" },
     { clic: { texte: "Pixel 8" } }, { pause: 200 },
     { verifier: "document.querySelectorAll('.pick-list .pick-check').length === 1 && document.querySelector('.pick-list input:checked').closest('label').querySelector('.pick-check') !== null && document.querySelector('.pick-list input:checked').value === 'pixel 8'", message: "une seule coche, sur la rangée choisie" }] },
+  // (PR 3) Grands écrans : tablette 900 × 1180, bureau 1440 × 900, sans zones sûres.
+  { nom: "Tablette-une-ligne", taille: [900, 1180], zonesSures: { top: 0, bottom: 0, left: 0, right: 0 }, scenario: "etages", etapes: [...charge,
+    { verifier: "(() => { const s = document.getElementById('vue-seg').getBoundingClientRect(), b = document.getElementById('affichage-open').getBoundingClientRect(); return Math.abs((s.top + s.bottom) / 2 - (b.top + b.bottom) / 2) <= 2 && getComputedStyle(document.querySelector('#affichage-open .bar-label')).display !== 'none'; })()", message: "Liste · Plan et « Affichage » (avec son libellé) sur une même ligne" },
+    { verifier: "new Set([...document.querySelectorAll('.rooms > .room')].map((n) => Math.round(n.getBoundingClientRect().left))).size === 2", message: "les cartes de pièce en 2 colonnes" },
+    ongletPlan, { attendre: { texte: "Chambre 1" } }, { pause: 500 },
+    { verifier: "(() => { const s = document.getElementById('vue-seg').getBoundingClientRect(), f = document.querySelector('.plan-floors').getBoundingClientRect(); return Math.abs(s.top - f.top) <= 1 && f.left > s.right; })()", message: "en Plan, le segment d'étages est sur la même ligne que Liste · Plan" }] },
+  { nom: "Tablette-menu-ancre", taille: [900, 1180], zonesSures: { top: 0, bottom: 0, left: 0, right: 0 }, scenario: "etages", etapes: [...charge, ...ouvrirAffichage,
+    { verifier: "(() => { const s = document.getElementById('sheet'), r = s.getBoundingClientRect(), b = document.getElementById('affichage-open').getBoundingClientRect(); return s.classList.contains('anchored') && Math.round(r.width) === 340 && r.top >= b.bottom && Math.abs(r.right - b.right) <= 1 && getComputedStyle(document.getElementById('sheet-backdrop')).backgroundColor === 'rgba(0, 0, 0, 0)'; })()", message: "menu ancré sous son bouton, 340 px, voile transparent" },
+    { js: "document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))" }, { pause: 200 },
+    { verifier: "document.getElementById('sheet').hidden && !document.getElementById('app').inert", message: "Échap ferme le menu" }] },
+  { nom: "Bureau-panneau", taille: [1440, 900], zonesSures: { top: 0, bottom: 0, left: 0, right: 0 }, scenario: "etages", etapes: [...charge,
+    { verifier: "(() => { const t = document.getElementById('tabs').getBoundingClientRect(); return Math.round(t.top) === 0 && Math.round(t.height) === 42 && getComputedStyle(document.getElementById('title')).fontSize === '26px'; })()", message: "onglets en haut (42 px), titre de 26 px" },
+    { verifier: "new Set([...document.querySelectorAll('.rooms > .room')].map((n) => Math.round(n.getBoundingClientRect().left))).size === 3", message: "les cartes de pièce en grille de 3 colonnes" },
+    { verifier: "[...document.querySelectorAll('.room-floor')].length > 0 && [...document.querySelectorAll('.room-name')].every((h) => { const r = document.createRange(); r.selectNodeContents(h.firstChild); return r.getClientRects().length === 1; })", message: "note d'étage à côté du nom, sans retour à la ligne" },
+    { clic: { texte: "Plafonnier" } }, { attendre: { texte: "Fermer" } }, { pause: 400 },
+    { verifier: "(() => { const s = document.getElementById('sheet'), r = s.getBoundingClientRect(), v = document.getElementById('view').getBoundingClientRect(); return s.classList.contains('panel') && s.getAttribute('aria-modal') === 'false' && Math.round(r.width) === 360 && Math.round(r.right) === innerWidth && Math.round(r.top) === 42 && document.getElementById('sheet-backdrop').hidden && !document.getElementById('app').inert && v.right <= innerWidth - 360 + 0.5; })()", message: "fiche en panneau de 360 px, non modal, le contenu se resserre à côté" },
+    { verifier: "[...document.querySelectorAll('.room-name')].every((h) => { const r = document.createRange(); r.selectNodeContents(h.firstChild); return r.getClientRects().length === 1; })", message: "panneau ouvert : les noms de pièce restent sur une ligne" },
+    { verifier: "[...document.querySelectorAll('.room')].every((s) => { const c = s.getBoundingClientRect(); return [...s.querySelectorAll('.room-head a.sensor, .room-head .room-name')].every((n) => n.getBoundingClientRect().right <= c.right + 0.5); })", message: "panneau ouvert : la température et les capteurs restent entiers dans la carte" },
+    { clic: { texte: "Températures", dans: "#tabs" } }, { attendre: { texte: "Salon" } }, { pause: 300 },
+    { verifier: "document.getElementById('sheet').hidden && !document.body.classList.contains('panel-open')", message: "changer d'onglet ferme le panneau" }] },
 ];

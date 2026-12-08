@@ -54,6 +54,9 @@ const ouvrirReglages = [reglages, { attendre: [{ texte: "Se déconnecter" }, { t
 // Le menu Affichage (bouton de la barre de Maison, Liste seulement) et le mode Modifier qu'il ouvre (« Modifier mon ordre… »).
 const ouvrirAffichage = [{ clic: ["#affichage-open", { aria: "Affichage" }] }, { attendre: { texte: "Trier les pièces" } }, { pause: 400 }];
 const groupe = JSON.stringify({ vue: "liste", grouper: true, tri: "plan", dernierEtage: null });
+const TABLETTE = [900, 1180];
+const BUREAU = [1440, 900];
+const SANS_ZONES = { top: 0, bottom: 0, left: 0, right: 0 };
 
 const fiche = (cible, marque) => [...charge, { ouvrirFiche: cible, marque: marque ?? [{ texte: "Informations techniques" }, "#sheet:not([hidden])"] }, { pause: 500 }];
 
@@ -95,6 +98,18 @@ export default [
   { nom: "Affichage", scenario: "etages", graines: { "ostal.vue": groupe }, etapes: [...charge, ...ouvrirAffichage] },
   { nom: "Maison-groupee", scenario: "etages", graines: { "ostal.vue": groupe }, etapes: [...charge, { attendre: { texte: "Rez-de-chaussée ·" } }, { pause: 400 }] },
   { nom: "Maison-groupee-modifier", scenario: "etages", graines: { "ostal.vue": groupe }, etapes: [...charge, ...ouvrirAffichage, { clic: { texte: "Modifier mon ordre" } }, { attendre: { texte: "Terminé" } }, { pause: 500 }] },
+
+  // ---- Grands écrans (PR 3) : tablette 900 × 1180 et bureau 1440 × 900, sans zones sûres ----
+  { nom: "Tablette-Maison", taille: TABLETTE, zonesSures: SANS_ZONES, scenario: "etages", graines: { "ostal.vue": groupe }, etapes: [...charge, { attendre: { texte: "Rez-de-chaussée ·" } }, { pause: 600 }] },
+  { nom: "Tablette-Affichage", taille: TABLETTE, zonesSures: SANS_ZONES, scenario: "etages", graines: { "ostal.vue": groupe }, etapes: [...charge, ...ouvrirAffichage] },
+  { nom: "Tablette-Plan", taille: TABLETTE, zonesSures: SANS_ZONES, scenario: "etages", etapes: [...charge, onglets.plan, { attendre: { texte: "Chambre 1" } }, { pause: 800 }] },
+  { nom: "Bureau-Maison", taille: BUREAU, zonesSures: SANS_ZONES, scenario: "etages", etapes: [...charge, { pause: 600 }] },
+  { nom: "Bureau-Maison-groupee", taille: BUREAU, zonesSures: SANS_ZONES, scenario: "etages", graines: { "ostal.vue": groupe }, etapes: [...charge, { attendre: { texte: "Rez-de-chaussée ·" } }, { pause: 600 }] },
+  { nom: "Bureau-Fiche", taille: BUREAU, zonesSures: SANS_ZONES, scenario: "etages", etapes: [...charge, { clic: { texte: "Plafonnier" } }, { attendre: { texte: "Fermer" } }, { pause: 600 }] },
+  { nom: "Bureau-Plan-Fiche", taille: BUREAU, zonesSures: SANS_ZONES, scenario: "etages", etapes: [...charge, onglets.plan, { attendre: { texte: "Chambre 1" } }, { pause: 600 }, { clic: ".plan .pi[data-id]" }, { attendre: { texte: "Fermer" } }, { pause: 900 }] },
+  { nom: "Bureau-Affichage", taille: BUREAU, zonesSures: SANS_ZONES, scenario: "etages", etapes: [...charge, ...ouvrirAffichage] },
+  { nom: "Bureau-Temperatures", taille: BUREAU, zonesSures: SANS_ZONES, scenario: "meteo", etapes: [...charge, onglets.temperatures, { attendre: { texte: "Salon" } }, { pause: 1200 }] },
+  { nom: "Bureau-Cameras", taille: BUREAU, zonesSures: SANS_ZONES, etapes: [...charge, onglets.cameras, { attendre: { texte: "Garage" } }, { pause: 800 }] },
 
   // ---- Mob-Temperatures-etats ----
   { nom: "Temperatures-curseur", scenario: "meteo", maquette: planche("Mob-Temperatures-etats.dc.html", 0), etapes: [...charge, onglets.temperatures, { attendre: { texte: "Salon" } }, { pause: 1200 }, { toucher: ["svg[tabindex='0']", "main svg", "svg"], dx: 0.536, dy: 0.5 }, { pause: 500 }] },

@@ -278,13 +278,14 @@ function fovPath(kind) {
  * Monte le plan dans `root`. `ctx` : { getPlan, getDevices (Map id -> appareil), getCameras,
  * getExpect(id) (commande en cours), loaded (booléen), onOpenDevice(id), onOpenCameras(),
  * floorId (facultatif : l'identifiant de l'étage vu en dernier, gardé par Maison), onFloor(id) (facultatif :
- * appelé quand on choisit un étage) }. Un étage disparu ramène au premier étage non vide.
+ * appelé quand on choisit un étage), floorsHost (facultatif : l'élément qui reçoit le segment d'étages, la barre
+ * d'outils de Maison ; sinon il est en haut du plan) }. Un étage disparu ramène au premier étage non vide.
  * Rend { update(), destroy() } ; update() se rappelle à chaque changement d'état.
  */
 export function mountPlan(root, ctx) {
   const wrap = html("div", "plan");
   // Les étages : un segment en haut, seulement s'il y en a au moins deux.
-  const floorsBox = html("div", "segment");
+  const floorsBox = html("div", "segment plan-floors");
   floorsBox.setAttribute("role", "group");
   floorsBox.setAttribute("aria-label", "Étage");
   floorsBox.hidden = true;
@@ -296,7 +297,10 @@ export function mountPlan(root, ctx) {
   const message = html("div", "empty-state plan-empty");
   message.hidden = true;
   stage.append(svg, message);
-  wrap.append(floorsBox, stage);
+  if (ctx.floorsHost) {
+    ctx.floorsHost.appendChild(floorsBox);
+    wrap.append(stage);
+  } else wrap.append(floorsBox, stage);
   root.appendChild(wrap);
 
   // L'étage choisi est retenu par son identifiant (les étages peuvent être réordonnés ou retirés sur le Mac).
@@ -800,6 +804,7 @@ export function mountPlan(root, ctx) {
       observer?.disconnect();
       document.removeEventListener("click", swallowGhostClick, true);
       if (raf) cancelAnimationFrame(raf);
+      floorsBox.remove();
       wrap.remove();
     },
   };

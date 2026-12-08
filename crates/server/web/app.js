@@ -708,6 +708,7 @@ function fillRoom(section, title, model, lost) {
   const focus = section.contains(document.activeElement) ? document.activeElement.dataset.focus : null;
   const head = make("div", "room-head");
   section._heading.textContent = title;
+  if (section.dataset.floorName) section._heading.appendChild(make("span", "room-floor", section.dataset.floorName));
   head.appendChild(section._heading);
   const pills = model.pills ?? [];
   if (pills.length || model.temp) {
@@ -1104,6 +1105,10 @@ function renderDevices() {
   const byKey = new Map(layout.groups.map((g) => [g.key, g]));
   // Le menu Affichage : groupé par étage ou non, trié par le plan, Mon ordre (« ostal.rooms ») ou le nom (affichage.js).
   const shown = arrange({ floors: planFloors(), rooms, loose: byKey.has("loose"), bridges: layout.bridges.length > 0, grouper: vueUi.grouper, tri: vueUi.tri, saved: roomOrder.saved });
+  // Non groupé, à partir de deux étages : la petite note d'étage à côté du nom de la pièce, montrée sur bureau seulement
+  // (comme l'app de bureau ; téléphone et tablette gardent M-08 : l'étage n'est jamais écrit sur la section).
+  const floorName = new Map(planFloors().map((f) => [f.id, f.name]));
+  const floorNote = new Map(!shown.grouped && floorName.size > 1 ? rooms.map((r) => [r.key, floorName.get(r.floor) ?? ""]) : []);
   const hasRooms = (state.plan?.floors ?? []).some((f) => (f.rooms ?? []).length > 0);
   const signature = JSON.stringify([shown, layout.groups.map((g) => [g.key, g.title]), state.devices.size === 0, hasRooms]);
   if (structureDirty || view._signature !== signature || view._tab !== "devices") {
@@ -1127,7 +1132,11 @@ function renderDevices() {
           const section = roomElement("bridges", "Ponts");
           section.classList.add("bridges");
           list.appendChild(section);
-        } else if (byKey.has(key)) list.appendChild(roomElement(key, byKey.get(key).title));
+        } else if (byKey.has(key)) {
+          const section = roomElement(key, byKey.get(key).title);
+          if (floorNote.get(key)) section.dataset.floorName = floorNote.get(key);
+          list.appendChild(section);
+        }
       }
     }
     const rooms = list;
@@ -1362,6 +1371,7 @@ function renderPlan() {
       getCameras: () => state.cameras,
       getExpect: (id) => expects.get(id) ?? null,
       get loaded() { return state.loaded; },
+      floorsHost: $("#maison-bar"), // le segment d'étages dans la barre d'outils : une seule ligne dès la tablette
       onOpenDevice: (id) => openDetail(id),
       onOpenCameras: () => selectTab("cameras"),
       floorId: vueUi.dernierEtage,
@@ -1818,12 +1828,20 @@ window.addEventListener("popstate", () => {
 // ---------------------------------------------------------------------------
 let sheetId = null;
 let sheetOpener = null;
+let sheetKind = ""; // « fiche », « menu » ou rien : décide de la place de la feuille sur grand écran (placeSheet)
 const sheetEl = $("#sheet");
+
+/** Les seuils de largeur de l'app web, en px : les mêmes, écrits en dur, que les `@media` de fin d'app.css. Téléphone
+ *  sous 768 ; tablette de 768 à 1199 (menu Affichage ancré) ; bureau à partir de 1200 (fiche en panneau latéral). */
+const BREAKPOINTS = { tablet: 768, wide: 1200 };
+const tabletScreen = window.matchMedia?.(`(min-width: ${BREAKPOINTS.tablet}px)`) ?? null;
+const wideScreen = window.matchMedia?.(`(min-width: ${BREAKPOINTS.wide}px)`) ?? null;
 
 /** Affiche la feuille. `size` : « tall » pour les pages de Réglages (presque tout l'écran), sinon à la
  *  hauteur du contenu. */
 function showSheet(size = "", kind = "") {
   if (sheetEl.hidden) sheetOpener = document.activeElement;
+  sheetKind = kind;
   sheetEl.classList.toggle("fiche", kind === "fiche"); // la fiche d'un appareil : barre de titre aux cotes de Mob-Fiche-*
   sheetEl.classList.toggle("settings", settingsUi.open); // la poignée de Réglages est d'un point plus courte (maquettes)
   sheetEl.classList.remove("settling");
@@ -1831,18 +1849,47 @@ function showSheet(size = "", kind = "") {
   $("#sheet-back").hidden = !settingsUi.open || settingsUi.page === "root";
   $("#sheet-body").scrollTop = 0;
   sheetEl.hidden = false;
-  $("#sheet-backdrop").hidden = false;
-  $("#app").inert = true;
+  placeSheet();
   sheetEl.setAttribute("tabindex", "-1");
   $("#sheet-close").focus();
 }
+
+/** La place de la feuille selon la largeur. Partout : posée en bas, modale (voile, fond inerte, focus gardé). Dès la
+ *  tablette, le menu Affichage est ancré sous son bouton (340 px, voile transparent). Sur bureau, la fiche d'un appareil
+ *  est un panneau latéral de 360 px, NON modal : pas de voile, le reste de l'app reste utilisable et se resserre à côté
+ *  (le Plan se redimensionne). Refaite quand la largeur franchit un seuil. */
+function placeSheet() {
+  if (sheetEl.hidden) return;
+  const panel = sheetKind === "fiche" && wideScreen?.matches === true;
+  const button = $("#affichage-open").getBoundingClientRect();
+  const anchored = sheetKind === "menu" && tabletScreen?.matches === true && button.width > 0;
+  sheetEl.classList.toggle("panel", panel);
+  sheetEl.classList.toggle("anchored", anchored);
+  sheetEl.setAttribute("aria-modal", panel ? "false" : "true");
+  document.body.classList.toggle("panel-open", panel);
+  $("#sheet-backdrop").hidden = panel;
+  $("#sheet-backdrop").classList.toggle("clear", anchored);
+  $("#app").inert = !panel;
+  if (anchored) {
+    sheetEl.style.setProperty("--anchor-top", `${Math.round(button.bottom + 6)}px`);
+    sheetEl.style.setProperty("--anchor-right", `${Math.max(8, Math.round(window.innerWidth - button.right))}px`);
+  }
+}
+tabletScreen?.addEventListener?.("change", placeSheet);
+wideScreen?.addEventListener?.("change", placeSheet);
+window.addEventListener("resize", () => { if (sheetEl.classList.contains("anchored")) placeSheet(); });
 
 function closeSheet() {
   releaseClip?.();
   releaseClip = null;
   const wasOpen = !sheetEl.hidden;
   sheetEl.hidden = true;
+  sheetKind = "";
+  sheetEl.classList.remove("panel", "anchored");
+  sheetEl.setAttribute("aria-modal", "true");
+  document.body.classList.remove("panel-open");
   $("#sheet-backdrop").hidden = true;
+  $("#sheet-backdrop").classList.remove("clear");
   $("#app").inert = false;
   delete $("#sheet-body").dataset.id;
   sheetId = null;
@@ -1873,6 +1920,7 @@ function enableSheetDrag() {
   for (const handle of [$("#sheet-grab"), $("#sheet-bar")]) {
     handle.addEventListener("pointerdown", (e) => {
       if (e.button > 0 || e.target.closest("button")) return;
+      if (sheetEl.classList.contains("panel") || sheetEl.classList.contains("anchored")) return; // panneau et menu ancré ne se tirent pas
       drag = { id: e.pointerId, y: e.clientY, at: e.timeStamp, dy: 0 };
       handle.setPointerCapture?.(e.pointerId);
       sheetEl.classList.remove("settling");
@@ -3085,6 +3133,7 @@ function selectTab(name) {
   if (name !== "cameras") { exitFull(); stopPlayers(); }
   if (name !== "temps") stopTemps();
   if (name !== "devices") stopPlan();
+  if (name !== "devices" && sheetEl.classList.contains("panel")) closeSheet(); // la fiche en panneau est celle de Maison
   camPage = "list";
   syncHeader();
   syncHeaderButtons();
@@ -3254,7 +3303,7 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && fullCam?.mode === "css") { exitFull(); return; }
   if ($("#sheet").hidden) return;
   if (e.key === "Escape") { closeSheet(); return; }
-  if (e.key !== "Tab") return;
+  if (e.key !== "Tab" || sheetEl.classList.contains("panel")) return; // le panneau de bureau n'est pas modal : Tab en sort
   const focusable = [...$("#sheet").querySelectorAll("button, summary, [href], input, [tabindex]:not([tabindex='-1'])")].filter((n) => !n.disabled && n.offsetParent !== null);
   if (!focusable.length) return;
   const first = focusable[0];

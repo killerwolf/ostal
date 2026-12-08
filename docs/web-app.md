@@ -28,6 +28,19 @@ Planches `D-*` du canevas « Refonte d'Ostal : serveur et app » (page « Décis
   Choisir **Nom** n'efface pas Mon ordre. Logique pure dans `affichage.js` (`arrange`, `mergeOrder`, `moveInFloor`,
   `orderToSave`, `movedText`), essayée par `affichage.test.mjs` sur la fixture
   `crates/server/web/fixtures/maison-groupes.json` (à reprendre plus tard par un test Rust).
+- **Grands écrans** (planches `D-Tablette-Maison`, `D-Bureau-Maison`) : deux seuils écrits en dur, 768 et 1200 px,
+  commentés en fin d'`app.css`, et une seule constante JS `BREAKPOINTS` (`app.js`) pour `matchMedia`.
+  - **Téléphone** (< 768) : rien ne change.
+  - **Tablette** (768 à 1199) : barre d'outils en une ligne (Liste · Plan, puis le segment d'étages du Plan ou
+    « Affichage » avec son libellé) ; menu Affichage **ancré** sous son bouton (340 px, voile transparent, ni poignée
+    ni glissement) ; cartes de pièce en **2 colonnes** ; barre d'onglets compacte (pictogramme et libellé côte à côte).
+  - **Bureau** (≥ 1200) : onglets **soulignés en haut** (42 px, avec le mode et « ⋯ »), plus de barre du bas ; titre de
+    26 px qui ne se replie pas ; **une carte par pièce en grille** (3 colonnes au plus) ; non groupé, une petite note
+    d'étage à côté du nom de la pièce ; la **fiche d'un appareil** devient un **panneau de 360 px à droite**, non modal
+    (pas de voile, l'app reste utilisable, Tab en sort, Échap le ferme ; changer d'onglet le ferme) et le contenu, Plan
+    compris, se resserre à côté. Températures et Caméras passent de 1000 à 1200 px (caméras : 3 colonnes au plus).
+  - Le segment d'étages du Plan est rangé dans la barre d'outils de Maison (`plan.js`, `ctx.floorsHost`) ; sur
+    téléphone il garde sa propre ligne sous Liste · Plan.
 - Rayons : `design/tokens.json` a maintenant `radius.group` (12) et `radius.sheet` (20) ; `--web-radius-group` et
   `--web-radius-sheet` d'`app.css` les reprennent (rendu inchangé).
 
