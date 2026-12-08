@@ -1,6 +1,6 @@
 // Page Températures (refonte mobile, charte v2) : le choix de la durée (1 h, 24 h, 7 j), un graphique à une
 // courbe par pièce (par thermomètre quand une pièce en a plusieurs) et, si l'extension Météo a un relevé, une
-// courbe « À l'extérieur » en tirets, puis la liste : chaque rangée est une case carrée (légende et commande
+// courbe « À l'extérieur » en tirets, puis la liste : chaque rangée est une case arrondie (légende et commande
 // en un seul élément) qui montre ou masque sa courbe. Un curseur au toucher donne les valeurs dans une bande
 // superposée, bord bas collé au graphique (rien ne se déplace dessous). Le choix des courbes et de la durée est gardé dans le localStorage de l'app. Mêmes
 // règles de courbe que le client de bureau (charts.js).
@@ -165,7 +165,7 @@ export function mountTemps(root, { request, getSensors, getOutside = () => null,
   wrap.append(seg, note, plot, list);
   root.appendChild(wrap);
 
-  /** Une rangée : un `<label>` dont la case carrée (22, cible 44) montre ou masque la courbe. */
+  /** Une rangée : un `<label>` dont la case arrondie (22, cible 44) montre ou masque la courbe. */
   function makeRow(entry, className) {
     const row = make("label", `trow s${entry.colorIndex}${entry.dashed && entry.colorIndex > 0 ? " dash" : ""}${className ? ` ${className}` : ""}`);
     const input = make("input");
@@ -312,7 +312,7 @@ export function mountTemps(root, { request, getSensors, getOutside = () => null,
     if (cursorT !== null) showCursor(cursorT);
   }
 
-  /** La bande du curseur : l'heure, puis pour chaque courbe un carré de sa couleur, son nom et sa valeur. */
+  /** La bande du curseur : l'heure, puis pour chaque courbe un rond de sa couleur, son nom et sa valeur. */
   function showCursor(t) {
     if (!chart?.hasData) return;
     const w = windowOf();

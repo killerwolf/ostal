@@ -5,6 +5,12 @@ Statut : révision du 02/12/2026, après l'essai de la version livrée par Hamdi
 les cibles de 44 pt ne changent pas. `design/tokens.json` n'est **pas** modifié (il sert aussi à l'app de bureau) :
 les valeurs ci-dessous sont une surcharge propre au mobile, à reporter dans `tokens.css` (`--radius: 0`).
 
+> **Révision du 08/12/2026 (rayons et plan)** : Hamdi préfère les arrondis d'avant. Les rayons de la v1 reviennent
+> (tableau du § 3, colonne « Avant ») pour tout ce qui ne va pas d'un bord à l'autre de l'écran : pastilles, boutons,
+> interrupteurs, cases, segment, feuille, dialogue, vignettes d'événement, marqueurs de courbe. Les bandes pleine largeur
+> gardent leurs coins droits ; tout le reste de cette charte (pleine largeur, densité, retrait de 16 px) reste valable.
+> Le plan a ses pastilles rondes de 36 pt et une marge d'ajustement : voir `docs/web-app.md`, section Plan.
+
 ## 1. Le retour d'Hamdi
 
 1. **Plus aucun arrondi** : tuiles, pastilles, feuilles, boutons, champs, segments, cases, interrupteurs, pastilles de

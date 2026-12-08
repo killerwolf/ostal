@@ -123,7 +123,7 @@ pas de framework, pas de nouvelle dépendance Rust.
 
 ## Ce qu'elle fait
 
-- **Style** : « tableau de bord », tout est collé et droit. Coins carrés (rayon 0), marges
+- **Style** : « tableau de bord », tout est collé. Marges
   minimales, en-têtes compacts, tuiles jointives séparées par un trait de 1 px
   (`--color-line`). Les valeurs propres au web (rayon, espacements serrés, hauteurs) sont des
   variables `--web-*` en tête de `app.css` ; `design/tokens.css`, partagé avec le client de
@@ -132,12 +132,19 @@ pas de framework, pas de nouvelle dépendance Rust.
   carte : l'écran est le seul conteneur, tout est pleine largeur, séparé par des aplats et des traits de 1 px, avec
   un seul retrait de 16 px pour le texte. Les descriptions de lots ci-dessous datent de la v1 pour les formes
   (pastilles, tuiles, marges) ; les règles de contenu et de comportement restent vraies.
+- **Rayons revenus (8 décembre 2026)** : à la demande d'Hamdi, les arrondis d'avant la charte v2 reviennent
+  (`--web-radius` 10 pt = `--radius-card`, `--web-radius-group` 12 pt, `--web-radius-sheet` 20 pt ; pastille de mode,
+  interrupteurs ronds, cases à 7 pt, segment à rail de 12 pt et cases de 9 pt, boutons de volet à 8 pt, haut des
+  feuilles, dialogue à 14 pt, vignettes d'événement, pastilles de capteur, marqueurs ronds des courbes). Le reste de
+  la v2 reste : pleine largeur, densité, ordre des pièces, courbe extérieure. Ce qui va **d'un bord à l'autre** de
+  l'écran garde des coins droits (pièces, listes, ligne d'alerte, bouton principal et champs bord à bord, bloc de
+  température, vignettes de caméra, boutons d'une feuille, toast).
 - **Ordre des pièces** (Maison) : le lien « Modifier l'ordre des pièces » ouvre un mode à poignées (`tiles.js` :
   `applyRoomOrder`, `moveItem`, `differsFromPlan`). L'ordre est gardé sur l'appareil (`localStorage`, clé
   `ostal.rooms`, identifiants « étage/pièce ») ; sans clé, l'ordre du plan s'applique ; « Rétablir l'ordre du plan »
   supprime la clé. L'app de bureau garde l'ordre du plan.
 - **Courbe extérieure** (Températures) : avec l'extension Météo, « À l'extérieur » est la première rangée et une
-  courbe en tirets, tirée de `hourly` (`GET /api/weather`). Chaque rangée a une case carrée qui montre ou masque sa
+  courbe en tirets, tirée de `hourly` (`GET /api/weather`). Chaque rangée a une case qui montre ou masque sa
   courbe (clé `ostal.temps`, identifiant réservé `outside`). La lecture au toucher se superpose au segment, sans
   déplacer le graphique.
 - **Appareils** (refonte iPhone, lot 2) : **une tuile par pièce, une colonne**, dans l'ordre du plan (même
