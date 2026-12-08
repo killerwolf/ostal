@@ -13,17 +13,23 @@ const NS = "http://www.w3.org/2000/svg";
 export const EMPTY_TITLE = "Aucun plan";
 export const EMPTY_TEXT = "Dessinez-le sur le Mac.";
 
-const PAD = 0; // marge autour du plan à l'ajustement (px) : le plan va de bord à bord (charte v2)
+const R = 18; // rayon d'une pastille d'appareil (ronde, 36 pt ; la cible tactile, invisible, en fait 48)
+const HIT = 24; // rayon de la cible tactile
+// Marge autour du plan à l'ajustement (px). Variante « une boîte » : les pièces touchent le bord de la boîte arrondie (une
+// seule ligne de contour) ; les pastilles, elles, sont ramenées dedans (voir EDGE).
+export const PAD = 0;
+const EDGE = R + 2; // une pastille garde au moins 2 px entre son bord et le bord du cadre
+const GAP = 4; // écart minimal entre deux pastilles voisines (px)
+const MAX_SHIFT = 3 * R; // une pastille n'est jamais écartée de plus de 54 px de sa vraie place
 const MARGIN_M = 0; // les pièces vont jusqu'à la marge du cadre (PAD)
-const PHONE_W = 700; // au plus : cadre de téléphone (le plan va de bord à bord, aligné en haut)
+const PHONE_W = 700; // au plus : cadre de téléphone (le plan est ajusté à la largeur, aligné en haut)
 const MAX_FIT = 90; // pas plus de 90 px par mètre à l'ajustement
 const ZOOM_OUT = 0.6; // jusqu'à 0,6 fois l'ajustement
 const ZOOM_IN = 14; // jusqu'à 14 fois l'ajustement
 const KEEP_PX = 56; // une part du plan reste toujours à l'écran
 const TAP_SLOP = 8; // en dessous, un doigt qui bouge reste un tap
 const DOUBLE_TAP_MS = 320; // deux touchers sur le fond, plus proches que cela : recentrer
-const R = 24; // demi-côté d'une pastille d'appareil : un carré de 48 pt (charte v2), cible tactile comprise
-const NAME_OFF = R + 20; // du centre de la pastille à la ligne de base de son nom
+const NAME_OFF = 16; // du bord bas de la pastille à la ligne de base de son nom
 const VALUE_OFF = NAME_OFF + 14; // et à celle de la valeur d'un état anormal
 
 // ---------------------------------------------------------------------------
@@ -44,19 +50,19 @@ export function boundsOf(floor) {
 }
 
 /**
- * Vue d'ajustement : { s (px/m), tx, ty (px) }.
- * Sur téléphone (cadre de 700 px de large au plus) le plan touche les deux bords : il est ajusté à la LARGEUR, aligné en haut ;
- * plus haut que la vue, il se fait glisser au doigt ; plus court, le fond de l'écran reste dessous. Sur une tablette ou un
+ * Vue d'ajustement : { s (px/m), tx, ty (px) }, avec `pad` px de marge (PAD par défaut).
+ * Sur téléphone (cadre de 700 px de large au plus) le plan est ajusté à la LARGEUR (moins la marge), aligné en haut ;
+ * plus haut que la vue, il se fait glisser au doigt ; plus court, le fond reste dessous. Sur une tablette ou un
  * ordinateur, il tient entier dans le cadre, centré.
  */
-export function fitView(bounds, w, h) {
+export function fitView(bounds, w, h, pad = PAD) {
   const bw = Math.max(bounds.x1 - bounds.x0, 1);
   const bh = Math.max(bounds.y1 - bounds.y0, 1);
   if (w <= PHONE_W) {
-    const s = Math.max(1, w / bw);
-    return { s, tx: -bounds.x0 * s, ty: -bounds.y0 * s };
+    const s = Math.max(1, (w - 2 * pad) / bw);
+    return { s, tx: pad - bounds.x0 * s, ty: pad - bounds.y0 * s };
   }
-  const s = Math.max(1, Math.min(MAX_FIT, (w - 2 * PAD) / bw, (h - 2 * PAD) / bh));
+  const s = Math.max(1, Math.min(MAX_FIT, (w - 2 * pad) / bw, (h - 2 * pad) / bh));
   return { s, tx: (w - bw * s) / 2 - bounds.x0 * s, ty: (h - bh * s) / 2 - bounds.y0 * s };
 }
 
@@ -99,6 +105,84 @@ export function pinchView(start, d0, mid0, d1, mid1) {
   const wx = (mid0.x - start.tx) / start.s;
   const wy = (mid0.y - start.ty) / start.s;
   return { s, tx: mid1.x - wx * s, ty: mid1.y - wy * s };
+}
+
+/**
+ * Écarte des pastilles qui se chevauchent à l'écran. `points` : [{ x, y, mobility }] (px ; `mobility` > 0, un objet
+ * décoratif bouge plus qu'un appareil). Deux pastilles se gênent quand leurs carrés de côté `d` se chevauchent : la
+ * paire s'écarte sur l'axe où il faut bouger le moins, selon la mobilité de chacune. `obstacles` : rectangles fixes
+ * { x0, y0, x1, y1 } (les noms de pièce) dont les pastilles sortent ; `box` : bornes des centres ; `maxShift` : au plus
+ * ce déplacement par rapport à la vraie place, sur chaque axe. Rend [{ x, y }] dans le même ordre (fonction pure).
+ */
+export function spreadPoints(points, d, { obstacles = [], box = null, maxShift = Infinity, iterations = 32 } = {}) {
+  const p = points.map((q) => ({ x: q.x, y: q.y }));
+  const half = d / 2;
+  const keep = (q, i) => {
+    const o = points[i];
+    q.x = Math.max(o.x - maxShift, Math.min(o.x + maxShift, q.x));
+    q.y = Math.max(o.y - maxShift, Math.min(o.y + maxShift, q.y));
+    if (box) {
+      q.x = box.x0 > box.x1 ? (box.x0 + box.x1) / 2 : Math.max(box.x0, Math.min(box.x1, q.x));
+      q.y = box.y0 > box.y1 ? (box.y0 + box.y1) / 2 : Math.max(box.y0, Math.min(box.y1, q.y));
+    }
+  };
+  p.forEach(keep);
+  for (let it = 0; it < iterations; it++) {
+    let moved = false;
+    for (let i = 0; i < p.length; i++) {
+      for (let j = i + 1; j < p.length; j++) {
+        const dx = p[j].x - p[i].x;
+        const dy = p[j].y - p[i].y;
+        const ox = d - Math.abs(dx);
+        const oy = d - Math.abs(dy);
+        if (ox <= 0.01 || oy <= 0.01) continue;
+        moved = true;
+        const mi = points[i].mobility ?? 1;
+        const mj = points[j].mobility ?? 1;
+        const si = mi / (mi + mj);
+        const sj = 1 - si;
+        // Deux pastilles au même endroit : la seconde part vers la droite.
+        if (ox <= oy) {
+          const dir = dx >= 0 ? 1 : -1;
+          p[i].x -= dir * ox * si;
+          p[j].x += dir * ox * sj;
+        } else {
+          const dir = dy >= 0 ? 1 : -1;
+          p[i].y -= dir * oy * si;
+          p[j].y += dir * oy * sj;
+        }
+      }
+    }
+    for (const q of p) {
+      for (const o of obstacles) {
+        const left = q.x + half - o.x0;
+        const right = o.x1 - (q.x - half);
+        const up = q.y + half - o.y0;
+        const down = o.y1 - (q.y - half);
+        const m = Math.min(left, right, up, down);
+        if (m <= 0.01) continue;
+        moved = true;
+        if (m === left) q.x -= left;
+        else if (m === right) q.x += right;
+        else if (m === up) q.y -= up;
+        else q.y += down;
+      }
+    }
+    p.forEach(keep);
+    if (!moved) break;
+  }
+  return p;
+}
+
+/** Les paires d'indices de `p` ([{ x, y }]) dont les carrés de côté `d` se chevauchent encore. */
+export function overlaps(p, d) {
+  const out = [];
+  for (let i = 0; i < p.length; i++) {
+    for (let j = i + 1; j < p.length; j++) {
+      if (Math.abs(p[j].x - p[i].x) < d - 0.5 && Math.abs(p[j].y - p[i].y) < d - 0.5) out.push([i, j]);
+    }
+  }
+  return out;
 }
 
 /** Étage à montrer d'abord : le premier qui a des pièces ou des objets. */
@@ -176,7 +260,7 @@ function setIcon(group, icon) {
   group._icon = icon;
   group.innerHTML = icon;
   const svg = group.firstElementChild;
-  if (svg) for (const [k, v] of [["x", -12], ["y", -12], ["width", 24], ["height", 24]]) svg.setAttribute(k, String(v));
+  if (svg) for (const [k, v] of [["x", -10], ["y", -10], ["width", 20], ["height", 20]]) svg.setAttribute(k, String(v));
 }
 
 /** Cône ou rectangle du champ d'une caméra, en mètres, orienté vers le haut (0 degré). */
@@ -228,57 +312,112 @@ export function mountPlan(root, ctx) {
   let destroyed = false;
   let raf = 0;
 
-  // ---- étiquettes qui ne se chevauchent pas ----
-  // Les pictogrammes restent toujours visibles. Les noms de pièce cherchent un coin libre ; le nom
-  // court d'un appareil (puis sa valeur) disparaît quand il en toucherait un autre : les appareils
-  // allumés ou injoignables passent d'abord, les objets décoratifs en dernier. En zoomant, tout revient.
-  const declutter = (k) => {
-    const placed = [];
-    const free = (b) => !placed.some((o) => hit(o, b));
-    const at = items.map((i) => ({ i, px: view.tx + view.s * i.x, py: view.ty + view.s * i.y }));
-    for (const { i, px, py } of at) {
-      const r = i.r * k + 2;
-      placed.push({ x0: px - r, y0: py - r, x1: px + r, y1: py + r });
+  // ---- pastilles et étiquettes qui ne se chevauchent pas ----
+  // Les pastilles gardent leur taille d'écran : à l'ajustement, deux appareils proches se toucheraient. Elles
+  // s'écartent donc (au plus MAX_SHIFT, un objet décoratif d'abord) et restent dans le cadre ; en zoomant, chacune
+  // revient à sa vraie place. Les noms de pièce prennent un coin libre, et les pastilles s'écartent d'eux. Le nom
+  // court d'un appareil (puis sa valeur) disparaît quand il en toucherait un autre : les appareils allumés ou
+  // injoignables passent d'abord, les objets décoratifs en dernier. En zoomant, tout revient.
+  const widthOf = (node, px) => {
+    const t = node.textContent;
+    if (node._wText !== t) {
+      node._wText = t;
+      let w = 0;
+      try { w = node.getComputedTextLength?.() ?? 0; } catch { /* pas encore dessiné */ }
+      node._w = w > 0 ? w : textW(t, px);
     }
+    return node._w;
+  };
+  const area = (a, b) => Math.max(0, Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0)) * Math.max(0, Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0));
+  const square = (q, r) => ({ x0: q.x - r, y0: q.y - r, x1: q.x + r, y1: q.y + r });
+
+  const placeLabels = (blockers) => {
+    const boxes = [];
     for (const l of labels) {
       const left = view.tx + view.s * l.x;
       const top = view.ty + view.s * l.y;
       const shown = view.s * l.w >= 70;
       l.node.style.visibility = shown ? "visible" : "hidden";
       if (!shown) continue;
-      const w = textW(l.node.textContent, 13);
+      const w = widthOf(l.node, 13);
       const right = left + view.s * l.w;
       const bottom = top + view.s * l.h;
-      // En haut à gauche, puis en bas à gauche, en haut à droite, en bas à droite.
+      // En haut à gauche, puis en bas à gauche, en haut à droite, en bas à droite : le premier coin libre, sinon le
+      // moins encombré.
       const spots = [
-        { anchor: "start", x: left + 16, y: top + 31, x0: left + 16 },
-        { anchor: "start", x: left + 16, y: bottom - 10, x0: left + 16 },
-        { anchor: "end", x: right - 16, y: top + 31, x0: right - 16 - w },
-        { anchor: "end", x: right - 16, y: bottom - 10, x0: right - 16 - w },
+        { anchor: "start", x: left + 12, y: top + 22, x0: left + 12 },
+        { anchor: "start", x: left + 12, y: bottom - 10, x0: left + 12 },
+        { anchor: "end", x: right - 12, y: top + 22, x0: right - 12 - w },
+        { anchor: "end", x: right - 12, y: bottom - 10, x0: right - 12 - w },
       ];
+      const boxOf = (c) => ({ x0: c.x0 - 2, y0: c.y - 14, x1: c.x0 + w + 2, y1: c.y + 5 });
       const fits = (c) => c.x0 + w <= right && c.y - 14 >= top - 2 && c.y + 4 <= bottom + 2;
-      const spot = spots.find((c) => fits(c) && free({ x0: c.x0, y0: c.y - 12, x1: c.x0 + w, y1: c.y + 4 })) ?? spots[0];
+      const cost = (c) => (fits(c) ? 0 : 1e6) + [...blockers, ...boxes].reduce((sum, o) => sum + area(o, boxOf(c)), 0);
+      const spot = spots.reduce((best, c) => (cost(c) < cost(best) ? c : best), spots[0]);
       l.node.setAttribute("text-anchor", spot.anchor);
       l.node.setAttribute("x", String(spot.x));
       l.node.setAttribute("y", String(spot.y));
-      placed.push({ x0: spot.x0, y0: spot.y - 12, x1: spot.x0 + w, y1: spot.y + 4 });
+      boxes.push(boxOf(spot));
     }
-    const rank = ({ i }) => (i.decor ? 2 : /\b(lit|warn|err)\b/.test(i.node.getAttribute("class") ?? "") ? 0 : 1);
-    for (const e of at.map((a, n) => ({ ...a, n })).sort((a, b) => rank(a) - rank(b) || a.n - b.n)) {
-      const [name, value] = e.i.texts.map(([node]) => node);
-      const base = e.py + e.i.r * k;
-      const box = (node, off, px) => {
-        const w = textW(node.textContent, px);
-        return { x0: e.px - w / 2, y0: base + off - 11, x1: e.px + w / 2, y1: base + off + 3 };
-      };
+    return boxes;
+  };
+
+  const layout = () => {
+    const d = 2 * R + GAP;
+    const inset = EDGE - PAD; // marge plus petite que EDGE : la pastille déborde un peu du plan, jamais du cadre
+    const box = {
+      x0: view.tx + view.s * bounds.x0 + inset, x1: view.tx + view.s * bounds.x1 - inset,
+      y0: view.ty + view.s * bounds.y0 + inset, y1: view.ty + view.s * bounds.y1 - inset,
+    };
+    const real = items.map((i) => ({ x: view.tx + view.s * i.x, y: view.ty + view.s * i.y, mobility: i.decor ? 3 : 1 }));
+    let at = spreadPoints(real, d, { box, maxShift: MAX_SHIFT });
+    const labelBoxes = placeLabels(at.map((q) => square(q, R + 2)));
+    if (labelBoxes.some((b) => at.some((q) => area(b, square(q, R + 2)) > 0))) at = spreadPoints(real, d, { obstacles: labelBoxes, box, maxShift: MAX_SHIFT });
+    // Ce qui se touche encore malgré tout : l'objet décoratif s'efface (il revient en zoomant).
+    const hidden = new Set();
+    for (const [a, b] of overlaps(at, 2 * R + 1)) {
+      if (hidden.has(a) || hidden.has(b)) continue;
+      if (items[b].decor) hidden.add(b);
+      else if (items[a].decor) hidden.add(a);
+    }
+    const placed = [...labelBoxes];
+    items.forEach((i, n) => {
+      i.node.style.visibility = hidden.has(n) ? "hidden" : "";
+      i.node.setAttribute("transform", `translate(${at[n].x} ${at[n].y})`);
+      if (!hidden.has(n)) placed.push(square(at[n], R + 2));
+    });
+    const rank = (n) => (items[n].decor ? 2 : /\b(lit|warn|err)\b/.test(items[n].node.getAttribute("class") ?? "") ? 0 : 1);
+    const order = items.map((_, n) => n).sort((a, b) => rank(a) - rank(b) || a - b);
+    for (const n of order) {
+      const i = items[n];
+      const { x, y } = at[n];
+      const [name, value] = i.texts.map(([node]) => node);
       const hasName = name.textContent !== "";
-      const nameBox = hasName ? box(name, e.i.texts[0][1], 12) : null;
-      const nameOk = hasName && free(nameBox);
+      const hasValue = value != null && value.textContent !== "";
+      if (hidden.has(n) || !hasName) {
+        name.style.visibility = "hidden";
+        if (value) value.style.visibility = "hidden";
+        continue;
+      }
+      // Le bloc du nom (et de la valeur) : centré sous la pastille, ramené dans le cadre ; au-dessus s'il sortait en bas.
+      const half = Math.max(widthOf(name, 12), hasValue ? widthOf(value, 12) : 0) / 2;
+      const cx = x < 0 || x > size.w ? x : Math.max(half + 2, Math.min(size.w - half - 2, x));
+      const lines = hasValue ? 2 : 1;
+      let nameY = R + NAME_OFF;
+      if (y + R + NAME_OFF + (lines - 1) * 14 + 4 > size.h - 2 && y - R - 6 - (lines - 1) * 14 - 12 >= 2) nameY = -R - 6 - (lines - 1) * 14;
+      const blockBox = { x0: cx - half, y0: y + nameY - 12, x1: cx + half, y1: y + nameY + (lines - 1) * 14 + 4 };
+      const nameBox = lines === 1 ? blockBox : { ...blockBox, y1: y + nameY + 4 };
+      const nameOk = !placed.some((o) => hit(o, nameBox));
+      for (const [node, dy] of [[name, 0], [value, 14]]) {
+        if (!node) continue;
+        node.setAttribute("x", String(cx - x));
+        node.setAttribute("y", String(nameY + dy));
+      }
       name.style.visibility = nameOk ? "visible" : "hidden";
       if (nameOk) placed.push(nameBox);
       if (value) {
-        const valueBox = value.textContent !== "" ? box(value, e.i.texts[1][1], 11) : null;
-        const valueOk = nameOk && valueBox != null && free(valueBox);
+        const valueBox = { ...blockBox, y0: y + nameY + 2 };
+        const valueOk = nameOk && hasValue && !placed.some((o) => hit(o, valueBox));
         value.style.visibility = valueOk ? "visible" : "hidden";
         if (valueOk) placed.push(valueBox);
       }
@@ -288,15 +427,9 @@ export function mountPlan(root, ctx) {
   // ---- vue ----
   const apply = () => {
     raf = 0;
-    if (destroyed || !view) return;
+    if (destroyed || !view || !bounds) return;
     world.setAttribute("transform", `translate(${view.tx} ${view.ty}) scale(${view.s})`);
-    // Les pastilles et les textes gardent leur taille d'écran, quel que soit le zoom.
-    const k = 1;
-    for (const i of items) {
-      i.node.setAttribute("transform", `translate(${view.tx + view.s * i.x} ${view.ty + view.s * i.y})`);
-      for (const [node, off] of i.texts) node.setAttribute("y", String(i.r * k + off));
-    }
-    declutter(k);
+    layout();
   };
   const schedule = () => { if (!raf) raf = requestAnimationFrame(apply); };
   const setView = (next) => {
@@ -316,6 +449,20 @@ export function mountPlan(root, ctx) {
     fitted = false;
     setView(zoomAt(view, factor, size.w / 2, size.h / 2));
   };
+  // Sur téléphone, la boîte prend la hauteur du plan ajusté à la largeur (pas de vide dans le cadre) ; plus haut que la
+  // place libre, elle s'arrête au bas de l'écran et le plan glisse dedans. Sans plan ou sur grand écran : toute la place.
+  const fitStage = () => {
+    const w = size.w || Math.round(svg.getBoundingClientRect().width);
+    if (!bounds || !w || w > PHONE_W) {
+      stage.style.removeProperty("height");
+      stage.style.removeProperty("flex-grow");
+      return;
+    }
+    const f = fitView(bounds, w, 1);
+    const border = stage.offsetHeight - stage.clientHeight;
+    stage.style.flexGrow = "0";
+    stage.style.height = `${Math.ceil((bounds.y1 - bounds.y0) * f.s + 2 * PAD + border)}px`;
+  };
   const measure = () => {
     const r = svg.getBoundingClientRect();
     const w = Math.round(r.width);
@@ -323,6 +470,7 @@ export function mountPlan(root, ctx) {
     if (!w || !h || (w === size.w && h === size.h)) return;
     size = { w, h };
     svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+    fitStage();
     if (!bounds) return;
     const keep = view;
     fit = fitView(bounds, w, h);
@@ -342,15 +490,15 @@ export function mountPlan(root, ctx) {
     const id = String(k.node_id);
     const group = el("g", { tabindex: 0, role: "button" }, "pi");
     group.dataset.id = id;
-    const disc = el("rect", { x: -R, y: -R, width: 2 * R, height: 2 * R }, "pbg");
+    const disc = el("circle", { r: R }, "pbg");
     const icon = el("g", {}, "pico");
     const value = el("text", { "text-anchor": "middle" }, "pval");
     const name = el("text", { "text-anchor": "middle" }, "pname");
     const body = el("g", {}, "pbody");
     body.append(disc, icon);
-    group.append(el("rect", { x: -24, y: -24, width: 48, height: 48 }, "phit"), body, name, value);
+    group.append(el("circle", { r: HIT }, "phit"), body, name, value);
     const entry = {
-      node: group, x: item.x, y: item.y, body, r: R, texts: [[name, 20], [value, 34]],
+      node: group, x: item.x, y: item.y, body, r: R, texts: [[name, R + NAME_OFF], [value, R + VALUE_OFF]],
       update() {
         const dev = devices().get(id);
         if (!dev) {
@@ -391,11 +539,11 @@ export function mountPlan(root, ctx) {
     name.textContent = short(k.label ?? "");
     const value = el("text", { "text-anchor": "middle" }, "pval");
     const body = el("g", {}, "pbody");
-    body.append(el("rect", { x: -R, y: -R, width: 2 * R, height: 2 * R }, "pbg"), icon);
-    if (equipped) group.append(el("rect", { x: -24, y: -24, width: 48, height: 48 }, "phit"));
+    body.append(el("circle", { r: R }, "pbg"), icon);
+    if (equipped) group.append(el("circle", { r: HIT }, "phit"));
     group.append(body, name, value);
     return {
-      node: group, x: item.x, y: item.y, body, r: R, decor: !equipped, texts: equipped ? [[name, 20], [value, 34]] : [[name, 20]],
+      node: group, x: item.x, y: item.y, body, r: R, decor: !equipped, texts: equipped ? [[name, R + NAME_OFF], [value, R + VALUE_OFF]] : [[name, R + NAME_OFF]],
       update() {
         if (!equipped) return;
         const shutter = shutterState(ctx.getPlan(), devices(), item.id);
@@ -415,10 +563,10 @@ export function mountPlan(root, ctx) {
     const value = el("text", { "text-anchor": "middle" }, "pval");
     const name = el("text", { "text-anchor": "middle" }, "pname");
     const body = el("g", {}, "pbody");
-    body.append(el("rect", { x: -R, y: -R, width: 2 * R, height: 2 * R }, "pbg"), icon);
-    group.append(el("rect", { x: -24, y: -24, width: 48, height: 48 }, "phit"), body, name, value);
+    body.append(el("circle", { r: R }, "pbg"), icon);
+    group.append(el("circle", { r: HIT }, "phit"), body, name, value);
     return {
-      node: group, x: item.x, y: item.y, body, r: R, texts: [[name, 20], [value, 34]],
+      node: group, x: item.x, y: item.y, body, r: R, texts: [[name, R + NAME_OFF], [value, R + VALUE_OFF]],
       update() {
         const cam = ctx.getCameras().find((c) => String(c.id) === id);
         const online = cam?.status?.state === "online";
@@ -528,6 +676,7 @@ export function mountPlan(root, ctx) {
       signature = next;
       buildFloorTabs(plan);
       build(plan);
+      fitStage();
       measure();
       if (bounds && size.w) {
         if (!hadView || fitted) recenter();
