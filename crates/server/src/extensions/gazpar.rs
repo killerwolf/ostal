@@ -166,8 +166,269 @@ pub enum FetchError {
     Busy,
     /// Pas de réponse (hors ligne, délai, curl absent).
     Unreachable,
-    /// Une réponse d'une forme inattendue (GRDF a changé sa page ?) : pas aujourd'hui.
-    Unexpected,
+    /// Une réponse d'une forme inattendue (GRDF a changé sa page ?) : pas aujourd'hui. Le motif
+    /// est un texte fixe, sans aucune donnée de la réponse (il va au journal).
+    Unexpected(&'static str),
+}
+
+/// Des motifs d'[`FetchError::Unexpected`] (ceux que les essais vérifient).
+pub const NOT_JSON: &str = "réponse non JSON";
+pub const BAD_STATUS: &str = "statut HTTP inattendu";
+pub const OUTSIDE_GRDF: &str = "adresse hors de *.grdf.fr (https)";
+
+// ---- le diagnostic ---------------------------------------------------------------------------
+
+/// L'étape de la session chez GRDF où une réponse inattendue est arrivée.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// La page d'accueil de monespace.grdf.fr et sa redirection vers Okta.
+    Home,
+    /// Le `stateToken` de la page de connexion.
+    StateToken,
+    /// `POST /idp/idx/identify`.
+    Identify,
+    /// `POST /idp/idx/challenge/answer`.
+    Answer,
+    /// `success.href` et ses redirections.
+    Redirects,
+    /// La fin de la connexion : l'espace client et son cookie de session.
+    SessionCookie,
+    /// La liste des PCE du compte.
+    PceList,
+    /// Les relevés informatifs.
+    Readings,
+}
+
+impl Step {
+    pub fn label(self) -> &'static str {
+        match self {
+            Step::Home => "page d'accueil et redirection Okta",
+            Step::StateToken => "stateToken",
+            Step::Identify => "identify",
+            Step::Answer => "challenge/answer",
+            Step::Redirects => "success.href et redirections",
+            Step::SessionCookie => "cookie de session",
+            Step::PceList => "liste des PCE",
+            Step::Readings => "relevés",
+        }
+    }
+}
+
+/// Ce qu'on garde d'une réponse pour le diagnostic : **jamais** le corps, une adresse entière, un
+/// cookie, un jeton, l'identifiant, le mot de passe ni le PCE ; seulement le statut, l'hôte, le
+/// type, la forme du JSON (noms de clés filtrés) et les codes d'Okta.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Seen {
+    pub status: Option<u16>,
+    pub host: Option<String>,
+    pub content_type: Option<String>,
+    /// `objet {clés}`, `tableau (n)`, `non JSON`, `vide`…
+    pub shape: Option<String>,
+    /// `remediation.value[].name` et `messages.value[].i18n.key`.
+    pub codes: Vec<String>,
+    /// L'hôte où l'on était envoyé (redirection, `success.href`), s'il y en a un.
+    pub next_host: Option<String>,
+}
+
+/// La ligne de diagnostic d'une réponse inattendue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Diagnostic {
+    pub step: Step,
+    pub why: &'static str,
+    pub seen: Seen,
+    /// Les redirections suivies avant la réponse.
+    pub hops: usize,
+    /// Le nombre de cookies que monespace.grdf.fr recevrait (jamais leurs noms ni leurs valeurs).
+    pub home_cookies: Option<usize>,
+}
+
+impl Diagnostic {
+    pub fn line(&self) -> String {
+        let s = &self.seen;
+        let mut parts = vec![format!(
+            "gazpar : diagnostic, étape « {} » : {}",
+            self.step.label(),
+            self.why
+        )];
+        if let Some(status) = s.status {
+            parts.push(format!("HTTP {status}"));
+        }
+        if let Some(host) = &s.host {
+            parts.push(format!("hôte {host}"));
+        }
+        if let Some(ct) = &s.content_type {
+            parts.push(format!("type {ct}"));
+        }
+        if let Some(shape) = &s.shape {
+            parts.push(shape.clone());
+        }
+        if !s.codes.is_empty() {
+            parts.push(format!("codes Okta [{}]", s.codes.join(", ")));
+        }
+        if let Some(next) = &s.next_host {
+            parts.push(format!("vers l'hôte {next}"));
+        }
+        if self.hops > 0 {
+            parts.push(format!("après {} redirection(s)", self.hops));
+        }
+        if let Some(n) = self.home_cookies {
+            parts.push(format!("{n} cookie(s) de GRDF pour {HOME_HOST}"));
+        }
+        parts.join(" ; ")
+    }
+}
+
+/// L'hôte d'une adresse http ou https, pour le journal (port retiré) ; `?` si l'adresse ne se
+/// lit pas proprement. Jamais le chemin, la requête ni un identifiant.
+pub fn log_host(url: &str) -> String {
+    let rest = url
+        .trim()
+        .strip_prefix("https://")
+        .or_else(|| url.trim().strip_prefix("http://"));
+    let Some(rest) = rest else {
+        return "?".into();
+    };
+    let end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
+    let host = &rest[..end];
+    if host.contains('@') {
+        return "?".into();
+    }
+    let host = host.split(':').next().unwrap_or("");
+    let fine = !host.is_empty()
+        && host.len() <= 253
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+    if fine {
+        host.to_ascii_lowercase()
+    } else {
+        "?".into()
+    }
+}
+
+/// Le type d'une réponse sans ses paramètres (`application/json`), ou `?`.
+fn log_media_type(ct: &str) -> String {
+    let media = ct
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let fine = !media.is_empty()
+        && media.len() <= 64
+        && media
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "./+-".contains(c));
+    if fine {
+        media
+    } else {
+        "?".into()
+    }
+}
+
+/// Un nom (clé JSON, code d'Okta) qu'on peut écrire au journal : court, de lettres, chiffres et
+/// `_ - . $`, commençant par une lettre, `_` ou `$` ; jamais un PCE, ni une suite de plus de 7
+/// chiffres (les codes d'Okta comme `E0000004` en ont 7).
+fn log_name(name: &str) -> Option<&str> {
+    let fine = !name.is_empty()
+        && name.len() <= 48
+        && name
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '$')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_-.$".contains(c))
+        && !pce_ok(&name.to_ascii_uppercase())
+        && name
+            .split(|c: char| !c.is_ascii_digit())
+            .all(|run| run.len() <= 7);
+    fine.then_some(name)
+}
+
+/// Des noms pour le journal : au plus 12, ceux qu'on ne peut pas écrire remplacés par `<masqué>`.
+fn log_names<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let (mut total, mut dropped) = (0, false);
+    for name in names {
+        total += 1;
+        let shown = log_name(name).unwrap_or("<masqué>").to_string();
+        if shown == "<masqué>" && out.contains(&shown) {
+            continue;
+        }
+        if out.len() < 12 {
+            out.push(shown);
+        } else {
+            dropped = true;
+        }
+    }
+    if dropped {
+        out.push(format!("… ({total} en tout)"));
+    }
+    out
+}
+
+/// La forme d'un corps et les codes d'Okta qu'il porte ; l'hôte de `success.href` s'il y en a.
+pub fn summarize(body: &[u8]) -> (String, Vec<String>, Option<String>) {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return ("corps vide".into(), Vec::new(), None);
+    }
+    let Ok(value) = serde_json::from_slice::<Value>(body) else {
+        let first = body.iter().find(|b| !b.is_ascii_whitespace());
+        let what = if first == Some(&b'<') {
+            "corps non JSON (HTML ?)"
+        } else {
+            "corps non JSON"
+        };
+        return (what.into(), Vec::new(), None);
+    };
+    let shape = match &value {
+        Value::Object(map) => format!(
+            "JSON {{{}}}",
+            log_names(map.keys().map(String::as_str)).join(", ")
+        ),
+        Value::Array(list) => format!("JSON tableau ({})", list.len()),
+        Value::Null => "JSON null".into(),
+        _ => "JSON scalaire".into(),
+    };
+    let names = remediations(&value)
+        .into_iter()
+        .filter_map(|r| r["name"].as_str())
+        .collect::<Vec<_>>();
+    let keys = value["messages"]["value"]
+        .as_array()
+        .map(|l| {
+            l.iter()
+                .filter_map(|m| m["i18n"]["key"].as_str())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let codes = if names.is_empty() && keys.is_empty() {
+        Vec::new()
+    } else {
+        log_names(names.into_iter().chain(keys))
+    };
+    let next = value["success"]["href"].as_str().map(log_host);
+    (shape, codes, next)
+}
+
+/// Ce qu'on garde d'une réponse (`url` : l'adresse appelée).
+pub(crate) fn seen(url: &str, reply: &crate::curl::Reply) -> Seen {
+    let (shape, codes, mut next_host) = summarize(&reply.body);
+    if matches!(reply.status, 301 | 302 | 303 | 307 | 308) {
+        next_host = reply.location.as_deref().map(|l| match resolve(url, l) {
+            Some(u) => log_host(&u),
+            None => "?".into(),
+        });
+    }
+    Seen {
+        status: Some(reply.status),
+        host: Some(log_host(url)),
+        content_type: reply.content_type.as_deref().map(log_media_type),
+        shape: Some(shape),
+        codes,
+        next_host,
+    }
 }
 
 /// Le résultat d'une session : le PCE lu et, pour chaque tranche demandée dans l'ordre, le corps
@@ -196,23 +457,43 @@ pub trait GazparApi: Send + Sync {
 
 // ---- analyse de la connexion (fonctions pures) -----------------------------------------------
 
-/// Le `stateToken` de la page de connexion (`"stateToken" : "02.id.…"`, les `-` écrits `\x2D`).
-/// `None` : absent, ou des caractères inattendus.
+/// Le `stateToken` de la page de connexion (`"stateToken" : "02.id.…"`, les `-` écrits `\x2D`
+/// ou `\u002D`). Comme pygazpar, la première occurrence qui a une valeur entre guillemets (une
+/// autre `"stateToken": null` plus haut ne compte pas). `None` : absent, ou des caractères
+/// inattendus.
 pub fn state_token(html: &str) -> Option<String> {
-    let at = html.find("\"stateToken\"")? + "\"stateToken\"".len();
-    let rest = html[at..].trim_start().strip_prefix(':')?.trim_start();
-    let rest = rest.strip_prefix('"')?;
-    let raw = &rest[..rest.find('"')?];
+    const KEY: &str = "\"stateToken\"";
+    let mut from = 0;
+    while let Some(i) = html[from..].find(KEY) {
+        let at = from + i + KEY.len();
+        from = at;
+        let Some(rest) = html[at..].trim_start().strip_prefix(':') else {
+            continue;
+        };
+        let Some(rest) = rest.trim_start().strip_prefix('"') else {
+            continue;
+        };
+        return rest.find('"').and_then(|end| unescape_token(&rest[..end]));
+    }
+    None
+}
+
+fn unescape_token(raw: &str) -> Option<String> {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars();
     while let Some(c) = chars.next() {
         if c == '\\' {
-            if chars.next()? != 'x' {
+            let width = match chars.next()? {
+                'x' => 2,
+                'u' => 4,
+                _ => return None,
+            };
+            let hex: String = chars.by_ref().take(width).collect();
+            if hex.len() != width {
                 return None;
             }
-            let hex: String = chars.by_ref().take(2).collect();
-            let b = u8::from_str_radix(&hex, 16).ok()?;
-            out.push(char::from(b));
+            let code = u32::from_str_radix(&hex, 16).ok()?;
+            out.push(char::from_u32(code)?);
         } else {
             out.push(c);
         }
@@ -287,7 +568,8 @@ pub fn read_identify(status: u16, body: &[u8]) -> Result<(String, String), Fetch
     if status == 429 || (500..600).contains(&status) {
         return Err(FetchError::Busy);
     }
-    let value: Value = serde_json::from_slice(body).map_err(|_| FetchError::Unexpected)?;
+    let value: Value =
+        serde_json::from_slice(body).map_err(|_| FetchError::Unexpected(NOT_JSON))?;
     if mentions_captcha(&value) || status == 403 {
         return Err(FetchError::Verification);
     }
@@ -297,7 +579,7 @@ pub fn read_identify(status: u16, body: &[u8]) -> Result<(String, String), Fetch
             return Err(FetchError::Rejected)
         }
         401 => return Err(FetchError::Rejected),
-        _ => return Err(FetchError::Unexpected),
+        _ => return Err(FetchError::Unexpected(BAD_STATUS)),
     }
     let enrollment = value["currentAuthenticatorEnrollment"]["value"]["type"].as_str();
     if let Some(challenge) = remediation(&value, "challenge-authenticator") {
@@ -305,7 +587,8 @@ pub fn read_identify(status: u16, body: &[u8]) -> Result<(String, String), Fetch
             // Un code par e-mail ou par SMS : Ostal ne sait pas y répondre.
             return Err(FetchError::Verification);
         }
-        let handle = state_handle(&value, Some(challenge)).ok_or(FetchError::Unexpected)?;
+        let handle = state_handle(&value, Some(challenge))
+            .ok_or(FetchError::Unexpected("stateHandle absent ou illisible"))?;
         let href = challenge["href"]
             .as_str()
             .filter(|h| allowed(h))
@@ -323,7 +606,9 @@ pub fn read_identify(status: u16, body: &[u8]) -> Result<(String, String), Fetch
     {
         Err(FetchError::Verification)
     } else {
-        Err(FetchError::Unexpected)
+        Err(FetchError::Unexpected(
+            "pas d'étape challenge-authenticator",
+        ))
     }
 }
 
@@ -334,7 +619,7 @@ pub fn read_answer(status: u16, body: &[u8]) -> Result<String, FetchError> {
     }
     let value: Value = serde_json::from_slice(body).map_err(|_| match status {
         400 | 401 | 403 => FetchError::Rejected,
-        _ => FetchError::Unexpected,
+        _ => FetchError::Unexpected(NOT_JSON),
     })?;
     if mentions_captcha(&value) {
         return Err(FetchError::Verification);
@@ -343,20 +628,22 @@ pub fn read_answer(status: u16, body: &[u8]) -> Result<String, FetchError> {
         200 => {}
         // E0000004 (« Authentication failed »), compte verrouillé, mot de passe expiré… : refusé.
         400 | 401 | 403 => return Err(FetchError::Rejected),
-        _ => return Err(FetchError::Unexpected),
+        _ => return Err(FetchError::Unexpected(BAD_STATUS)),
     }
     if let Some(href) = value["success"]["href"].as_str() {
         return if allowed(href) {
             Ok(href.to_string())
         } else {
-            Err(FetchError::Unexpected)
+            Err(FetchError::Unexpected(
+                "success.href hors de *.grdf.fr (https)",
+            ))
         };
     }
     if !remediations(&value).is_empty() {
         // Une étape de plus est demandée (second facteur, mot de passe à changer…).
         return Err(FetchError::Verification);
     }
-    Err(FetchError::Unexpected)
+    Err(FetchError::Unexpected("ni success.href ni étape suivante"))
 }
 
 /// La réponse d'un appel aux données (`final_url` : l'adresse où les redirections ont mené) : le
@@ -364,7 +651,9 @@ pub fn read_answer(status: u16, body: &[u8]) -> Result<String, FetchError> {
 /// connecté : la session n'a pas pris, le parcours de GRDF a changé ; jamais rejoué le même jour.
 pub fn read_api(status: u16, body: &[u8], final_url: &str) -> Result<Vec<u8>, FetchError> {
     if !final_url.starts_with(API_ROOT) {
-        return Err(FetchError::Unexpected);
+        return Err(FetchError::Unexpected(
+            "renvoyé hors de l'API (session non prise ?)",
+        ));
     }
     match status {
         200 => {
@@ -378,7 +667,7 @@ pub fn read_api(status: u16, body: &[u8], final_url: &str) -> Result<Vec<u8>, Fe
         400 | 404 | 422 => Err(FetchError::BadRequest),
         403 => Err(FetchError::UnknownPce),
         429 | 500..=599 => Err(FetchError::Busy),
-        _ => Err(FetchError::Unexpected),
+        _ => Err(FetchError::Unexpected(BAD_STATUS)),
     }
 }
 
@@ -503,7 +792,10 @@ pub fn read_login_end(status: u16, final_url: &str) -> Result<(), FetchError> {
     match status {
         429 | 500..=599 => Err(FetchError::Busy),
         200 if host_of(final_url).as_deref() == Some(HOME_HOST) => Ok(()),
-        _ => Err(FetchError::Unexpected),
+        200 => Err(FetchError::Unexpected(
+            "connexion finie hors de monespace.grdf.fr",
+        )),
+        _ => Err(FetchError::Unexpected(BAD_STATUS)),
     }
 }
 
@@ -523,6 +815,11 @@ pub fn resolve(base: &str, location: &str) -> Option<String> {
     let path = base.strip_prefix("https://")?;
     let path = &path[path.find('/').unwrap_or(path.len())..];
     let path = &path[..path.find(['?', '#']).unwrap_or(path.len())];
+    if location.starts_with('?') {
+        // Même chemin, autre requête.
+        let path = if path.is_empty() { "/" } else { path };
+        return Some(format!("https://{host}{path}{location}"));
+    }
     let dir = &path[..path.rfind('/').map(|i| i + 1).unwrap_or(0)];
     let dir = if dir.is_empty() { "/" } else { dir };
     Some(format!("https://{host}{dir}{location}"))
@@ -534,6 +831,8 @@ struct Cookie {
     host_only: bool,
     name: String,
     value: String,
+    /// Posé par Ostal (`ln`), pas reçu de GRDF.
+    ours: bool,
 }
 
 /// Les cookies d'une session, en mémoire seulement (jamais un fichier) ; ni `Path` ni `Secure`
@@ -587,6 +886,7 @@ impl Jar {
                 host_only,
                 name: name.to_string(),
                 value: value.to_string(),
+                ours: false,
             });
         }
     }
@@ -604,6 +904,19 @@ impl Jar {
         (!pairs.is_empty()).then(|| format!("Cookie: {}", pairs.join("; ")))
     }
 
+    /// Le nombre de cookies reçus de GRDF que `host` recevrait (pour le diagnostic : jamais les
+    /// noms ni les valeurs).
+    fn count(&self, host: &str) -> usize {
+        self.0
+            .iter()
+            .filter(|c| {
+                !c.ours
+                    && (c.domain == host
+                        || (!c.host_only && host.ends_with(&format!(".{}", c.domain))))
+            })
+            .count()
+    }
+
     /// Un cookie posé par Ostal pour tout `grdf.fr` (comme pygazpar, l'identifiant dans `ln`).
     fn set_for_grdf(&mut self, name: &str, value: &str) {
         if cookie_safe(value) && !value.contains([' ', ',', '"', '\\']) {
@@ -612,17 +925,63 @@ impl Jar {
                 host_only: false,
                 name: name.into(),
                 value: value.into(),
+                ours: true,
             });
         }
     }
 }
 
-/// Une session chez GRDF : des appels `curl` successifs qui partagent le bocal à cookies.
-struct Session {
+/// Un envoi : `(méthode, adresse, en-têtes, corps)` → la réponse. `curl` pour le vrai GRDF, un
+/// faux pour les essais.
+pub(crate) type Transport<'a> =
+    dyn FnMut(&str, &str, &[String], Option<&str>) -> Result<crate::curl::Reply, FetchError> + 'a;
+
+/// Une session chez GRDF : des appels successifs qui partagent le bocal à cookies, et de quoi
+/// écrire une ligne de diagnostic si une réponse est inattendue.
+struct Session<'a> {
     jar: Jar,
+    send: &'a mut Transport<'a>,
+    step: Step,
+    /// La dernière réponse reçue (forme seulement) et les redirections suivies pour l'obtenir.
+    last: Seen,
+    hops: usize,
+    /// Les lignes de diagnostic de la session.
+    notes: Vec<String>,
 }
 
-impl Session {
+impl<'a> Session<'a> {
+    fn new(send: &'a mut Transport<'a>) -> Self {
+        Session {
+            jar: Jar::default(),
+            send,
+            step: Step::Home,
+            last: Seen::default(),
+            hops: 0,
+            notes: Vec::new(),
+        }
+    }
+
+    /// Note une ligne de diagnostic si `result` est une réponse inattendue ; rend `result`.
+    fn check<T>(&mut self, result: Result<T, FetchError>) -> Result<T, FetchError> {
+        if let Err(FetchError::Unexpected(why)) = result {
+            let home_cookies = matches!(
+                self.step,
+                Step::Redirects | Step::SessionCookie | Step::PceList | Step::Readings
+            )
+            .then(|| self.jar.count(HOME_HOST));
+            let line = Diagnostic {
+                step: self.step,
+                why,
+                seen: self.last.clone(),
+                hops: self.hops,
+                home_cookies,
+            }
+            .line();
+            self.notes.push(line);
+        }
+        result
+    }
+
     fn call(
         &mut self,
         method: &str,
@@ -630,26 +989,21 @@ impl Session {
         extra: &[String],
         body: Option<&str>,
     ) -> Result<crate::curl::Reply, FetchError> {
-        if !allowed(url) {
-            return Err(FetchError::Unexpected);
-        }
-        let host = host_of(url).ok_or(FetchError::Unexpected)?;
+        let Some(host) = host_of(url).filter(|_| allowed(url)) else {
+            self.last = Seen {
+                next_host: Some(log_host(url)),
+                ..Seen::default()
+            };
+            return Err(FetchError::Unexpected(OUTSIDE_GRDF));
+        };
         let mut headers = vec![format!("User-Agent: {USER_AGENT}")];
         headers.extend(extra.iter().cloned());
         headers.extend(self.jar.header(&host));
-        let config = crate::curl::Call {
-            method,
-            url,
-            headers: &headers,
-            body,
-        }
-        .config()
-        .ok_or(FetchError::Unexpected)?;
-        let reply = crate::curl::run(&config, TIMEOUT, "=https", MAX_BYTES)
-            .map_err(|_| FetchError::Unreachable)?;
+        let reply = (self.send)(method, url, &headers, body)?;
         for line in &reply.set_cookies {
             self.jar.store(&host, line);
         }
+        self.last = seen(url, &reply);
         Ok(reply)
     }
 
@@ -661,44 +1015,58 @@ impl Session {
         extra: &[String],
     ) -> Result<(crate::curl::Reply, String), FetchError> {
         let mut url = url.to_string();
-        for _ in 0..=MAX_REDIRECTS {
+        self.hops = 0;
+        for hop in 0..=MAX_REDIRECTS {
+            self.hops = hop;
             let reply = self.call("GET", &url, extra, None)?;
             if !matches!(reply.status, 301 | 302 | 303 | 307 | 308) {
                 return Ok((reply, url));
             }
-            let next = reply
-                .location
-                .as_deref()
-                .and_then(|l| resolve(&url, l))
+            let Some(location) = reply.location.as_deref() else {
+                return Err(FetchError::Unexpected("redirection sans Location"));
+            };
+            url = resolve(&url, location)
                 .filter(|u| allowed(u))
-                .ok_or(FetchError::Unexpected)?;
-            url = next;
+                .ok_or(FetchError::Unexpected(
+                    "redirection hors de *.grdf.fr (https)",
+                ))?;
         }
-        Err(FetchError::Unexpected)
+        Err(FetchError::Unexpected("trop de redirections"))
     }
 
     fn login(&mut self, login: &str, password: &str) -> Result<(), FetchError> {
         self.jar.set_for_grdf("ln", login);
+        self.step = Step::Home;
         let (page, _) = self.get(START_URL, &[])?;
         match page.status {
             200 => {}
             429 | 500..=599 => return Err(FetchError::Busy),
-            _ => return Err(FetchError::Unexpected),
+            _ => return Err(FetchError::Unexpected(BAD_STATUS)),
         }
-        let token =
-            state_token(&String::from_utf8_lossy(&page.body)).ok_or(FetchError::Unexpected)?;
+        self.step = Step::StateToken;
+        let html = String::from_utf8_lossy(&page.body);
+        let token = state_token(&html).ok_or(if html.contains("stateToken") {
+            FetchError::Unexpected("stateToken illisible")
+        } else {
+            FetchError::Unexpected("stateToken absent de la page")
+        })?;
         let okta = [
             OKTA_ACCEPT.to_string(),
             "Content-Type: application/json".to_string(),
         ];
+        self.step = Step::Identify;
+        self.hops = 0;
         let body = json!({ "identifier": login, "stateHandle": token }).to_string();
         let reply = self.call("POST", IDENTIFY_URL, &okta, Some(&body))?;
         let (handle, answer_url) = read_identify(reply.status, &reply.body)?;
+        self.step = Step::Answer;
         let body =
             json!({ "credentials": { "passcode": password }, "stateHandle": handle }).to_string();
         let reply = self.call("POST", &answer_url, &okta, Some(&body))?;
         let href = read_answer(reply.status, &reply.body)?;
+        self.step = Step::Redirects;
         let (end, at) = self.get(&href, &[])?;
+        self.step = Step::SessionCookie;
         read_login_end(end.status, &at)
     }
 
@@ -706,6 +1074,57 @@ impl Session {
         let (reply, at) = self.get(url, &["Accept: application/json".to_string()])?;
         read_api(reply.status, &reply.body, &at)
     }
+
+    /// Une connexion puis les relevés (voir [`GazparApi::fetch`]).
+    fn fetch(
+        &mut self,
+        login: &str,
+        password: &str,
+        pce: Option<&str>,
+        ranges: &[(NaiveDate, NaiveDate)],
+    ) -> Result<Fetched, FetchError> {
+        let logged = self.login(login, password);
+        self.check(logged)?;
+        let pce = match pce {
+            Some(p) => p.to_string(),
+            None => {
+                self.step = Step::PceList;
+                let body = self.api(&format!("{API}?details=false"));
+                let body = self.check(body)?;
+                let list = parse_pce_list(&body).ok_or(FetchError::Unexpected(
+                    "liste des PCE d'une forme inattendue",
+                ));
+                let list = self.check(list)?;
+                choose_pce(None, &list)?
+            }
+        };
+        self.step = Step::Readings;
+        let mut bodies = Vec::new();
+        for (from, to) in ranges {
+            let url = informatives_url(&pce, *from, *to).ok_or(FetchError::UnknownPce)?;
+            let result = self.api(&url);
+            let result = self.check(result);
+            let stop = result.is_err();
+            bodies.push(result);
+            if stop {
+                break;
+            }
+        }
+        Ok(Fetched { pce, bodies })
+    }
+}
+
+/// Une session complète avec cet envoi : le résultat et les lignes de diagnostic.
+pub(crate) fn fetch_with<'a>(
+    send: &'a mut Transport<'a>,
+    login: &str,
+    password: &str,
+    pce: Option<&str>,
+    ranges: &[(NaiveDate, NaiveDate)],
+) -> (Result<Fetched, FetchError>, Vec<String>) {
+    let mut s = Session::new(send);
+    let result = s.fetch(login, password, pce, ranges);
+    (result, s.notes)
 }
 
 /// L'adresse des relevés informatifs d'un PCE, de `from` à `to`.
@@ -734,29 +1153,25 @@ impl GazparApi for CurlGazpar {
         if login.is_empty() || password.is_empty() || pce.is_some_and(|p| !pce_ok(p)) {
             return Err(FetchError::Rejected);
         }
-        let mut s = Session {
-            jar: Jar::default(),
-        };
-        s.login(login, password)?;
-        let pce = match pce {
-            Some(p) => p.to_string(),
-            None => {
-                let body = s.api(&format!("{API}?details=false"))?;
-                let list = parse_pce_list(&body).ok_or(FetchError::Unexpected)?;
-                choose_pce(None, &list)?
+        let mut send = |method: &str, url: &str, headers: &[String], body: Option<&str>| {
+            let config = crate::curl::Call {
+                method,
+                url,
+                headers,
+                body,
             }
+            .config()
+            .ok_or(FetchError::Unexpected(
+                "adresse ou en-tête refusés par curl",
+            ))?;
+            crate::curl::run(&config, TIMEOUT, "=https", MAX_BYTES)
+                .map_err(|_| FetchError::Unreachable)
         };
-        let mut bodies = Vec::new();
-        for (from, to) in ranges {
-            let url = informatives_url(&pce, *from, *to).ok_or(FetchError::UnknownPce)?;
-            let result = s.api(&url);
-            let stop = result.is_err();
-            bodies.push(result);
-            if stop {
-                break;
-            }
+        let (result, notes) = fetch_with(&mut send, login, password, pce, ranges);
+        for line in notes {
+            log::warn!("{line}");
         }
-        Ok(Fetched { pce, bodies })
+        result
     }
 }
 
@@ -961,6 +1376,23 @@ pub struct Gazpar {
     inner: Mutex<Inner>,
     /// Un relevé à la fois.
     poll_lock: Mutex<()>,
+}
+
+/// Le diagnostic de relevés reçus mais illisibles (les clés de premier niveau sont des PCE :
+/// masquées).
+fn readings_diagnostic(why: &'static str, body: &[u8]) -> Diagnostic {
+    let (shape, codes, _) = summarize(body);
+    Diagnostic {
+        step: Step::Readings,
+        why,
+        seen: Seen {
+            shape: Some(shape),
+            codes,
+            ..Seen::default()
+        },
+        hops: 0,
+        home_cookies: None,
+    }
 }
 
 fn backoff(failures: u32) -> f64 {
@@ -1219,7 +1651,9 @@ impl Gazpar {
                         }
                     };
                     let Some(days) = parse_informatives(&body, &fetched.pce) else {
-                        error = Some(FetchError::Unexpected);
+                        let why = "relevés d'une forme inattendue";
+                        log::warn!("{}", readings_diagnostic(why, &body).line());
+                        error = Some(FetchError::Unexpected(why));
                         break;
                     };
                     let kwh: Vec<_> = days.iter().map(|d| (d.date, d.kwh)).collect();
@@ -1426,6 +1860,431 @@ mod tests {
     }
 
     #[test]
+    fn the_state_token_skips_empty_occurrences_and_reads_unicode_escapes() {
+        let page = r#"{"stateToken": null, "x": 1}
+            var oktaData = {"signIn":{"stateToken":"02.id.A\u002DB\x2DC"}};"#;
+        assert_eq!(state_token(page).as_deref(), Some("02.id.A-B-C"));
+        assert_eq!(state_token(r#""stateToken":"a\u00"#), None);
+        assert_eq!(state_token(r#""stateToken":"a\u0022b""#), None);
+    }
+
+    // ---- diagnostic ----
+
+    const COOKIE_SECRET: &str = "COOKIE-SECRET-4242";
+    const STATE_TOKEN: &str = "FICTIF-JETON-DETAT-0000";
+    const STATE_HANDLE: &str = "FICTIF-ETAT-APRES-IDENTIFIANT";
+    const FINAL_TOKEN: &str = "FICTIF-ETAT-FINAL";
+    const CODE_SECRET: &str = "CODE-OAUTH-SECRET";
+
+    fn reply(status: u16, ct: &str, body: &str) -> crate::curl::Reply {
+        crate::curl::Reply {
+            status,
+            cookies: Vec::new(),
+            body: body.as_bytes().to_vec(),
+            location: None,
+            set_cookies: Vec::new(),
+            content_type: (!ct.is_empty()).then(|| ct.to_string()),
+        }
+    }
+
+    fn moved(to: &str, cookie: Option<&str>) -> crate::curl::Reply {
+        let mut r = reply(302, "text/html; charset=utf-8", "");
+        r.location = Some(to.to_string());
+        r.set_cookies = cookie.map(|c| vec![c.to_string()]).unwrap_or_default();
+        r
+    }
+
+    /// Le parcours complet, réponse par réponse : `(méthode, début de l'adresse, réponse)`.
+    fn journey() -> Vec<(&'static str, String, crate::curl::Reply)> {
+        let authorize = format!(
+            "https://connexion.grdf.fr/oauth2/default/v1/authorize?client_id=x&state={STATE_TOKEN}"
+        );
+        let mut page = reply(200, "text/html;charset=utf-8", PAGE);
+        page.set_cookies = vec![format!("JSESSIONID={COOKIE_SECRET}; Path=/; Secure")];
+        let home = format!("https://monespace.grdf.fr/_codexch?code={CODE_SECRET}");
+        vec![
+            (
+                "GET",
+                START_URL.to_string(),
+                moved(
+                    &authorize,
+                    Some(&format!("auth_nonce={COOKIE_SECRET}; Path=/")),
+                ),
+            ),
+            ("GET", authorize, page),
+            (
+                "POST",
+                IDENTIFY_URL.to_string(),
+                reply(200, "application/json; okta-version=1.0.0", IDENTIFY),
+            ),
+            (
+                "POST",
+                ANSWER_URL.to_string(),
+                reply(200, "application/json", ANSWER_OK),
+            ),
+            (
+                "GET",
+                "https://connexion.grdf.fr/login/token/redirect".to_string(),
+                moved(&home, None),
+            ),
+            (
+                "GET",
+                home,
+                moved(
+                    "/",
+                    Some(&format!("auth_token={COOKIE_SECRET}; Path=/; HttpOnly")),
+                ),
+            ),
+            (
+                "GET",
+                START_URL.to_string(),
+                reply(200, "text/html", "<html></html>"),
+            ),
+            (
+                "GET",
+                format!("{API}?details=false"),
+                reply(200, "application/json", PCE_LIST),
+            ),
+            (
+                "GET",
+                format!("{API}/consommation/informatives"),
+                reply(200, "application/json", INFORMATIVES),
+            ),
+        ]
+    }
+
+    type Sent = Vec<(String, String, Vec<String>, Option<String>)>;
+
+    /// Joue une session sur ces réponses : le résultat, les lignes de diagnostic et les envois.
+    fn play(
+        script: Vec<(&'static str, String, crate::curl::Reply)>,
+    ) -> (Result<Fetched, FetchError>, Vec<String>, Sent) {
+        let mut script = std::collections::VecDeque::from(script);
+        let mut sent: Sent = Vec::new();
+        let mut send = |method: &str, url: &str, headers: &[String], body: Option<&str>| {
+            sent.push((
+                method.to_string(),
+                url.to_string(),
+                headers.to_vec(),
+                body.map(str::to_string),
+            ));
+            let (m, start, r) = script.pop_front().ok_or(FetchError::Unreachable)?;
+            assert_eq!(m, method, "{url}");
+            assert!(url.starts_with(&start), "{url} / {start}");
+            Ok(r)
+        };
+        let ranges = [(day("2026-12-01"), day("2026-12-08"))];
+        let (result, notes) = fetch_with(&mut send, LOGIN, PASSWORD_VALUE, None, &ranges);
+        (result, notes, sent)
+    }
+
+    /// Le parcours, la réponse `at` remplacée (et la suite retirée).
+    fn failing_at(
+        at: usize,
+        r: crate::curl::Reply,
+    ) -> Vec<(&'static str, String, crate::curl::Reply)> {
+        let mut j = journey();
+        j.truncate(at + 1);
+        j[at].2 = r;
+        j
+    }
+
+    fn assert_clean(line: &str) {
+        for secret in [
+            LOGIN,
+            "personne",
+            PASSWORD_VALUE,
+            "SECRET",
+            PCE,
+            STATE_TOKEN,
+            STATE_HANDLE,
+            FINAL_TOKEN,
+            "FICTIF",
+            COOKIE_SECRET,
+            CODE_SECRET,
+            "idp/idx",
+        ] {
+            assert!(!line.contains(secret), "« {secret} » dans : {line}");
+        }
+        assert!(
+            !line.contains("https://") && !line.contains("http://"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn a_whole_session_follows_the_login_and_logs_nothing() {
+        let (result, notes, sent) = play(journey());
+        let fetched = result.unwrap();
+        assert_eq!(fetched.pce, PCE);
+        assert!(fetched.bodies[0].is_ok());
+        assert!(notes.is_empty(), "{notes:?}");
+        // Okta : le JSON avec la version de l'API d'Okta, comme pygazpar.
+        for (method, url, headers, body) in &sent {
+            if method == "POST" {
+                assert!(url.starts_with("https://connexion.grdf.fr/idp/idx/"));
+                assert!(headers.contains(&OKTA_ACCEPT.to_string()), "{headers:?}");
+                assert!(headers.contains(&"Content-Type: application/json".to_string()));
+                assert!(body.as_deref().unwrap().contains("stateHandle"));
+            }
+        }
+        // Le jeton de la page part dé-échappé ; le cookie de session revient à l'API seulement.
+        assert!(sent[2]
+            .3
+            .as_deref()
+            .unwrap()
+            .contains("02.id.FICTIF-JETON-DETAT-0000"));
+        let api = &sent[7];
+        let cookie = api.2.iter().find(|h| h.starts_with("Cookie: ")).unwrap();
+        assert!(cookie.contains("auth_token=") && cookie.contains("auth_nonce="));
+        assert!(
+            !cookie.contains("JSESSIONID"),
+            "cookie de connexion.grdf.fr : {cookie}"
+        );
+    }
+
+    /// Une session qui échoue à chaque étape : une ligne de diagnostic, avec l'étape, le statut,
+    /// l'hôte et le type, et aucun secret.
+    #[test]
+    fn every_unexpected_reply_gets_one_clean_diagnostic_line() {
+        let refused_identify = format!(
+            r#"{{"stateHandle":"02.id.{STATE_HANDLE}","user":{{"value":{{"identifier":"{LOGIN}"}}}},
+            "remediation":{{"value":[{{"name":"redirect-idp","href":"https://connexion.grdf.fr/sso/idps/x?stateToken={STATE_TOKEN}"}}]}},
+            "messages":{{"value":[{{"message":"Bonjour {LOGIN}","i18n":{{"key":"idx.unknown.thing"}}}}]}}}}"#
+        );
+        let away = ANSWER_OK.replace("https://connexion.grdf.fr", "https://grdf.okta-emea.com");
+        let pce_keyed = format!(r#"{{"{PCE}":{{"idObject":"{PCE}"}},"GI123456":1}}"#);
+        let mut no_location = moved("x", None);
+        no_location.location = None;
+        let cases: Vec<(
+            Step,
+            Vec<(&'static str, String, crate::curl::Reply)>,
+            &[&str],
+        )> = vec![
+            (
+                Step::Home,
+                failing_at(0, reply(403, "text/html", "<html>Accès refusé</html>")),
+                &[
+                    "HTTP 403",
+                    "hôte monespace.grdf.fr",
+                    "type text/html",
+                    BAD_STATUS,
+                ],
+            ),
+            (
+                Step::Home,
+                failing_at(
+                    0,
+                    moved(
+                        &format!("https://grdf.okta-emea.com/x?stateToken={STATE_TOKEN}"),
+                        None,
+                    ),
+                ),
+                &["HTTP 302", "vers l'hôte grdf.okta-emea.com", "hors de"],
+            ),
+            (
+                Step::StateToken,
+                failing_at(
+                    1,
+                    reply(200, "text/html", "<html>Activez JavaScript</html>"),
+                ),
+                &[
+                    "stateToken absent",
+                    "HTTP 200",
+                    "hôte connexion.grdf.fr",
+                    "après 1 redirection",
+                ],
+            ),
+            (
+                Step::Identify,
+                failing_at(2, reply(200, "application/json", &refused_identify)),
+                &[
+                    "pas d'étape challenge-authenticator",
+                    "type application/json",
+                    "JSON {messages, remediation, stateHandle, user}",
+                    "codes Okta [redirect-idp, idx.unknown.thing]",
+                ],
+            ),
+            (
+                Step::Identify,
+                failing_at(
+                    2,
+                    reply(
+                        400,
+                        "application/ion+json",
+                        r#"{"messages":{"value":[{"i18n":{"key":"errors.E0000001"}}]}}"#,
+                    ),
+                ),
+                &[
+                    BAD_STATUS,
+                    "HTTP 400",
+                    "type application/ion+json",
+                    "errors.E0000001",
+                ],
+            ),
+            (
+                Step::Identify,
+                failing_at(2, reply(200, "text/html", "<html>maintenance</html>")),
+                &[NOT_JSON, "corps non JSON (HTML ?)"],
+            ),
+            (
+                Step::Answer,
+                failing_at(3, reply(200, "application/json", away.as_str())),
+                &["success.href hors de", "vers l'hôte grdf.okta-emea.com"],
+            ),
+            (
+                Step::Answer,
+                failing_at(3, reply(200, "application/json", "{}")),
+                &["ni success.href ni étape suivante", "JSON {}"],
+            ),
+            (
+                Step::Redirects,
+                failing_at(4, no_location),
+                &[
+                    "redirection sans Location",
+                    "HTTP 302",
+                    "hôte connexion.grdf.fr",
+                ],
+            ),
+            (
+                Step::SessionCookie,
+                {
+                    let mut j = failing_at(
+                        5,
+                        moved(
+                            &format!("https://connexion.grdf.fr/login?fromURI={CODE_SECRET}"),
+                            None,
+                        ),
+                    );
+                    j.push((
+                        "GET",
+                        "https://connexion.grdf.fr/login".into(),
+                        reply(200, "text/html", "<html>connexion</html>"),
+                    ));
+                    j
+                },
+                &[
+                    "connexion finie hors de monespace.grdf.fr",
+                    "hôte connexion.grdf.fr",
+                    "après 2 redirection(s)",
+                    "1 cookie(s) de GRDF pour monespace.grdf.fr",
+                ],
+            ),
+            (
+                Step::PceList,
+                failing_at(7, reply(200, "application/json", &pce_keyed)),
+                &[
+                    "liste des PCE d'une forme inattendue",
+                    "JSON {<masqué>}",
+                    "2 cookie(s) de GRDF",
+                ],
+            ),
+            (
+                Step::PceList,
+                failing_at(
+                    7,
+                    moved(
+                        &format!(
+                            "https://connexion.grdf.fr/oauth2/v1/authorize?state={STATE_TOKEN}"
+                        ),
+                        None,
+                    ),
+                )
+                .into_iter()
+                .chain([(
+                    "GET",
+                    "https://connexion.grdf.fr/oauth2".to_string(),
+                    reply(200, "text/html", PAGE),
+                )])
+                .collect(),
+                &[
+                    "renvoyé hors de l'API",
+                    "hôte connexion.grdf.fr",
+                    "après 1 redirection",
+                ],
+            ),
+            (
+                Step::Readings,
+                failing_at(
+                    8,
+                    reply(
+                        401,
+                        "application/json",
+                        &format!(r#"{{"code":401,"pce":"{PCE}"}}"#),
+                    ),
+                ),
+                &[
+                    BAD_STATUS,
+                    "HTTP 401",
+                    "hôte monespace.grdf.fr",
+                    "JSON {code, pce}",
+                ],
+            ),
+        ];
+        for (step, script, wanted) in cases {
+            let (result, notes, _) = play(script);
+            let failed = match result {
+                Err(e) => Some(e),
+                Ok(f) => f.bodies.into_iter().find_map(Result::err),
+            };
+            assert!(
+                matches!(failed, Some(FetchError::Unexpected(_))),
+                "{step:?} : {failed:?}"
+            );
+            assert_eq!(notes.len(), 1, "{step:?} : {notes:?}");
+            let line = &notes[0];
+            assert!(
+                line.contains(&format!("étape « {} »", step.label())),
+                "{line}"
+            );
+            for w in wanted {
+                assert!(line.contains(w), "{step:?} : « {w} » absent de : {line}");
+            }
+            assert_clean(line);
+        }
+    }
+
+    #[test]
+    fn unreadable_readings_are_diagnosed_without_the_pce() {
+        let body = format!(r#"{{"{PCE}":{{"releves":3}},"idPce":"{PCE}"}}"#);
+        let line = readings_diagnostic("relevés d'une forme inattendue", body.as_bytes()).line();
+        assert!(
+            line.contains("étape « relevés »") && line.contains("JSON {<masqué>, idPce}"),
+            "{line}"
+        );
+        assert_clean(&line);
+        // Ni une clé faite d'un PCE d'ancien compteur, ni une adresse, ni une suite de chiffres.
+        for key in [
+            "GI123456",
+            "gi123456",
+            "personne@exemple.invalid",
+            "123456789",
+            "a12345678",
+        ] {
+            assert_eq!(log_name(key), None, "{key}");
+        }
+        for key in [
+            "errors.E0000004",
+            "challenge-authenticator",
+            "stateHandle",
+            "$schema",
+        ] {
+            assert_eq!(log_name(key), Some(key));
+        }
+        assert_eq!(log_host("https://u:p@grdf.fr/"), "?");
+        assert_eq!(
+            log_host("http://Connexion.GRDF.fr:443/a?b"),
+            "connexion.grdf.fr"
+        );
+        assert_eq!(log_host("/relatif"), "?");
+        assert_eq!(
+            log_media_type("application/json; okta-version=1.0.0"),
+            "application/json"
+        );
+        assert_eq!(log_media_type("text/html\"><script>"), "?");
+    }
+
+    #[test]
     fn the_identify_step_is_classified() {
         let (handle, href) = read_identify(200, IDENTIFY.as_bytes()).unwrap();
         assert_eq!(handle, "02.id.FICTIF-ETAT-APRES-IDENTIFIANT");
@@ -1443,8 +2302,14 @@ mod tests {
         assert_eq!(read_identify(429, b"{}"), Err(FetchError::Busy));
         assert_eq!(read_identify(403, b"{}"), Err(FetchError::Verification));
         assert_eq!(read_identify(401, b"{}"), Err(FetchError::Rejected));
-        assert_eq!(read_identify(200, b"<html>"), Err(FetchError::Unexpected));
-        assert_eq!(read_identify(200, b"{}"), Err(FetchError::Unexpected));
+        assert_eq!(
+            read_identify(200, b"<html>"),
+            Err(FetchError::Unexpected(NOT_JSON))
+        );
+        assert!(matches!(
+            read_identify(200, b"{}"),
+            Err(FetchError::Unexpected(_))
+        ));
         // Sans `stateHandle` au premier niveau, celui du formulaire.
         let mut v: Value = serde_json::from_str(IDENTIFY).unwrap();
         v.as_object_mut().unwrap().remove("stateHandle");
@@ -1489,11 +2354,14 @@ mod tests {
             "https://connexion.grdf.fr",
             "https://grdf.fr.ailleurs.invalid",
         );
-        assert_eq!(
+        assert!(matches!(
             read_answer(200, away.as_bytes()),
-            Err(FetchError::Unexpected)
-        );
-        assert_eq!(read_answer(200, b"{}"), Err(FetchError::Unexpected));
+            Err(FetchError::Unexpected(_))
+        ));
+        assert!(matches!(
+            read_answer(200, b"{}"),
+            Err(FetchError::Unexpected(_))
+        ));
     }
 
     #[test]
@@ -1508,24 +2376,33 @@ mod tests {
         assert_eq!(read_api(400, b"{}", api), Err(FetchError::BadRequest));
         assert_eq!(read_api(403, b"{}", api), Err(FetchError::UnknownPce));
         assert_eq!(read_api(500, b"", api), Err(FetchError::Busy));
-        assert_eq!(read_api(302, b"", api), Err(FetchError::Unexpected));
+        assert_eq!(
+            read_api(302, b"", api),
+            Err(FetchError::Unexpected(BAD_STATUS))
+        );
         // Renvoyé vers la page de connexion juste après s'être connecté : la session n'a pas pris.
         let login = "https://connexion.grdf.fr/oauth2/x/v1/authorize?state=1";
-        assert_eq!(read_api(200, b"<html>", login), Err(FetchError::Unexpected));
-        assert_eq!(
+        assert!(matches!(
+            read_api(200, b"<html>", login),
+            Err(FetchError::Unexpected(_))
+        ));
+        assert!(matches!(
             read_api(200, b"{}", "https://monespace.grdf.fr/"),
-            Err(FetchError::Unexpected)
-        );
+            Err(FetchError::Unexpected(_))
+        ));
         // La connexion finit sur l'espace client, pas sur la page de connexion.
         assert_eq!(read_login_end(200, "https://monespace.grdf.fr/"), Ok(()));
-        assert_eq!(read_login_end(200, login), Err(FetchError::Unexpected));
+        assert!(matches!(
+            read_login_end(200, login),
+            Err(FetchError::Unexpected(_))
+        ));
         assert_eq!(
             read_login_end(503, "https://monespace.grdf.fr/"),
             Err(FetchError::Busy)
         );
         assert_eq!(
             read_login_end(401, "https://monespace.grdf.fr/"),
-            Err(FetchError::Unexpected)
+            Err(FetchError::Unexpected(BAD_STATUS))
         );
     }
 
@@ -1650,6 +2527,10 @@ mod tests {
         assert_eq!(
             resolve(base, "suite").unwrap(),
             "https://connexion.grdf.fr/oauth2/v1/suite"
+        );
+        assert_eq!(
+            resolve(base, "?y=2").unwrap(),
+            "https://connexion.grdf.fr/oauth2/v1/authorize?y=2"
         );
         assert_eq!(
             resolve("https://monespace.grdf.fr", "a").unwrap(),
@@ -2035,7 +2916,7 @@ mod tests {
     fn an_unexpected_reply_waits_for_tomorrow_without_replay() {
         let fake = Arc::new(Fake::default());
         let g = gazpar(&fake, None);
-        fake.then(Err(FetchError::Unexpected));
+        fake.then(Err(FetchError::Unexpected("essai")));
         assert_eq!(
             run(&g, at("2026-12-07", 12, 0), at("2026-12-07", 23, 59)),
             1
