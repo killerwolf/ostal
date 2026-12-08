@@ -1,4 +1,4 @@
-# Consommation d'électricité (extension « Électricité (Linky) »)
+# Consommation d'électricité et de gaz (extensions « Électricité (Linky) » et « Gaz (GRDF) »)
 
 Ostal montre la consommation d'électricité de la maison, relevée chez Enedis par le compteur Linky :
 une rangée « Hier : X kWh » en fin de Maison, et une feuille **Consommation** (barres sur 30 jours ou
@@ -53,3 +53,80 @@ tolérante et essayée sur des exemples inventés dans la forme des réponses en
 - la durée de vie du jeton ;
 - puis remplacer les exemples de `crates/server/src/extensions/fixtures/conso-*.json` par une vraie
   réponse rendue anonyme.
+
+# Gaz (extension « Gaz (GRDF) »)
+
+Ostal montre la consommation de gaz par jour, en kWh et en m³, relevée par le compteur **Gazpar** : une
+rangée « Hier : X kWh (gaz) » en fin de Maison (section « Énergie » avec l'électricité) et la feuille
+**Consommation**, qui passe de l'électricité au gaz.
+
+## Pourquoi l'espace client
+
+GRDF est le distributeur (quel que soit le fournisseur, TotalEnergies ou un autre). Son API officielle
+(ADICT) est réservée aux entreprises. Un particulier n'a que son **espace client monespace.grdf.fr** :
+Ostal s'y connecte comme la bibliothèque libre [pygazpar](https://github.com/ssenart/pygazpar) (et
+l'intégration Home Assistant « gazpar » qui l'utilise). C'est **fragile** : GRDF peut changer sa page de
+connexion ou demander un CAPTCHA (signalé en 2023, pas systématique depuis). Ostal s'arrête alors et le
+dit, sans insister.
+
+## Réglage (sur le Mac seulement)
+
+**Ostal Server › Extensions › Gaz (GRDF)** : l'identifiant (adresse e-mail) et le mot de passe de
+l'espace client GRDF, et le **PCE** seulement si le compte a plusieurs compteurs (14 chiffres, sur la
+facture ; vide : le seul compteur du compte). Le mot de passe est gardé sur le Mac (fichier `0600`),
+jamais réaffiché, jamais écrit dans les journaux, jamais servi par l'API. Un autre identifiant sans
+redonner le mot de passe efface le mot de passe. « Délier le compte… » éteint l'extension et efface
+identifiant, PCE, mot de passe et relevés.
+
+`PUT /api/extensions/gazpar` répond 403 pour tous les comptes. `GET /api/energy` (champ `gas`) ne donne
+jamais l'identifiant, le PCE ni le mot de passe.
+
+## Connexion et appels
+
+1. `GET https://monespace.grdf.fr/` : redirection vers la page de connexion Okta de
+   `connexion.grdf.fr`, qui porte un `stateToken` (les `-` écrits `\x2D`).
+2. `POST https://connexion.grdf.fr/idp/idx/identify` (`identifier`, `stateHandle`), puis
+   `POST …/idp/idx/challenge/answer` (`credentials.passcode`, `stateHandle`).
+3. `success.href` est suivi jusqu'à monespace.grdf.fr, qui pose le cookie de session.
+4. Relevés : `GET /api/e-conso/pce/consommation/informatives?dateDebut=…&dateFin=…&pceList[]=<PCE>`
+   (et `GET /api/e-conso/pce` pour trouver le PCE s'il n'est pas donné).
+
+Les redirections sont suivies à la main (10 au plus), en https et chez `*.grdf.fr` seulement ; les
+cookies restent en mémoire, le temps d'une session, et passent à `curl` par son entrée standard, comme
+le mot de passe.
+
+- **Une connexion par relevé, 3 au plus par jour.** À l'activation, quelle que soit l'heure, l'historique
+  (1 095 jours) est repris en trois tranches de 365 jours, **dans la même session**. Ensuite, un relevé
+  par jour à une heure fixe entre 6 h 10 et 7 h 50, tirée du compte, seulement s'il manque la veille ;
+  il redemande la dernière semaine (GRDF publie avec 1 à 2 jours de retard). Rien après 10 h.
+- **Erreurs** : identifiants refusés (401, `E0000004`) → plus aucun appel tant que l'identifiant ou le
+  mot de passe ne change pas ; **CAPTCHA**, code par e-mail ou SMS, ou autre étape demandée → pareil
+  (message « vérification ») ; PCE inconnu ou à choisir → pareil tant que le PCE ne change pas ; 429,
+  5xx, page HTML au lieu des données ou pas de réponse → nouvel essai après 10 puis 20 minutes, dans la
+  limite de 3 connexions par jour ; réponse d'une forme inattendue → plus rien ce jour-là. Aucune boucle
+  de réessais. Le blocage est gardé dans `gazpar.json` (une empreinte) et tient après un redémarrage.
+
+## Données gardées
+
+`gazpar.json` dans le dossier du serveur, écrit de façon atomique (`0600`) : 3 ans de jours en kWh et
+en m³. Sans `energieConsomme`, l'énergie est `volume × coefficient de conversion`. Plus de 500 kWh ou
+de 60 m³ par jour, un relevé de plusieurs jours (données publiées) ou « Absence de données » sont
+écartés. Ni identifiant, ni PCE, ni mot de passe : des empreintes seulement.
+
+## À vérifier avec un vrai compte
+
+L'analyse (`crates/server/src/extensions/gazpar.rs`) est faite de fonctions pures essayées sur des
+exemples **inventés**, dans la forme des fichiers d'essai publics de pygazpar
+(`crates/server/src/extensions/fixtures/gazpar-*`). Au premier vrai relevé, vérifier :
+
+- que la page d'accueil redirige bien vers Okta et porte `"stateToken"` (et rien qui demande JavaScript) ;
+- les cookies nécessaires (dont `ln`, posé par pygazpar avec l'identifiant) et la chaîne de
+  redirections de `success.href` jusqu'à monespace.grdf.fr (moins de 10, toutes chez `*.grdf.fr`) ;
+- l'en-tête `User-Agent` de navigateur (repris de pygazpar) : s'il peut devenir « Ostal » ;
+- la forme réelle de l'étape `identify` (`challenge-authenticator`, `currentAuthenticatorEnrollment`)
+  et d'un refus (401 et `E0000004`), et ce que renvoie un CAPTCHA ;
+- la liste des PCE (`idObject`) et le comportement avec un PCE étranger au compte (403 supposé) ;
+- les relevés : `journeeGaziere`, `energieConsomme` (kWh entiers ?), `volumeBrutConsomme` (m³), si
+  `dateFin` est inclus, la profondeur réelle (1 095 jours) et le retard de publication ;
+- ce que renvoie l'API quand la session a expiré (page HTML supposée) ;
+- puis remplacer les exemples par une vraie réponse rendue anonyme.
