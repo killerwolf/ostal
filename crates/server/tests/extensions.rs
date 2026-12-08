@@ -476,3 +476,81 @@ fn linky_is_read_only_and_never_shows_the_meter_or_the_token() {
     assert!(!audit_text(&dir).contains("JETON"));
     assert!(!server.log().contains(PRM) && !server.log().contains("JETON"));
 }
+
+/// Le gaz (GRDF) en démonstration (espace client GRDF fictif : **aucun appel réseau**) : éteint,
+/// rien à montrer ; réglé sur le Mac (compte gardé avant le démarrage), ses relevés sont lus par
+/// `GET /api/energy` à côté de l'électricité, sans jamais l'identifiant, le PCE ni le mot de passe,
+/// et rien ne le règle par l'API (403).
+#[test]
+fn gazpar_is_read_only_and_never_shows_the_account() {
+    const LOGIN: &str = "personne@exemple.invalid";
+    const PCE: &str = "01234567890123";
+    let dir = temp_dir("extensions-gazpar-off");
+    let server = Server::start(&dir);
+    let client = server.client();
+    common::runtime().block_on(async {
+        let token = client.login().await;
+        let off = client.get("/api/energy", &token).await;
+        assert_eq!(off.status, 200, "{}", off.text());
+        let g = &off.json()["gas"];
+        assert_eq!(g["enabled"], false);
+        assert_eq!(g["state"], "off");
+        assert_eq!(g["daily"], json!([]));
+        assert_eq!(g["volume"], json!([]));
+        assert!(g["yesterday"].is_null() && g["latest"].is_null());
+        assert_eq!(off.json()["electricity"]["state"], "off");
+        assert_settings_refused(&client, &token, "gazpar").await;
+    });
+    drop(server);
+
+    let dir = temp_dir("extensions-gazpar-on");
+    seed(
+        &dir,
+        json!({"gazpar": {"enabled": true, "config": {"login": LOGIN, "pce": PCE},
+            "secrets": {"password": "MOT-DE-PASSE-GRDF"}}}),
+    );
+    let server = Server::start(&dir);
+    let client = server.client();
+    common::runtime().block_on(async {
+        let token = client.login().await;
+        let mut now = serde_json::Value::Null;
+        for _ in 0..100 {
+            now = client.get("/api/energy", &token).await.json();
+            if now["gas"]["yesterday"]["kwh"].is_number() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let g = &now["gas"];
+        assert_eq!(g["enabled"], true);
+        assert_eq!(g["state"], "ok", "{now}");
+        assert!(g["yesterday"]["kwh"].as_f64().unwrap() > 0.0);
+        assert!(g["yesterday"]["m3"].as_f64().unwrap() > 0.0);
+        let daily = g["daily"].as_array().unwrap();
+        assert!(daily.len() >= 365, "{}", daily.len());
+        assert_eq!(g["volume"].as_array().unwrap().len(), daily.len());
+        let text = now.to_string();
+        assert!(
+            !text.contains(LOGIN) && !text.contains(PCE) && !text.contains("MOT-DE-PASSE"),
+            "{text}"
+        );
+        let list = client.get("/api/extensions", &token).await.text();
+        assert!(
+            !list.contains("exemple.invalid") && !list.contains("MOT-DE-PASSE"),
+            "{list}"
+        );
+        assert!(list.contains("monespace.grdf.fr"));
+        assert_settings_refused(&client, &token, "gazpar").await;
+    });
+    let state = std::fs::read_to_string(dir.join("serveur/gazpar.json")).unwrap();
+    assert!(
+        !state.contains(LOGIN) && !state.contains(PCE) && !state.contains("MOT-DE-PASSE"),
+        "{state}"
+    );
+    assert!(!audit_text(&dir).contains("MOT-DE-PASSE"));
+    let log = server.log();
+    assert!(
+        !log.contains(LOGIN) && !log.contains(PCE) && !log.contains("MOT-DE-PASSE"),
+        "{log}"
+    );
+}

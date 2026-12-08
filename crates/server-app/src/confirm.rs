@@ -36,6 +36,8 @@ pub enum Confirmation {
     UnlinkSomfy,
     /// Délier le compteur Linky (PRM, jeton et relevés oubliés).
     UnlinkLinky,
+    /// Délier le compte GRDF (identifiant, mot de passe, PCE et relevés oubliés).
+    UnlinkGazpar,
     /// Activer une extension qui sort de la maison : le texte dit ce qui sort.
     EnableExtension { name: String, disclosure: String },
     /// Révoquer un agent d'IA (son jeton ne sert plus).
@@ -132,6 +134,11 @@ impl Confirmation {
             Confirmation::UnlinkLinky => (
                 "Délier le compteur Linky ?".into(),
                 "Ostal Server oublie le numéro du compteur (PRM), le jeton Conso API et les relevés gardés, et n'appelle plus Conso API. Pour le relier de nouveau, il faudra redonner le jeton ; l'historique sera repris chez Enedis.".into(),
+                "Délier",
+            ),
+            Confirmation::UnlinkGazpar => (
+                "Délier le compte GRDF ?".into(),
+                "Ostal Server oublie l'identifiant, le mot de passe et le PCE GRDF ainsi que les relevés gardés, et ne se connecte plus à GRDF. Pour le relier de nouveau, il faudra redonner le mot de passe ; l'historique sera repris chez GRDF.".into(),
                 "Délier",
             ),
             Confirmation::EnableExtension { name, disclosure } => (
@@ -269,6 +276,7 @@ mod tests {
             Confirmation::UnlinkBox,
             Confirmation::UnlinkSomfy,
             Confirmation::UnlinkLinky,
+            Confirmation::UnlinkGazpar,
             Confirmation::EnableExtension {
                 name: "Météo extérieure".into(),
                 disclosure: "Une fois activée, Ostal appelle Open-Meteo.".into(),

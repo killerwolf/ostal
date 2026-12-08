@@ -13,11 +13,15 @@ use crate::descriptions::api::curl_command;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CurlError;
 
-/// Une réponse : statut, cookies posés (`nom=valeur`) et corps.
+/// Une réponse : statut, cookies posés (`nom=valeur`), corps ; et, pour qui suit les redirections
+/// à la main (`extensions/gazpar.rs`), l'en-tête `Location` et les `Set-Cookie` entiers (avec leurs
+/// attributs, dont `Domain`).
 pub(crate) struct Reply {
     pub(crate) status: u16,
     pub(crate) cookies: Vec<String>,
     pub(crate) body: Vec<u8>,
+    pub(crate) location: Option<String>,
+    pub(crate) set_cookies: Vec<String>,
 }
 
 /// Lance `curl` avec cette configuration et rend la réponse. `proto` : les schémas permis
@@ -129,18 +133,33 @@ pub(crate) fn parse_reply(output: &[u8]) -> Option<Reply> {
             rest = body;
             continue;
         }
-        let cookies = lines
+        let headers: Vec<(&str, &str)> = lines
             .filter_map(|l| l.split_once(':'))
-            .filter(|(k, _)| k.trim().eq_ignore_ascii_case("set-cookie"))
-            .filter_map(|(_, v)| {
+            .map(|(k, v)| (k.trim(), v.trim()))
+            .collect();
+        let set_cookies: Vec<String> = headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie"))
+            .map(|(_, v)| v.to_string())
+            .collect();
+        let cookies = set_cookies
+            .iter()
+            .filter_map(|v| {
                 let pair = v.split(';').next()?.trim();
                 (pair.contains('=') && !pair.starts_with('=')).then(|| pair.to_string())
             })
             .collect();
+        let location = headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("location"))
+            .map(|(_, v)| v.to_string())
+            .filter(|v| !v.is_empty());
         return Some(Reply {
             status,
             cookies,
             body: body.to_vec(),
+            location,
+            set_cookies,
         });
     }
 }
@@ -156,6 +175,18 @@ mod tests {
         assert_eq!(reply.status, 200);
         assert_eq!(reply.cookies, vec!["BBOX_ID=abc123", "other=1"]);
         assert_eq!(reply.body, b"{\"x\":1}");
+        assert_eq!(reply.location, None);
+        assert_eq!(
+            reply.set_cookies,
+            vec!["BBOX_ID=abc123; Path=/; HttpOnly", "other=1"]
+        );
         assert!(parse_reply(b"n'importe quoi").is_none());
+        let moved =
+            parse_reply(b"HTTP/2 302\r\nlocation: https://exemple.invalid/a?b=1\r\n\r\n").unwrap();
+        assert_eq!(moved.status, 302);
+        assert_eq!(
+            moved.location.as_deref(),
+            Some("https://exemple.invalid/a?b=1")
+        );
     }
 }

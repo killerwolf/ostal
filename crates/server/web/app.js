@@ -46,7 +46,7 @@ const state = {
   lostAt: null, // la liaison perdue après avoir été établie : la ligne d'alerte « Plus de connexion à la maison »
   startedAt: null, // l'instant du démarrage (squelettes pendant 3 s, puis « Plus de connexion à la maison »)
   presence: null, // GET /api/presence/people : { people, auto_mode, box_link, updated_at } ; null : rien à montrer (pas de box, serveur plus ancien)
-  energy: null, // GET /api/energy : { electricity: { enabled, state, yesterday, daily, curve, … } } ; null : rien à montrer (serveur plus ancien)
+  energy: null, // GET /api/energy : { electricity: { enabled, state, yesterday, daily, curve, … }, gas: { enabled, state, yesterday, latest, daily, volume, … } } ; null : rien à montrer (serveur plus ancien)
   weather: null, // GET /api/weather : { enabled, place, reading: { temperature, humidity, pressure, at }, failing } ; null : rien à montrer (extension éteinte ou serveur plus ancien)
   phones: null, // GET /api/wifi/phones : { linked, box_link, mine, free } (noms seulement)
   requests: [], // GET /api/agent-requests : les demandes d'agents d'IA qui attendent mon accord (cartes de agents.js)
@@ -951,7 +951,7 @@ function renderDevices() {
       section.classList.add("bridges");
       rooms.appendChild(section);
     }
-    // La section « Électricité » (extension Linky) : en fin de liste, seulement quand elle a un relevé.
+    // La section « Électricité », « Gaz » ou « Énergie » (extensions Linky et Gaz) : en fin de liste, seulement quand elle a un relevé.
     const energySlot = make("div");
     energySlot.id = "energy-slot";
     energySlot.hidden = true;
@@ -980,70 +980,90 @@ function renderDevices() {
   if (sheetId) renderSheet();
 }
 
-/** La section « Électricité » de Maison : la bande d'en-tête (aplat `surface`, 44) puis une rangée-lien
- *  « Hier · 12,3 kWh » (45) qui ouvre la page Consommation. Cachée sans relevé. */
+/** La section « Électricité » (ou « Gaz », ou « Énergie » pour les deux) de Maison : la bande d'en-tête
+ *  (aplat `surface`, 44) puis une rangée-lien par fluide (« Hier · 12,3 kWh », « Hier · 67,0 kWh (gaz) », 45)
+ *  qui ouvre la page Consommation sur ce fluide. Cachée sans relevé. */
 function patchEnergy() {
   const slot = $("#energy-slot");
   if (!slot) return;
-  const model = en.tileModel(state.energy);
-  slot.hidden = !model;
-  const key = JSON.stringify(model);
+  const title = en.sectionTitle(state.energy);
+  const rows = en.tileRows(state.energy);
+  slot.hidden = !title || !rows.length;
+  const key = JSON.stringify([title, rows]);
   if (slot._key === key) return;
   slot._key = key;
-  if (!model) { slot.replaceChildren(); return; }
+  if (slot.hidden) { slot.replaceChildren(); return; }
   const section = make("section", "room energy");
   const head = make("div", "room-head");
-  const title = make("h2", "room-name", "Électricité");
-  title.id = "room-energy";
-  section.setAttribute("aria-labelledby", title.id);
-  head.appendChild(title);
-  const row = make("button", "row energy-row");
-  row.type = "button";
-  row.dataset.focus = "energy";
-  row.setAttribute("aria-label", model.aria);
-  row.append(make("span", "row-text", model.label), make("span", "row-value", model.value), icon("chevron", "ico chev"));
-  row.addEventListener("click", openEnergySheet);
-  section.append(head, row);
+  const h = make("h2", "room-name", title);
+  h.id = "room-energy";
+  section.setAttribute("aria-labelledby", h.id);
+  head.appendChild(h);
+  section.appendChild(head);
+  for (const model of rows) {
+    const row = make("button", "row energy-row");
+    row.type = "button";
+    row.dataset.focus = `energy-${model.fluid}`;
+    row.setAttribute("aria-label", model.aria);
+    row.append(make("span", "row-text", model.label), make("span", "row-value", model.value), icon("chevron", "ico chev"));
+    row.addEventListener("click", () => openEnergySheet(model.fluid));
+    section.appendChild(row);
+  }
   slot.replaceChildren(section);
 }
 
 // ---- Page Consommation (feuille) ---------------------------------------------------------------------
-const energyUi = { open: false, period: "days" };
+const energyUi = { open: false, period: "days", fluid: "electricity" };
 const ENERGY_PERIODS = [{ key: "days", label: "30 jours" }, { key: "months", label: "12 mois" }];
+const ENERGY_FLUIDS = [{ key: "electricity", label: "Électricité" }, { key: "gas", label: "Gaz" }];
 
-function openEnergySheet() {
+function openEnergySheet(fluid = "electricity") {
   closeSheet();
   energyUi.open = true;
+  energyUi.fluid = fluid;
   $("#sheet-title").textContent = "Consommation";
   renderEnergySheet();
   showSheet("tall");
   loadEnergy(true);
 }
 
+/** Une rangée de segments (`aria-pressed`) : `choices` [{ key, label }], `current`, `pick(key)`. */
+function segmentRow(label, choices, current, pick) {
+  const seg = make("div", "segment");
+  seg.setAttribute("role", "group");
+  seg.setAttribute("aria-label", label);
+  for (const c of choices) {
+    const b = make("button");
+    b.type = "button";
+    b.setAttribute("aria-pressed", String(current === c.key));
+    b.appendChild(make("span", "", c.label));
+    b.addEventListener("click", () => { if (current !== c.key) pick(c.key); });
+    seg.appendChild(b);
+  }
+  return seg;
+}
+
 function renderEnergySheet() {
   const body = $("#sheet-body");
   body.dataset.id = "energy";
   const e = en.electricity(state.energy);
+  const g = en.gas(state.energy);
   const stack = make("div", "stack energy-page");
-  if (!e) {
-    stack.appendChild(make("p", "group-note", "Pas encore de relevé d'électricité. L'extension « Électricité (Linky) » se règle dans Ostal Server, sur le Mac."));
+  if (!e && !g) {
+    stack.appendChild(make("p", "group-note", "Pas encore de relevé. Les extensions « Électricité (Linky) » et « Gaz (GRDF) » se règlent dans Ostal Server, sur le Mac."));
     body.replaceChildren(stack);
     return;
   }
+  // Le fluide montré : celui demandé s'il a des relevés, sinon l'autre ; le choix seulement s'il y a les deux.
+  const fluid = energyUi.fluid === "gas" ? (g ? "gas" : "electricity") : (e ? "electricity" : "gas");
+  if (e && g) stack.appendChild(segmentRow("Énergie", ENERGY_FLUIDS, fluid, (k) => { energyUi.fluid = k; renderEnergySheet(); }));
   const today = en.dateKey(new Date());
-  const seg = make("div", "segment");
-  seg.setAttribute("role", "group");
-  seg.setAttribute("aria-label", "Période");
-  for (const p of ENERGY_PERIODS) {
-    const b = make("button");
-    b.type = "button";
-    b.setAttribute("aria-pressed", String(energyUi.period === p.key));
-    b.appendChild(make("span", "", p.label));
-    b.addEventListener("click", () => { if (energyUi.period !== p.key) { energyUi.period = p.key; renderEnergySheet(); } });
-    seg.appendChild(b);
-  }
   const months = energyUi.period === "months";
-  const bars = months ? en.monthBars(e.daily, 12, today) : en.dayBars(e.daily, 30, today);
+  stack.appendChild(segmentRow("Période", ENERGY_PERIODS, energyUi.period, (k) => { energyUi.period = k; renderEnergySheet(); }));
+  const isGas = fluid === "gas";
+  const f = isGas ? g : e;
+  const name = isGas ? "gaz" : "électricité";
+  const bars = months ? en.monthBars(f.daily, 12, today) : en.dayBars(f.daily, 30, today);
   const sum = en.total(bars);
   const facts = make("div", "list");
   const fact = (label, value) => {
@@ -1051,26 +1071,39 @@ function renderEnergySheet() {
     row.append(make("span", "row-text", label), make("span", "row-value", value));
     return row;
   };
-  facts.appendChild(fact("Hier", e.yesterday ? en.kwhText(e.yesterday.kwh) : "pas encore relevé"));
-  facts.appendChild(fact(months ? "Sur 12 mois" : "Sur 30 jours", sum.count ? en.kwhText(sum.kwh) : "—"));
-  const chart = make("div", "chart-host");
-  chart.appendChild(barChart(bars, { ariaLabel: months ? "Consommation d'électricité par mois, sur 12 mois, en kWh" : "Consommation d'électricité par jour, sur 30 jours, en kWh" }));
-  stack.append(seg, make("p", "group-title", months ? "kWh par mois" : "kWh par jour"), chart, facts);
-  // La veille à la demi-heure, si la courbe est là.
-  const ykey = e.yesterday?.date;
-  const curve = ykey ? en.dayCurve(e.curve, ykey) : [];
-  if (curve.length) {
-    const start = en.fromKey(ykey);
-    start.setHours(0, 0, 0, 0);
-    const t0 = start.getTime() / 1000;
-    const host = make("div", "chart-host");
-    host.appendChild(lineChart([{ colorIndex: 1, points: curve }], t0, t0 + 86400, { width: 393, height: 160, ariaLabel: `Puissance moyenne par demi-heure, ${en.dayLabel(ykey)}, en kW` }));
-    stack.append(make("p", "group-title", `${en.dayLabel(ykey)}, kW par demi-heure`), host);
+  if (isGas) {
+    const day = (d) => `${en.kwhText(d.kwh)}${Number.isFinite(d.m3) ? ` · ${en.m3Text(d.m3)}` : ""}`;
+    if (Number.isFinite(f.yesterday?.kwh)) facts.appendChild(fact("Hier", day(f.yesterday)));
+    else if (Number.isFinite(f.latest?.kwh)) facts.appendChild(fact(`Dernier jour relevé (${en.shortDay(f.latest.date)})`, day(f.latest)));
+    else facts.appendChild(fact("Hier", "pas encore relevé"));
+    const vol = en.volumeTotal(f.volume, bars);
+    const totalText = sum.count ? `${en.kwhText(sum.kwh)}${vol.count ? ` · ${en.m3Text(vol.m3)}` : ""}` : "—";
+    facts.appendChild(fact(months ? "Sur 12 mois" : "Sur 30 jours", totalText));
+  } else {
+    facts.appendChild(fact("Hier", f.yesterday ? en.kwhText(f.yesterday.kwh) : "pas encore relevé"));
+    facts.appendChild(fact(months ? "Sur 12 mois" : "Sur 30 jours", sum.count ? en.kwhText(sum.kwh) : "—"));
   }
-  const note = en.stateNote(e);
+  const chart = make("div", "chart-host");
+  chart.appendChild(barChart(bars, { ariaLabel: months ? `Consommation de ${name} par mois, sur 12 mois, en kWh` : `Consommation de ${name} par jour, sur 30 jours, en kWh` }));
+  stack.append(make("p", "group-title", months ? "kWh par mois" : "kWh par jour"), chart, facts);
+  if (!isGas) {
+    // La veille à la demi-heure, si la courbe est là.
+    const ykey = f.yesterday?.date;
+    const curve = ykey ? en.dayCurve(f.curve, ykey) : [];
+    if (curve.length) {
+      const start = en.fromKey(ykey);
+      start.setHours(0, 0, 0, 0);
+      const t0 = start.getTime() / 1000;
+      const host = make("div", "chart-host");
+      host.appendChild(lineChart([{ colorIndex: 1, points: curve }], t0, t0 + 86400, { width: 393, height: 160, ariaLabel: `Puissance moyenne par demi-heure, ${en.dayLabel(ykey)}, en kW` }));
+      stack.append(make("p", "group-title", `${en.dayLabel(ykey)}, kW par demi-heure`), host);
+    }
+  }
+  const note = isGas ? en.gasStateNote(f) : en.stateNote(f);
   if (note) stack.appendChild(make("p", "group-note", note));
-  const at = Number.isFinite(e.last_ok) ? ` Dernier relevé à ${clockText(e.last_ok * 1000)}.` : "";
-  stack.appendChild(make("p", "group-note", `Relevés d'Enedis par Conso API, avec un jour de retard.${at}`));
+  const at = Number.isFinite(f.last_ok) ? ` Dernier relevé à ${clockText(f.last_ok * 1000)}.` : "";
+  const source = isGas ? "Relevés du compteur Gazpar, lus dans l'espace client GRDF, avec 1 à 2 jours de retard." : "Relevés d'Enedis par Conso API, avec un jour de retard.";
+  stack.appendChild(make("p", "group-note", `${source}${at}`));
   body.replaceChildren(stack);
 }
 
@@ -2330,6 +2363,11 @@ function renderLinkyPage(parent, view) {
   parent.appendChild(make("p", "group-note", "La consommation de la veille, jour par jour et à la demi-heure, se voit dans la section « Électricité » de Maison. Le numéro de compteur et le jeton restent sur le Mac : ils ne sont jamais montrés ici."));
 }
 
+function renderGazparPage(parent, view) {
+  parent.appendChild(make("p", "group-note", en.gazparStatusText(view)));
+  parent.appendChild(make("p", "group-note", "La consommation de gaz, jour par jour en kWh et en m³, se voit en fin de Maison et dans la page Consommation. GRDF publie les relevés avec 1 à 2 jours de retard. L'identifiant, le mot de passe et le PCE restent sur le Mac : ils ne sont jamais montrés ici."));
+}
+
 function renderBboxPage(parent, view) {
   parent.appendChild(make("p", "group-note", ext.bboxStatusText(view)));
   parent.appendChild(make("p", "group-note", "Ostal lit seulement la liste des appareils connectés à la box (leurs noms, jamais leurs adresses) : c'est ce qui dit quels téléphones sont à la maison. Il ne modifie rien sur la box. Chaque personne associe ensuite son téléphone dans « Mon téléphone »."));
@@ -2370,6 +2408,7 @@ function renderExtensions() {
   if (page.id === "somfy") renderSomfyPage(detail, page);
   if (page.id === "bbox") renderBboxPage(detail, page);
   if (page.id === "linky") renderLinkyPage(detail, page);
+  if (page.id === "gazpar") renderGazparPage(detail, page);
   stack.append(callout, state_, detail, make("p", "group-note center", `${ext.ON_THE_MAC}.`));
   body.replaceChildren(stack);
 }

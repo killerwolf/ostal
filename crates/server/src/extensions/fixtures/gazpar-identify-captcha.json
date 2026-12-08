@@ -1,0 +1,23 @@
+{
+  "version": "1.0.0",
+  "stateHandle": "02.id.FICTIF-ETAT-CAPTCHA",
+  "intent": "LOGIN",
+  "remediation": {
+    "type": "array",
+    "value": [
+      {
+        "rel": ["create-form"],
+        "name": "identify",
+        "href": "https://connexion.grdf.fr/idp/idx/identify",
+        "method": "POST",
+        "value": [
+          {"name": "identifier", "label": "Username", "required": true},
+          {"name": "captchaVerify", "label": "Captcha", "required": true, "form": {"value": [{"name": "captchaToken"}, {"name": "captchaId"}]}},
+          {"name": "stateHandle", "required": true, "value": "02.id.FICTIF-ETAT-CAPTCHA", "visible": false}
+        ]
+      }
+    ]
+  },
+  "captcha": {"type": "object", "value": {"id": "capFICTIF", "type": "RECAPTCHA_V2", "siteKey": "cle-fictive"}},
+  "messages": {"type": "array", "value": [{"message": "Veuillez confirmer que vous n'êtes pas un robot.", "class": "ERROR"}]}
+}

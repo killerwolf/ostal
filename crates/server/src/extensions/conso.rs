@@ -1,10 +1,11 @@
-//! Le socle commun des extensions de consommation (électricité aujourd'hui avec `linky.rs` ; gaz et
-//! eau plus tard) : les séries, leur fichier, l'analyse des réponses et la planification. Un
-//! connecteur ne fait que l'appel réseau.
+//! Le socle commun des extensions de consommation (électricité avec `linky.rs`, gaz avec
+//! `gazpar.rs` ; eau plus tard) : les séries, leur fichier, l'analyse des réponses et la
+//! planification. Un connecteur ne fait que l'appel réseau (et, pour le gaz, l'analyse de la
+//! forme propre à GRDF).
 //!
-//! - **Séries** : la consommation par jour (date locale `AAAA-MM-JJ`, kWh), gardée 3 ans ; la
-//!   courbe de charge (début de chaque demi-heure en secondes Unix, kW moyens), gardée 7 jours. Des
-//!   plafonds durs à l'écriture.
+//! - **Séries** : la consommation par jour (date locale `AAAA-MM-JJ`, kWh), gardée 3 ans ; pour le
+//!   gaz, aussi le volume par jour (m³) ; la courbe de charge (début de chaque demi-heure en
+//!   secondes Unix, kW moyens), gardée 7 jours. Des plafonds durs à l'écriture.
 //! - **Fichier** : un par fluide dans `serveur/` (`linky.json`…), écrit d'un coup par
 //!   `write_secret` (0600, atomique), jamais exporté. Il ne contient **jamais** le numéro du
 //!   compteur ni le jeton : seulement leurs empreintes.
@@ -34,6 +35,8 @@ pub const CURVE_MAX: usize = 7 * 48 + 48;
 /// Bornes de vraisemblance : au-delà, la valeur est écartée (une erreur d'unité, ×1000, se voit
 /// ici plutôt que sur le graphique).
 pub const DAILY_MAX_KWH: f64 = 500.0;
+/// Le gaz : au-delà de 60 m³ par jour (plus de 600 kWh), le volume est écarté.
+pub const DAILY_MAX_M3: f64 = 60.0;
 pub const CURVE_MAX_KW: f64 = 60.0;
 /// La fenêtre du relevé quotidien, en minutes après minuit (heure locale du Mac).
 pub const FIRST_SLOT_FROM: u32 = 6 * 60 + 10;
@@ -107,6 +110,12 @@ pub struct Saved {
     /// L'empreinte du couple compteur et jeton refusé : jamais réessayé tant qu'il ne change pas.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rejected: Option<String>,
+    /// Pourquoi `rejected` (gaz : `rejected`, `verification`, `pce`) ; absent pour l'électricité.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<String>,
+    /// Le gaz : `[date locale, m³]`, triées, une par jour (absent pour l'électricité).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub volume: Vec<(String, f64)>,
 }
 
 impl Saved {
@@ -131,18 +140,18 @@ impl Saved {
 
     /// Ajoute ou remplace des jours ; garde 3 ans avant `today`, rien après, au plus `DAILY_MAX`.
     pub fn merge_daily(&mut self, days: &[(NaiveDate, f64)], today: NaiveDate) {
-        let oldest = today - Days::days(DAILY_KEEP_DAYS);
-        let mut map: std::collections::BTreeMap<String, f64> = self.daily.drain(..).collect();
-        for (d, v) in days {
-            if *d >= oldest && *d < today && v.is_finite() {
-                map.insert(d.format("%Y-%m-%d").to_string(), round3(*v));
-            }
-        }
-        let oldest = oldest.format("%Y-%m-%d").to_string();
-        map.retain(|d, _| *d >= oldest);
-        self.daily = map.into_iter().collect();
-        self.daily
-            .drain(..self.daily.len().saturating_sub(DAILY_MAX));
+        merge_days(&mut self.daily, days, today);
+    }
+
+    /// Comme [`Saved::merge_daily`], pour les volumes (m³) du gaz.
+    pub fn merge_volume(&mut self, days: &[(NaiveDate, f64)], today: NaiveDate) {
+        merge_days(&mut self.volume, days, today);
+    }
+
+    /// Le volume d'un jour (gaz), s'il est connu.
+    pub fn volume_of(&self, date: NaiveDate) -> Option<f64> {
+        let key = date.format("%Y-%m-%d").to_string();
+        self.volume.iter().find(|(d, _)| *d == key).map(|(_, v)| *v)
     }
 
     /// Ajoute ou remplace des demi-heures ; garde 7 jours avant `now`, au plus `CURVE_MAX`.
@@ -163,12 +172,12 @@ impl Saved {
 
     /// Relu d'un fichier : valeurs non finies et doublons écartés, plafonds appliqués.
     fn cleaned(mut self) -> Self {
-        self.daily
-            .retain(|(d, v)| v.is_finite() && parse_date(d).is_some());
-        self.daily.sort_by(|a, b| a.0.cmp(&b.0));
-        self.daily.dedup_by(|a, b| a.0 == b.0);
-        self.daily
-            .drain(..self.daily.len().saturating_sub(DAILY_MAX));
+        for series in [&mut self.daily, &mut self.volume] {
+            series.retain(|(d, v)| v.is_finite() && parse_date(d).is_some());
+            series.sort_by(|a, b| a.0.cmp(&b.0));
+            series.dedup_by(|a, b| a.0 == b.0);
+            series.drain(..series.len().saturating_sub(DAILY_MAX));
+        }
         self.curve.retain(|(_, v)| v.is_finite());
         self.curve.sort_by_key(|p| p.0);
         self.curve.dedup_by_key(|p| p.0);
@@ -178,7 +187,23 @@ impl Saved {
     }
 }
 
-fn round3(v: f64) -> f64 {
+/// Ajoute ou remplace des jours d'une série ; garde 3 ans avant `today`, rien après, au plus
+/// `DAILY_MAX`.
+fn merge_days(series: &mut Vec<(String, f64)>, days: &[(NaiveDate, f64)], today: NaiveDate) {
+    let oldest = today - Days::days(DAILY_KEEP_DAYS);
+    let mut map: std::collections::BTreeMap<String, f64> = series.drain(..).collect();
+    for (d, v) in days {
+        if *d >= oldest && *d < today && v.is_finite() {
+            map.insert(d.format("%Y-%m-%d").to_string(), round3(*v));
+        }
+    }
+    let oldest = oldest.format("%Y-%m-%d").to_string();
+    map.retain(|d, _| *d >= oldest);
+    *series = map.into_iter().collect();
+    series.drain(..series.len().saturating_sub(DAILY_MAX));
+}
+
+pub(crate) fn round3(v: f64) -> f64 {
     (v * 1000.0).round() / 1000.0
 }
 
@@ -582,6 +607,20 @@ mod tests {
                 0o600
             );
         }
+        // Les champs du gaz n'apparaissent pas dans le fichier de l'électricité.
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            !text.contains("volume") && !text.contains("blocked"),
+            "{text}"
+        );
+        let mut gas = s.clone();
+        gas.merge_volume(&[(date("2026-12-05"), 3.5), (today, 1.0)], today);
+        gas.blocked = Some("verification".into());
+        save(&path, &gas).unwrap();
+        let back = load(&path).unwrap();
+        assert_eq!(back.volume, vec![("2026-12-05".to_string(), 3.5)]);
+        assert_eq!(back.volume_of(date("2026-12-05")), Some(3.5));
+        assert_eq!(back.blocked.as_deref(), Some("verification"));
         std::fs::write(&path, b"pas du json").unwrap();
         assert_eq!(load(&path), None);
         remove(&path).unwrap();

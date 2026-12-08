@@ -184,6 +184,7 @@ impl App {
                         Some(extensions_ui::Ask::Weather) => Some(Sheet::Weather),
                         Some(extensions_ui::Ask::Somfy) => Some(Sheet::Somfy),
                         Some(extensions_ui::Ask::Linky) => Some(Sheet::Linky),
+                        Some(extensions_ui::Ask::Gazpar) => Some(Sheet::Gazpar),
                         None => self.sheet,
                     };
                 }
@@ -360,6 +361,7 @@ impl App {
             (Sheet::Weather, Some(hub), _) => self.extensions.weather_sheet(ctx, &hub),
             (Sheet::Somfy, Some(hub), _) => self.extensions.somfy_sheet(ctx, &hub),
             (Sheet::Linky, Some(hub), _) => self.extensions.linky_sheet(ctx, &hub),
+            (Sheet::Gazpar, Some(hub), _) => self.extensions.gazpar_sheet(ctx, &hub),
             (Sheet::Protected, hub, Some(auth)) => {
                 self.agents
                     .lists_sheet(ctx, &st.data_dir, &auth, hub.as_ref())
