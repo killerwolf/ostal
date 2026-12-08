@@ -28,7 +28,8 @@ Scénarios : `normal`, `alerte` (Volet de la chambre ne répond plus), `sans-pla
 `froid` (l'API ne répond jamais), `connexion` (pas de session), `erreur-connexion`, `trop-d-essais`,
 `camera-panne` (Garage), `camera-connexion`, `camera-codec`, `commande-erreur`, `meteo` (relevé
 « À l'extérieur »), `sans-evenement`, `grande-maison` (dix pièces : Maison défile, le grand titre se replie),
-`energie` (Électricité : 400 jours de relevés, section de Maison et page Consommation), `energie-jeton-refuse`.
+`energie` (Électricité : 400 jours de relevés, section de Maison et page Consommation), `energie-jeton-refuse`,
+`gaz` (Électricité et Gaz : section « Énergie » et page Consommation à deux fluides), `gaz-identifiants-refuses`.
 Les abonnements aux notifications (`POST /api/push/subscriptions`, cases, retrait) sont gardés en mémoire.
 
 ## Capturer et mesurer en une commande

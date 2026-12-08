@@ -1,6 +1,6 @@
 // Essai à la main (non embarqué dans le serveur) : node crates/server/web/energie.test.mjs
 import assert from "node:assert/strict";
-import { dateKey, dayBars, dayCurve, electricity, fromKey, kwhText, linkyStatusText, monthBars, stateNote, tileModel, total } from "./energie.js";
+import { dateKey, dayBars, dayCurve, electricity, fromKey, gas, gasStateNote, gazparStatusText, kwhText, linkyStatusText, m3Text, monthBars, sectionTitle, shortDay, stateNote, tileModel, tileRows, total, volumeTotal } from "./energie.js";
 
 const daily = [["2026-11-05", 9.5], ["2026-12-01", 10], ["2026-12-03", 12.25], ["2026-12-06", 14]];
 const energy = (over = {}) => ({ electricity: { enabled: true, state: "ok", yesterday: { date: "2026-12-06", kwh: 14 }, daily, curve: [], last_ok: 1, backfilling: false, curve_unavailable: false, ...over } });
@@ -65,3 +65,52 @@ assert.equal(linkyStatusText({ status: { state: "ok", yesterday: { kwh: 12.34 } 
 assert.match(linkyStatusText({ status: { state: "unconfigured" } }), /Ostal Server/);
 assert.match(linkyStatusText({ status: { state: "off" } }), /Inactive/);
 console.log("energie ok");
+
+// ---- Le gaz ----
+{
+  const gdaily = [["2026-12-03", 67], ["2026-12-05", 89], ["2026-12-06", 78.5]];
+  const gvol = [["2026-12-03", 6], ["2026-12-05", 8], ["2026-12-06", 7]];
+  const withGas = (over = {}, elec = {}) => ({
+    ...energy(elec),
+    gas: { enabled: true, state: "ok", yesterday: { date: "2026-12-06", kwh: 78.5, m3: 7 }, latest: { date: "2026-12-06", kwh: 78.5, m3: 7 }, daily: gdaily, volume: gvol, last_ok: 1, backfilling: false, ...over },
+  });
+  assert.equal(m3Text(7), "7 m³");
+  assert.equal(m3Text(6.5), "6,5 m³");
+  assert.equal(shortDay("2026-12-05"), "5 déc.");
+  // Un serveur sans gaz : rien ne change pour l'électricité.
+  assert.equal(gas(energy()), null);
+  assert.equal(sectionTitle(energy()), "Électricité");
+  assert.deepEqual(tileRows(energy()), [{ fluid: "electricity", ...tileModel(energy()) }]);
+  assert.deepEqual(tileRows({}), []);
+  assert.equal(sectionTitle({}), null);
+  // Les deux : « Énergie », chaque valeur dit son fluide.
+  const both = tileRows(withGas());
+  assert.equal(sectionTitle(withGas()), "Énergie");
+  assert.equal(both.length, 2);
+  assert.equal(both[0].value, "14,0 kWh (électricité)");
+  assert.deepEqual(both[1], { fluid: "gas", label: "Hier", value: "78,5 kWh (gaz)", aria: "Gaz hier : 78,5 kWh. Voir la consommation" });
+  // Le gaz sans la veille (GRDF a 1 à 2 jours de retard) : le dernier jour relevé.
+  const late = tileRows(withGas({ yesterday: null, latest: { date: "2026-12-05", kwh: 89, m3: 8 } }));
+  assert.equal(late[1].label, "5 déc.");
+  assert.equal(late[1].value, "89,0 kWh (gaz)");
+  // Le gaz seul.
+  const gasOnly = withGas({}, { enabled: false });
+  assert.equal(sectionTitle(gasOnly), "Gaz");
+  assert.equal(tileRows(gasOnly).length, 1);
+  assert.equal(gas(withGas({ enabled: false })), null);
+  assert.equal(gas(withGas({ daily: [] })), null);
+  // Les barres et les totaux réemploient ceux de l'électricité ; le volume se totalise à part.
+  const bars = dayBars(gdaily, 30, "2026-12-07");
+  assert.deepEqual(total(bars), { kwh: 234.5, count: 3 });
+  assert.deepEqual(volumeTotal(gvol, bars), { m3: 21, count: 3 });
+  assert.deepEqual(volumeTotal(gvol, monthBars(gdaily, 12, "2026-12-07")), { m3: 21, count: 3 });
+  // Les phrases d'état.
+  assert.equal(gasStateNote(withGas().gas), "");
+  assert.match(gasStateNote(withGas({ state: "verification" }).gas), /CAPTCHA/);
+  assert.match(gasStateNote(withGas({ state: "rejected", backfilling: true }).gas), /refusés.*historique/);
+  assert.equal(gazparStatusText({ status: { state: "ok", yesterday: { date: "2026-12-06", kwh: 78.5, m3: 7 } } }), "Hier : 78,5 kWh (7 m³).");
+  assert.equal(gazparStatusText({ status: { state: "ok", latest: { date: "2026-12-05", kwh: 89, m3: null } } }), "Dernier jour relevé, 5 déc. : 89,0 kWh.");
+  assert.match(gazparStatusText({ status: { state: "pce" } }), /PCE/);
+  assert.match(gazparStatusText({ status: { state: "off" } }), /Inactive/);
+  console.log("energie gaz ok");
+}

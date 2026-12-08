@@ -1,10 +1,13 @@
-// Consommation (électricité, extension « linky ») : logique pure et phrases françaises, sans DOM, pour
-// l'essayer à la main : node crates/server/web/energie.test.mjs
+// Consommation (électricité, extension « linky » ; gaz, extension « gazpar ») : logique pure et phrases
+// françaises, sans DOM, pour l'essayer à la main : node crates/server/web/energie.test.mjs
 //
 // Route lue : GET /api/energy → { electricity: { enabled, state, yesterday: { date, kwh } | null,
 // daily: [[AAAA-MM-JJ, kWh]], curve: [[début de la demi-heure (s Unix), kW]], last_ok, backfilling,
-// curve_unavailable } }. Les jours sont des dates locales du Mac (« hier » est calculé par le serveur) ;
-// jamais le numéro du compteur ni le jeton. L'extension se règle seulement dans Ostal Server, sur le Mac.
+// curve_unavailable }, gas: { enabled, state, yesterday: { date, kwh, m3 } | null, latest (le dernier jour
+// relevé, GRDF a 1 à 2 jours de retard), daily: [[AAAA-MM-JJ, kWh]], volume: [[AAAA-MM-JJ, m³]], last_ok,
+// backfilling } }. Les jours sont des dates locales du Mac (« hier » est calculé par le serveur) ; jamais le
+// numéro du compteur, le PCE, le jeton, l'identifiant ni le mot de passe. Les extensions se règlent
+// seulement dans Ostal Server, sur le Mac. Un serveur plus ancien n'a pas `gas` : rien à montrer.
 
 const DAYS = ["dim.", "lun.", "mar.", "mer.", "jeu.", "ven.", "sam."];
 const MONTHS = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."];
@@ -41,6 +44,55 @@ export function electricity(energy) {
   const e = energy?.electricity;
   if (!e?.enabled || !Array.isArray(e.daily) || !e.daily.length) return null;
   return e;
+}
+
+/** Le gaz, s'il a quelque chose à montrer (extension active et au moins un jour). */
+export function gas(energy) {
+  const g = energy?.gas;
+  if (!g?.enabled || !Array.isArray(g.daily) || !g.daily.length) return null;
+  return g;
+}
+
+/** « 6 m³ », « 6,5 m³ ». */
+export const m3Text = (m3) => `${m3.toLocaleString("fr-FR", { maximumFractionDigits: 1 })} m³`;
+
+/** « 6 déc. » d'une clé « AAAA-MM-JJ ». */
+export function shortDay(key) {
+  const d = fromKey(key);
+  return `${d.getDate()} ${MONTHS[d.getMonth()]}`;
+}
+
+/** Le titre de la section de Maison : le fluide seul, ou « Énergie » pour les deux ; `null` sans rien. */
+export function sectionTitle(energy) {
+  const e = electricity(energy);
+  const g = gas(energy);
+  if (e && g) return "Énergie";
+  if (e) return "Électricité";
+  if (g) return "Gaz";
+  return null;
+}
+
+/** Les rangées de la section de Maison, une par fluide qui a un relevé : `[{ fluid, label, value, aria }]`.
+ *  Seule, l'électricité garde « Hier · 12,3 kWh » ; à côté du gaz, chaque valeur dit son fluide
+ *  (« Hier · 67,0 kWh (gaz) »). Le gaz sans la veille montre le dernier jour relevé (« 5 déc. »). */
+export function tileRows(energy) {
+  const rows = [];
+  const both = Boolean(electricity(energy) && gas(energy));
+  const elec = tileModel(energy);
+  if (elec) rows.push({ fluid: "electricity", ...elec, value: both && elec.value.endsWith("kWh") ? `${elec.value} (électricité)` : elec.value });
+  const g = gas(energy);
+  if (g) {
+    const y = Number.isFinite(g.yesterday?.kwh) ? g.yesterday : null;
+    const last = y ?? (Number.isFinite(g.latest?.kwh) ? g.latest : null);
+    if (last) {
+      const label = y ? "Hier" : shortDay(last.date);
+      const value = `${kwhText(last.kwh)} (gaz)`;
+      rows.push({ fluid: "gas", label, value, aria: `Gaz ${y ? "hier" : `le ${shortDay(last.date)}`} : ${kwhText(last.kwh)}. Voir la consommation` });
+    } else {
+      rows.push({ fluid: "gas", label: "Hier", value: "gaz pas encore relevé", aria: "Gaz : pas encore relevé. Voir la consommation" });
+    }
+  }
+  return rows;
 }
 
 /** La tuile « Électricité » de Maison : `null` quand il n'y a rien à montrer (éteinte, pas encore de jour). */
@@ -120,6 +172,53 @@ export function stateNote(e) {
   if (e.backfilling) notes.push("Reprise de l'historique en cours : les mois anciens arrivent peu à peu.");
   if (e.curve_unavailable) notes.push("Courbe à la demi-heure indisponible : activez sa collecte dans votre espace Enedis.");
   return notes.join(" ");
+}
+
+/** Ce que dit la page Consommation du gaz sous le graphique (état de l'extension), ou `""`. */
+export function gasStateNote(g) {
+  if (!g) return "";
+  const notes = [];
+  switch (g.state) {
+    case "offline": notes.push("GRDF ne répond pas pour l'instant : les valeurs sont celles du dernier relevé."); break;
+    case "unexpected": notes.push("Réponse inattendue de GRDF : le dernier relevé a été sauté."); break;
+    case "rejected": notes.push("Identifiant ou mot de passe GRDF refusés : à corriger dans Ostal Server, sur le Mac. Les valeurs sont celles d'avant."); break;
+    case "verification": notes.push("GRDF demande une vérification (CAPTCHA ou code) : à régler dans Ostal Server, sur le Mac. Les valeurs sont celles d'avant."); break;
+    case "pce": notes.push("Le numéro de PCE est à préciser dans Ostal Server, sur le Mac."); break;
+    default: break;
+  }
+  if (g.backfilling) notes.push("Reprise de l'historique en cours : les mois anciens arrivent peu à peu.");
+  return notes.join(" ");
+}
+
+/** Le total des m³ des jours d'une période (barres de `dayBars`/`monthBars` appliquées au volume). */
+export function volumeTotal(volume, bars) {
+  const keys = new Set(bars.map((b) => b.key));
+  let m3 = 0;
+  let count = 0;
+  for (const p of volume ?? []) {
+    if (!Array.isArray(p) || !Number.isFinite(p[1]) || typeof p[0] !== "string") continue;
+    if (keys.has(p[0]) || keys.has(p[0].slice(0, 7))) { m3 += p[1]; count += 1; }
+  }
+  return { m3: Math.round(m3 * 10) / 10, count };
+}
+
+/** La phrase d'état de la page de l'extension Gaz dans Réglages › Extensions (d'après `view.status`). */
+export function gazparStatusText(view) {
+  const s = view?.status ?? {};
+  const day = (d) => (Number.isFinite(d?.kwh) ? `${kwhText(d.kwh)}${Number.isFinite(d.m3) ? ` (${m3Text(d.m3)})` : ""}` : "");
+  const known = day(s.yesterday) ? `Hier : ${day(s.yesterday)}.` : day(s.latest) ? `Dernier jour relevé, ${shortDay(s.latest.date)} : ${day(s.latest)}.` : "";
+  switch (s.state) {
+    case "off": return "Inactive : Ostal ne se connecte pas à GRDF.";
+    case "unconfigured": return "Aucun compte : l'identifiant et le mot de passe GRDF se saisissent dans Ostal Server.";
+    case "waiting": return "Premier relevé en cours…";
+    case "offline": return `GRDF ne répond pas pour l'instant. ${known}`.trim();
+    case "unexpected": return "Réponse inattendue de GRDF : relevé sauté, nouvel essai demain.";
+    case "rejected": return "Identifiant ou mot de passe refusés par GRDF : à corriger dans Ostal Server. Ostal n'essaiera plus tant qu'ils ne changent pas.";
+    case "verification": return "GRDF demande une vérification (CAPTCHA ou code) qu'Ostal ne sait pas faire : à régler dans Ostal Server. Ostal n'essaiera plus d'ici là.";
+    case "pce": return "PCE inconnu de ce compte, ou à choisir : à préciser dans Ostal Server.";
+    case "ok": return known || "Relevés reçus ; aucun jour encore disponible.";
+    default: return "";
+  }
 }
 
 /** La phrase d'état de la page de l'extension dans Réglages › Extensions (d'après `view.status`). */

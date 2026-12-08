@@ -40,6 +40,8 @@ export const SCENARIOS = {
   "sans-evenement": "Aucun événement de détection.",
   energie: "L'extension Électricité (Linky) a 400 jours de relevés et la courbe de la veille : section « Électricité » de Maison, page Consommation.",
   "energie-jeton-refuse": "Électricité : le jeton Conso API est refusé ; les relevés d'avant restent montrés.",
+  gaz: "Les extensions Électricité (Linky) et Gaz (GRDF) ont 400 jours de relevés (kWh et m³ pour le gaz, la veille comprise) : section « Énergie » de Maison, page Consommation à deux fluides.",
+  "gaz-identifiants-refuses": "Gaz seul : identifiant ou mot de passe GRDF refusés ; les relevés d'avant restent montrés, la veille manque (dernier jour relevé).",
   "grande-maison": "Dix pièces (six de plus que la démo, chacune avec une lampe) : l'écran Maison défile, le grand titre se replie.",
 };
 
@@ -223,7 +225,7 @@ function seedState(scenario, nowMs = Date.now()) {
     weather: scenario === "meteo"
       ? { enabled: true, place: "Lyon", reading: { temperature: 8.4, humidity: 82, pressure: 1014, at: now - 600 }, failing: false, hourly: outsideHourly(now) }
       : { enabled: true, place: "Lyon", reading: null, failing: false },
-    energy: { electricity: seedElectricity(scenario, nowMs) },
+    energy: { electricity: seedElectricity(scenario === "gaz" ? "energie" : scenario, nowMs), gas: seedGas(scenario, nowMs) },
     pushEnabled: true,
     pushSubs: [],
     connections: [
@@ -321,6 +323,40 @@ function seedElectricity(scenario, nowMs) {
     last_ok: Math.floor(nowMs / 1000) - (scenario === "energie" ? 3 * 3600 : 3 * 86400),
     backfilling: false,
     curve_unavailable: false,
+  };
+}
+
+// Le gaz (GET /api/energy, « gas ») : 400 jours jusqu'à la veille (« gaz ») ou jusqu'à l'avant-veille
+// (« gaz-identifiants-refuses » : GRDF ne répond plus), le chauffage l'hiver, m³ entiers et kWh = m³ × 11,2. Déterministe.
+function seedGas(scenario, nowMs) {
+  if (scenario !== "gaz" && scenario !== "gaz-identifiants-refuses") {
+    return { enabled: false, state: "off", yesterday: null, latest: null, daily: [], volume: [], last_ok: null, backfilling: false };
+  }
+  const refused = scenario === "gaz-identifiants-refuses";
+  const today = new Date(nowMs);
+  today.setHours(12, 0, 0, 0);
+  const daily = [];
+  const volume = [];
+  for (let k = 400; k >= (refused ? 2 : 1); k--) {
+    const d = new Date(today);
+    d.setDate(d.getDate() - k);
+    const doy = Math.floor((d - new Date(d.getFullYear(), 0, 0)) / 86400000);
+    const heating = Math.max(0, 4.5 * Math.cos((2 * Math.PI * (doy - 20)) / 365) + 2.5);
+    const m3 = Math.round(0.8 + heating + 1.2 * Math.abs(Math.sin(k * 1.3)));
+    daily.push([localKey(d), Math.round(m3 * 11.2)]);
+    volume.push([localKey(d), m3]);
+  }
+  const last = daily.length - 1;
+  const lastDay = { date: daily[last][0], kwh: daily[last][1], m3: volume[last][1] };
+  return {
+    enabled: true,
+    state: refused ? "rejected" : "ok",
+    yesterday: refused ? null : lastDay,
+    latest: lastDay,
+    daily,
+    volume,
+    last_ok: Math.floor(nowMs / 1000) - (refused ? 2 * 86400 : 4 * 3600),
+    backfilling: false,
   };
 }
 
@@ -504,6 +540,7 @@ export function start({ port = 0, scenario = "normal", quiet = true, web = WEB }
           { id: "weather", name: "Météo extérieure", description: "La température dehors, relevée sur Open-Meteo.", disclosure: "Ostal appelle open-meteo.com avec le lieu choisi.", enabled: true, status: { place: S.weather.place, reading: S.weather.reading, failing: false } },
           { id: "somfy", name: "Volets Somfy", description: "Les volets RTS, par le cloud de Somfy.", disclosure: "Ostal appelle le cloud de Somfy avec le compte TaHoma.", enabled: false, status: { state: "off", devices: 0 } },
           { id: "bbox", name: "Bbox", description: "La présence par le Wi-Fi de la box.", disclosure: "Ostal interroge la box sur le réseau de la maison.", enabled: false, status: { state: "off", devices: 0 } },
+          { id: "gazpar", name: "Gaz (GRDF)", description: "La consommation de gaz jour par jour (kWh et m³), relevée par le compteur Gazpar.", disclosure: "Ostal se connecte à l'espace client GRDF (monespace.grdf.fr) avec l'identifiant et le mot de passe, une fois par jour.", enabled: S.energy.gas.enabled, status: { state: S.energy.gas.state, yesterday: S.energy.gas.yesterday, latest: S.energy.gas.latest, days: S.energy.gas.daily.length, last_ok: S.energy.gas.last_ok, backfilling: false } },
           { id: "linky", name: "Électricité (Linky)", description: "La consommation d'électricité de la veille, relevée chez Enedis.", disclosure: "Ostal interroge Conso API (conso.boris.sh) avec le jeton et le numéro de compteur, une fois par jour.", enabled: S.energy.electricity.enabled, status: { state: S.energy.electricity.state, yesterday: S.energy.electricity.yesterday, days: S.energy.electricity.daily.length, last_ok: S.energy.electricity.last_ok, backfilling: false, curve_unavailable: false } },
         ],
       });
