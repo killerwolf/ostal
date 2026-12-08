@@ -157,6 +157,10 @@ pub struct Radius {
     pub lg: u8,
     /// Cartes et bandeaux.
     pub card: u8,
+    /// Cartes de pièce de Maison, listes groupées, rail d'un segment.
+    pub group: u8,
+    /// Haut d'une feuille (la fiche d'un appareil dans une fenêtre étroite).
+    pub sheet: u8,
 }
 
 /// Dimensions des composants.
