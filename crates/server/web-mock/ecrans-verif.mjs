@@ -152,10 +152,11 @@ export default [
   { nom: "Plan-etages-clair", scenario: "etages", theme: "clair", etapes: [...charge, ongletPlan, { attendre: { texte: "Chambre 1" } }, { pause: 800 }, ...verifPlan, verifSegment] },
   { nom: "Plan-etage-haut", scenario: "etages", etapes: [...charge, ongletPlan, { attendre: { texte: "Chambre 1" } }, { clic: { texte: "Étage", dans: ".segment" } }, { attendre: { texte: "Chambre 2" } }, { pause: 800 }, ...verifPlan, verifSegment] },
 
-  // (f) Choix du téléphone : rangées pleine largeur, une coche à droite du choix (groupe radio), pas de case.
-  { nom: "Choix-telephone-pleine-largeur", graines: { telephonePlusTard: false }, etapes: [{ attendre: { texte: "Lequel est votre téléphone" } }, { pause: 500 },
-    { verifier: "(() => { const g = document.querySelector('.pick-list'); const r = g.getBoundingClientRect(); return g.getAttribute('role') === 'radiogroup' && r.left === 0 && r.right === innerWidth && g.querySelectorAll('input[type=radio]').length >= 2 && !document.querySelector('.pick-list .cb'); })()", message: "liste pleine largeur (0 à 393), groupe radio, aucune case" },
-    { verifier: "(() => { const b = document.getElementById('pick-confirm').getBoundingClientRect(); return b.left === 0 && b.right === innerWidth; })()", message: "le bouton va de bord à bord" },
+  // (f) Choix du téléphone : une liste en carte à 16 px des bords (révision du 8/12), une coche à droite du choix (groupe
+  // radio), pas de case ; le bouton aussi en retrait de 16 px.
+  { nom: "Choix-telephone-carte", graines: { telephonePlusTard: false }, etapes: [{ attendre: { texte: "Lequel est votre téléphone" } }, { pause: 500 },
+    { verifier: "(() => { const g = document.querySelector('.pick-list'); const r = g.getBoundingClientRect(); return g.getAttribute('role') === 'radiogroup' && r.left === 16 && r.right === innerWidth - 16 && parseFloat(getComputedStyle(g).borderTopLeftRadius) === 12 && g.querySelectorAll('input[type=radio]').length >= 2 && !document.querySelector('.pick-list .cb'); })()", message: "liste en carte de 16 à 377, arrondie à 12, groupe radio, aucune case" },
+    { verifier: "(() => { const b = document.getElementById('pick-confirm').getBoundingClientRect(); return b.left === 16 && b.right === innerWidth - 16; })()", message: "le bouton est en retrait de 16 px" },
     { clic: { texte: "Pixel 8" } }, { pause: 200 },
     { verifier: "document.querySelectorAll('.pick-list .pick-check').length === 1 && document.querySelector('.pick-list input:checked').closest('label').querySelector('.pick-check') !== null && document.querySelector('.pick-list input:checked').value === 'pixel 8'", message: "une seule coche, sur la rangée choisie" }] },
 ];

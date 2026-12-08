@@ -136,9 +136,11 @@ pas de framework, pas de nouvelle dépendance Rust.
   (`--web-radius` 10 pt = `--radius-card`, `--web-radius-group` 12 pt, `--web-radius-sheet` 20 pt ; pastille de mode,
   interrupteurs ronds, cases à 7 pt, segment à rail de 12 pt et cases de 9 pt, boutons de volet à 8 pt, haut des
   feuilles, dialogue à 14 pt, vignettes d'événement, pastilles de capteur, marqueurs ronds des courbes). Le reste de
-  la v2 reste : pleine largeur, densité, ordre des pièces, courbe extérieure. Ce qui va **d'un bord à l'autre** de
-  l'écran garde des coins droits (pièces, listes, ligne d'alerte, bouton principal et champs bord à bord, bloc de
-  température, vignettes de caméra, boutons d'une feuille, toast).
+  la v2 reste : densité (8 px entre deux cartes), ordre des pièces, courbe extérieure. Ce qui était une **carte** en
+  v1 se décolle des bords de 16 px (`--web-inset`) et s'arrondit à 12 : sections de pièce (le bloc de température suit
+  le coin de sa section), listes de Réglages, d'Événements et du choix du téléphone, ligne d'alerte, bouton principal
+  et secondaire, champs (10), vignettes de caméra, liste de Températures, boutons et rangées de fin d'une feuille,
+  toast, bandeaux. La barre d'onglets, l'en-tête, les graphiques et le plan (sans cadre) restent bord à bord.
 - **Ordre des pièces** (Maison) : le lien « Modifier l'ordre des pièces » ouvre un mode à poignées (`tiles.js` :
   `applyRoomOrder`, `moveItem`, `differsFromPlan`). L'ordre est gardé sur l'appareil (`localStorage`, clé
   `ostal.rooms`, identifiants « étage/pièce ») ; sans clé, l'ordre du plan s'applique ; « Rétablir l'ordre du plan »

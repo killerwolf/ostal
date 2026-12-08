@@ -7,8 +7,10 @@ les valeurs ci-dessous sont une surcharge propre au mobile, à reporter dans `to
 
 > **Révision du 08/12/2026 (rayons et plan)** : Hamdi préfère les arrondis d'avant. Les rayons de la v1 reviennent
 > (tableau du § 3, colonne « Avant ») pour tout ce qui ne va pas d'un bord à l'autre de l'écran : pastilles, boutons,
-> interrupteurs, cases, segment, feuille, dialogue, vignettes d'événement, marqueurs de courbe. Les bandes pleine largeur
-> gardent leurs coins droits ; tout le reste de cette charte (pleine largeur, densité, retrait de 16 px) reste valable.
+> interrupteurs, cases, segment, feuille, dialogue, vignettes d'événement, marqueurs de courbe. Ce qui était une carte en
+> v1 (sections de pièce, listes, ligne d'alerte, boutons et champs pleine largeur, vignettes de caméra, toast, bandeaux)
+> redevient une carte arrondie à 12, à 16 px des bords, 8 px entre deux cartes : la règle « l'écran est le conteneur »
+> (§ 1.2, § 2) ne vaut plus que pour la barre d'onglets, l'en-tête, les graphiques et le plan.
 > Le plan a ses pastilles rondes de 36 pt et une marge d'ajustement : voir `docs/web-app.md`, section Plan.
 
 ## 1. Le retour d'Hamdi

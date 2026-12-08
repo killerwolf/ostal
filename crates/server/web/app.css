@@ -623,7 +623,7 @@ button.ev:active { background-color: var(--color-state-hover); }
    sont en rem (44 pt = 44/17 rem) ; les interrupteurs, pictogrammes et traits restent en pixels. */
 .rooms { display: flex; flex-direction: column; gap: 0; }
 .room-note { margin: 0; padding: 8px 16px; font-size: calc(16px + (1rem - 17px) * 2 / 3); line-height: calc(22px + (1rem - 17px) * 7 / 6); color: var(--color-text-secondary); }
-/* Une section par pièce : pleine largeur, fond de l'écran, trait bas ; aucune carte, aucun bord, aucun écart. */
+/* Une section par pièce (carte arrondie à 16 px des bords : voir « Cartes arrondies » en fin de fichier). */
 .room {
   --h-ctl: calc(44px + (1rem - 17px) * 4 / 3); --h-row: calc(44px + (1rem - 17px) * 8 / 3); --h-band: calc(44px + (1rem - 17px) * 2); --h-face: calc(36px + (1rem - 17px) * 4 / 3);
   display: flex; flex-direction: column; min-width: 0;
@@ -753,3 +753,54 @@ dl.tech dd { margin: 0; overflow-wrap: anywhere; }
 .spark-dot { fill: var(--color-series-2); } /* marqueur de fin, rond de 8 */
 .spark-text { fill: var(--color-text-secondary); font-size: 12px; font-family: var(--font-family); }
 #sheet-body .spark-empty { margin: 0; padding: 48px 16px; text-align: center; font-size: var(--fs-sub); color: var(--color-text-secondary); }
+
+/* ==== Cartes arrondies (révision du 8/12/2026, choix d'Hamdi) ====
+   Ce qui était une carte en v1 se décolle des bords (16 px, zones sûres comprises) et s'arrondit : sections de pièce
+   de Maison, listes (Réglages, Événements, choix du téléphone), ligne d'alerte, boutons pleine largeur, champs,
+   vignettes de caméra, liste de Températures, toast, bandeaux. La barre d'onglets, l'en-tête, le haut arrondi des
+   feuilles et le plan (sans cadre) ne changent pas. La densité de la v2 reste : 8 px entre deux cartes. */
+:root { --web-inset: 16px; }
+.rooms { gap: 8px; padding: 0 var(--web-inset); }
+.room { border: var(--web-line) solid var(--color-line); border-radius: var(--web-radius-group); overflow: hidden; }
+.room.alert { border-color: var(--color-warn); border-top-width: 2px; }
+.skel { margin: 0 var(--web-inset) 8px; border: var(--web-line) solid var(--color-line); border-radius: var(--web-radius-group); overflow: hidden; }
+#alert-slot:not(:empty) { margin: 0 0 8px; }
+.alert-line { width: calc(100% - 2 * var(--web-inset)); margin: 0 var(--web-inset); padding: 0 16px; border-radius: var(--web-radius-group); }
+
+/* Listes groupées : une carte, titres et notes alignés sur le texte des rangées. */
+.list { margin: 0 var(--web-inset); border: var(--web-line) solid var(--color-line); border-radius: var(--web-radius-group); overflow: hidden; }
+.group-title, .group-note { padding-left: calc(var(--web-inset) + 16px); padding-right: calc(var(--web-inset) + 16px); }
+.ev-list > .ev:first-child, .ev-list > :first-child .ev { border-top: 0; }
+.card { margin: 0 var(--web-inset); border: var(--web-line) solid var(--color-line); border-radius: var(--web-radius); }
+.pick-list { margin: 0 var(--web-inset); border: var(--web-line) solid var(--color-line); border-radius: var(--web-radius-group); overflow: hidden; }
+.pick-list > .pick-row:first-child { border-top: 0; }
+.pick-empty { margin: 0 var(--web-inset); border: var(--web-line) solid var(--color-line); border-radius: var(--web-radius-group); }
+
+/* Boutons et champs pleine largeur : en retrait, arrondis comme en v1. */
+button.primary, button.secondary { display: block; width: calc(100% - 2 * var(--web-inset)); margin-left: var(--web-inset); margin-right: var(--web-inset); border-radius: var(--web-radius-group); }
+button.secondary { border: var(--web-line) solid var(--color-line); }
+#sheet-body > .btn { width: calc(100% - 2 * var(--web-inset)); margin-left: var(--web-inset); margin-right: var(--web-inset); border-width: var(--web-line); border-radius: var(--web-radius-group); }
+.field input { width: calc(100% - 2 * var(--web-inset)); margin: 0 var(--web-inset); border: var(--web-line) solid var(--color-control-line); border-radius: 10px; }
+.field input[aria-invalid="true"] { border-color: var(--color-error); }
+.field label { padding: 0 calc(var(--web-inset) + 4px); }
+.sheet-actions { margin: 0 var(--web-inset); border: var(--web-line) solid var(--color-line); border-radius: var(--web-radius-group); overflow: hidden; }
+.sheet-btn { border-top: 0; border-bottom: 0; }
+
+/* Caméras : des vignettes arrondies, 8 px entre elles ; en grand, plein écran, coins droits. */
+.cams { gap: 8px; padding: 0 var(--web-inset); }
+.cams > * + .cam, .cam + .cam { border-top: 0; }
+.cam { border-radius: var(--web-radius-group); }
+.cam.full, .cam.cssfull { border-radius: 0; }
+.ev-shot, .ev-clip { border-radius: var(--web-radius); }
+
+/* Températures : la liste est une carte ; le bloc de valeur suit l'arrondi de son coin. */
+.trows { margin: 0 var(--web-inset); border: var(--web-line) solid var(--color-line); border-radius: var(--web-radius-group); overflow: hidden; }
+.trows > .trow:first-child { border-top: 0; }
+
+/* Toast et bandeaux : des cartes. */
+.toast { left: var(--web-inset); right: var(--web-inset); bottom: calc(var(--web-tab-h) + env(safe-area-inset-bottom) + 8px); border: var(--web-line) solid var(--color-line); border-radius: var(--web-radius-group); overflow: hidden; }
+.notice { margin-left: var(--web-inset); margin-right: var(--web-inset); border-radius: var(--web-radius-group); }
+.banner, .callout { margin-left: var(--web-inset); margin-right: var(--web-inset); border-radius: var(--web-radius); }
+.widgets-script { width: calc(100% - 2 * var(--web-inset)); margin: 0 var(--web-inset); border: var(--web-line) solid var(--color-line); border-radius: 6px; }
+#sheet-body > .sheet-row { width: calc(100% - 2 * var(--web-inset)); margin: 0 var(--web-inset); border: var(--web-line) solid var(--color-line); border-radius: var(--web-radius-group); background: var(--color-surface); }
+#sheet-body > .sheet-row:last-child { margin-bottom: 8px; }
