@@ -9,10 +9,10 @@
 //! `cameras.json`, diffuse, et si le plan est concerné l'enregistre et le diffuse dans la même
 //! prise (`Hub::delete_camera`). Ne jamais appeler d'ici une méthode qui reprend `write_lock`
 //! (`set_plan`, `replace_document`, `update_document`) : `std::sync::Mutex` n'est pas réentrant, ce
-//! serait un blocage. `persist_and_publish` convient : il suppose le verrou déjà pris.
+//! serait un blocage. `persist_and_publish` convient : il suppose `write_lock` déjà pris (et rend le garde de l'état).
 
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use tokio::sync::mpsc;
 
@@ -67,8 +67,7 @@ impl Hub {
         let backup = st.cameras.clone();
         let taken = self.device_ids_taken(&st);
         let id = st.cameras.add_avoiding(draft, &taken)?;
-        self.commit_cameras(&mut st, backup)?;
-        drop(st);
+        drop(self.commit_cameras(st, backup)?);
         self.wake_cameras(Wake::Camera(id));
         self.detection().wake();
         log::info!("caméra ajoutée : {id:#x}");
@@ -80,8 +79,7 @@ impl Hub {
         let mut st = self.lock();
         let backup = st.cameras.clone();
         st.cameras.update(id, draft)?;
-        self.commit_cameras(&mut st, backup)?;
-        drop(st);
+        drop(self.commit_cameras(st, backup)?);
         self.wake_cameras(Wake::Camera(id));
         self.detection().wake();
         log::info!("caméra modifiée : {id:#x}");
@@ -100,13 +98,14 @@ impl Hub {
         let mut st = self.lock();
         let backup = st.cameras.clone();
         st.cameras.remove(id)?;
-        self.commit_cameras(&mut st, backup)?;
+        let mut st = self.commit_cameras(st, backup)?;
         // --- Emplacement du plan (#6) ---
         if st.plan.remove_camera(id) {
             // Diffusé même si l'écriture échoue : la mémoire fait foi, comme pour tout le plan.
-            let _ = self.persist_and_publish(&mut st, Document::Plan);
+            let _ = self.persist_and_publish(st, Document::Plan);
+        } else {
+            drop(st);
         }
-        drop(st);
         self.detection().wake();
         log::info!("caméra supprimée : {id:#x}");
         Ok(())
@@ -115,19 +114,34 @@ impl Hub {
     /// Enregistre `cameras.json` et diffuse la liste. Si l'enregistrement échoue, la modification
     /// est annulée (`backup`) : la fenêtre du serveur ne doit pas montrer une caméra qui
     /// n'existera plus au prochain lancement. Appelé avec `write_lock` pris.
-    fn commit_cameras(&self, st: &mut HubState, backup: CameraBook) -> Result<(), CameraError> {
-        if !self.demo {
-            if let Err(e) = cameras::save(&self.data_dir, st.cameras.cameras()) {
-                log::error!("enregistrement des caméras : {e:#}");
-                st.cameras = backup;
-                return Err(CameraError(
-                    "Les caméras n'ont pas pu être enregistrées (droits ou espace disque) : rien n'a changé."
-                        .into(),
-                ));
-            }
+    ///
+    /// L'écriture (fsync) se fait **sans** le verrou de l'état (comme `Hub::change_mode_with`) :
+    /// le garde est rendu, puis repris pour diffuser ou annuler, et rendu à l'appelant. Personne
+    /// d'autre ne touche aux caméras entre-temps (`write_lock`) ; la diffusion, elle, n'a lieu
+    /// qu'après l'écriture réussie.
+    fn commit_cameras<'a>(
+        &'a self,
+        mut st: MutexGuard<'a, HubState>,
+        backup: CameraBook,
+    ) -> Result<MutexGuard<'a, HubState>, CameraError> {
+        if self.demo {
+            self.publish_cameras(&mut st);
+            return Ok(st);
         }
-        self.publish_cameras(st);
-        Ok(())
+        let stored = st.cameras.cameras().to_vec();
+        drop(st);
+        let saved = cameras::save(&self.data_dir, &stored);
+        let mut st = self.lock();
+        if let Err(e) = saved {
+            log::error!("enregistrement des caméras : {e:#}");
+            st.cameras = backup;
+            return Err(CameraError(
+                "Les caméras n'ont pas pu être enregistrées (droits ou espace disque) : rien n'a changé."
+                    .into(),
+            ));
+        }
+        self.publish_cameras(&mut st);
+        Ok(st)
     }
 
     pub(super) fn publish_cameras(&self, st: &mut HubState) {
