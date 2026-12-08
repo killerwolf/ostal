@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Mob Plan</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#5fb6de}a:hover{color:#8fd0ee}
+</style>
+</helmet>
+<div style="width: 393px; height: 852px; box-sizing: border-box; position: relative; display: flex; flex-direction: column; overflow: hidden; border-radius: 40px; background: #0b151b; color: #e8eef1; font-family: -apple-system, 'SF Pro Text', system-ui, sans-serif; font-size: 17px; line-height: 22px;">
+
+  <div style="flex: none; height: 54px;"></div>
+
+  <header style="flex: none; height: 52px; box-sizing: border-box; display: flex; align-items: center; gap: 0; padding: 0 0 0 16px;">
+    <h1 style="flex: 1; min-width: 0; margin: 0; font-size: 34px; line-height: 41px; font-weight: 700;">Plan</h1>
+    <a href="Mob-Mode.dc.html" aria-label="Mode de la maison : Présent" style="flex: none; height: 44px; box-sizing: border-box; padding: 0 16px 0 0; display: inline-flex; align-items: center; text-decoration: none;">
+      <span style="height: 32px; box-sizing: border-box; padding: 0 8px; display: inline-flex; align-items: center; gap: 4px; background: #ffc35a; color: #10232d; font-size: 15px; line-height: 20px; font-weight: 600;">Présent
+        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"></path></svg>
+      </span>
+    </a>
+  </header>
+
+  <!-- Maison d'un seul niveau : pas de sélecteur d'étage (il n'apparaît, sous le titre, qu'à partir de deux étages). Plan plein cadre : 393 x 663, 0 de marge, pièces en aplats d'un bord à l'autre -->
+  <main style="flex: 1; min-height: 0; box-sizing: border-box; display: flex; flex-direction: column; gap: 0; padding: 0; overflow: hidden;">
+
+    <svg role="group" aria-label="Plan de la maison, rez-de-chaussée" width="393" height="663" viewBox="0 0 393 663" style="flex: none; display: block;">
+
+      <!-- Pièces : Salon 21,8 °C (palier 22), Cuisine et Entrée sans température, Chambre 19,3 °C (palier 20) -->
+      <rect x="0" y="0" width="393" height="220" fill="#12202a"></rect>
+      <rect x="0" y="0" width="393" height="220" fill="rgba(224,112,58,0.28)" stroke="#2a3c47" stroke-width="1"></rect>
+      <rect x="0" y="220" width="196" height="210" fill="#192a35" stroke="#2a3c47" stroke-width="1"></rect>
+      <rect x="196" y="220" width="197" height="210" fill="#192a35" stroke="#2a3c47" stroke-width="1"></rect>
+      <rect x="0" y="430" width="393" height="233" fill="#12202a"></rect>
+      <rect x="0" y="430" width="393" height="233" fill="rgba(201,169,74,0.28)" stroke="#2a3c47" stroke-width="1"></rect>
+
+      <text x="16" y="32" fill="#e8eef1" font-size="13"><tspan font-weight="600">Salon</tspan><tspan dx="8">21,8 °C</tspan></text>
+      <text x="16" y="252" fill="#e8eef1" font-size="13" font-weight="600">Cuisine</text>
+      <text x="212" y="252" fill="#e8eef1" font-size="13" font-weight="600">Entrée</text>
+      <text x="16" y="462" fill="#e8eef1" font-size="13"><tspan font-weight="600">Chambre</tspan><tspan dx="8">19,3 °C</tspan></text>
+
+      <!-- Salon : plafonnier allumé, thermomètre, volet. Pastilles carrées de 48 ; sous chacune, le nom seul -->
+      <a href="Mob-Fiche-lampe.dc.html" aria-label="Plafonnier du salon, allumé">
+        <rect x="46" y="72" width="48" height="48" fill="#ffc35a"></rect>
+        <svg x="58" y="84" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#10232d" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"></path><path d="M9 18h6"></path><path d="M10 22h4"></path></svg>
+        <text x="70" y="140" fill="#e8eef1" font-size="12" font-weight="600" text-anchor="middle">Plafonnier</text>
+      </a>
+      <a href="Mob-Fiche-capteur.dc.html" aria-label="Thermomètre du salon, humidité 46 pour cent">
+        <rect x="172" y="72" width="48" height="48" fill="#12202a" stroke="#6a8190" stroke-width="1.5"></rect>
+        <svg x="184" y="84" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#e8eef1" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4v10.5a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z"></path></svg>
+        <text x="196" y="140" fill="#e8eef1" font-size="12" font-weight="600" text-anchor="middle">Thermomètre</text>
+      </a>
+      <a href="Mob-Fiche-volet.dc.html" aria-label="Volet du salon, ouvert">
+        <rect x="298" y="72" width="48" height="48" fill="#12202a" stroke="#6a8190" stroke-width="1.5"></rect>
+        <svg x="310" y="84" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#e8eef1" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><path d="M3 8h18M3 13h18M3 18h18"></path></svg>
+        <text x="322" y="140" fill="#e8eef1" font-size="12" font-weight="600" text-anchor="middle">Volet</text>
+      </a>
+
+      <!-- Cuisine : frigo (prise), volet à 35 % -->
+      <a href="Mob-Fiche-prise.dc.html" aria-label="Frigo, prise, 86 watts">
+        <rect x="32" y="282" width="48" height="48" fill="#12202a" stroke="#6a8190" stroke-width="1.5"></rect>
+        <svg x="44" y="294" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#e8eef1" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22v-5"></path><path d="M9 8V2M15 8V2"></path><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"></path></svg>
+        <text x="56" y="350" fill="#e8eef1" font-size="12" font-weight="600" text-anchor="middle">Frigo</text>
+      </a>
+      <a href="Mob-Fiche-volet.dc.html" aria-label="Volet de la cuisine, ouvert à 35 pour cent">
+        <rect x="116" y="282" width="48" height="48" fill="#12202a" stroke="#6a8190" stroke-width="1.5"></rect>
+        <svg x="128" y="294" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#e8eef1" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><path d="M3 8h18M3 13h18"></path></svg>
+        <text x="140" y="350" fill="#e8eef1" font-size="12" font-weight="600" text-anchor="middle">Volet</text>
+      </a>
+
+      <!-- Entrée : porte d'entrée, caméra (un toucher ouvre l'onglet Caméras) -->
+      <a href="Mob-Fiche-capteur.dc.html" aria-label="Porte d'entrée, fermée">
+        <rect x="228" y="282" width="48" height="48" fill="#12202a" stroke="#6a8190" stroke-width="1.5"></rect>
+        <svg x="240" y="294" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#e8eef1" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 21V4a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v17"></path><path d="M3 21h18"></path><path d="M15 12h.01"></path></svg>
+        <text x="252" y="350" fill="#e8eef1" font-size="12" font-weight="600" text-anchor="middle">Porte d'entrée</text>
+      </a>
+      <a href="Mob-Cameras.dc.html" aria-label="Caméra Entrée, arrêtée">
+        <rect x="316" y="282" width="48" height="48" fill="#12202a" stroke="#6a8190" stroke-width="1.5"></rect>
+        <svg x="328" y="294" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#e8eef1" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"></path><rect x="2" y="6" width="14" height="12" rx="2"></rect></svg>
+        <text x="340" y="350" fill="#e8eef1" font-size="12" font-weight="600" text-anchor="middle">Entrée</text>
+      </a>
+
+      <!-- Chambre : thermomètre à pile faible (bord warn, valeur d'état anormal gardée), volet -->
+      <a href="Mob-Fiche-capteur.dc.html" aria-label="Thermomètre de la chambre, pile faible">
+        <rect x="86" y="520" width="48" height="48" fill="#12202a" stroke="#f08a3c" stroke-width="2"></rect>
+        <svg x="98" y="532" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#e8eef1" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4v10.5a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z"></path></svg>
+        <text x="110" y="588" fill="#e8eef1" font-size="12" font-weight="600" text-anchor="middle">Thermomètre</text>
+        <text x="110" y="604" fill="#e8eef1" font-size="12" text-anchor="middle">Pile faible</text>
+      </a>
+      <a href="Mob-Fiche-volet.dc.html" aria-label="Volet de la chambre, ouvert">
+        <rect x="262" y="520" width="48" height="48" fill="#12202a" stroke="#6a8190" stroke-width="1.5"></rect>
+        <svg x="274" y="532" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#e8eef1" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><path d="M3 8h18M3 13h18M3 18h18"></path></svg>
+        <text x="286" y="588" fill="#e8eef1" font-size="12" font-weight="600" text-anchor="middle">Volet</text>
+      </a>
+
+    </svg>
+
+  </main>
+
+  <nav aria-label="Vues" style="flex: none; height: 83px; box-sizing: border-box; display: flex; padding-bottom: 34px; background: #12202a; border-top: 1px solid #2a3c47;">
+    <a href="Mob-Maison.dc.html" style="flex: 1; height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #9aacb5; text-decoration: none;">
+      <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"></path><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg>
+      <span style="font-size: 10px; line-height: 12px;">Maison</span>
+    </a>
+    <a href="Mob-Temperatures.dc.html" style="flex: 1; height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #9aacb5; text-decoration: none;">
+      <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4v10.5a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z"></path></svg>
+      <span style="font-size: 10px; line-height: 12px;">Températures</span>
+    </a>
+    <a href="Mob-Cameras.dc.html" style="flex: 1; height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #9aacb5; text-decoration: none;">
+      <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"></path><rect x="2" y="6" width="14" height="12" rx="2"></rect></svg>
+      <span style="font-size: 10px; line-height: 12px;">Caméras</span>
+    </a>
+    <a href="Mob-Plan.dc.html" aria-current="page" style="flex: 1; height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #5fb6de; text-decoration: none;">
+      <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14.106 5.553a2 2 0 0 0 1.788 0l3.659-1.83A1 1 0 0 1 21 4.619v12.764a1 1 0 0 1-.553.894l-4.553 2.277a2 2 0 0 1-1.788 0l-4.212-2.106a2 2 0 0 0-1.788 0l-3.659 1.83A1 1 0 0 1 3 19.381V6.618a1 1 0 0 1 .553-.894l4.553-2.277a2 2 0 0 1 1.788 0z"></path><path d="M15 5.764v15"></path><path d="M9 3.236v15"></path></svg>
+      <span style="font-size: 10px; line-height: 12px; font-weight: 600;">Plan</span>
+    </a>
+  </nav>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":393,"height":852}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

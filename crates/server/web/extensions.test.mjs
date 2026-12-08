@@ -2,7 +2,7 @@
 // Les phrases de la météo extérieure et des extensions.
 import assert from "node:assert/strict";
 import {
-  ON_THE_MAC, bboxStatusText, errorText, readingParts, somfyLastError, somfyStatusText, stateLabel, weatherCard, weatherStatusText,
+  ON_THE_MAC, activeValue, bboxStatusText, errorText, readingParts, somfyLastError, outsideRow, outsideSeries, somfyStatusText, stateLabel, weatherCard, weatherStatusText,
 } from "./extensions.js";
 
 const at = Date.UTC(2026, 10, 27, 13, 30) / 1000;
@@ -27,7 +27,7 @@ const reading = { temperature: 7.4, humidity: 82, pressure: 1013.6, at };
   const ok = weatherCard({ enabled: true, place: "Lyon", reading, failing: false });
   assert.equal(ok.stale, false);
   assert.match(ok.note, /^Relevé à \d\d:\d\d$/);
-  assert.match(ok.aria, /^Dehors : 7,4/);
+  assert.match(ok.aria, /^À l'extérieur : 7,4/);
   const stale = weatherCard({ enabled: true, place: "Lyon", reading, failing: true });
   assert.equal(stale.stale, true);
   assert.match(stale.note, /^Dernier relevé à \d\d:\d\d : Open-Meteo ne répond pas$/);
@@ -90,4 +90,39 @@ console.log("extensions.test.mjs : ok");
   assert.match(bboxStatusText(view("ok", { devices: 1 })), /1 appareil actif sur/);
   assert.match(bboxStatusText(view("ok", { devices: 6, last_ok: at })), /6 appareils actifs sur le Wi-Fi \(relevé à \d\d:\d\d\)/);
   assert.equal(bboxStatusText(null), "");
+}
+
+// La série horaire de la température extérieure, pour la courbe de Températures.
+{
+  const hourly = [[3600, 5], [1800, 4.5], [7200, 6.1], [10800, null], [14400, "7"], [18000, Number.NaN], [21600, 8], "x", null];
+  const on = { enabled: true, place: "Lyon", reading, failing: false, hourly };
+  assert.deepEqual(outsideSeries(on, 0, 99999), [[1800, 4.5], [3600, 5], [7200, 6.1], [21600, 8]], "triée, nombres finis seulement");
+  assert.deepEqual(outsideSeries(on, 3600, 7200), [[3600, 5], [7200, 6.1]], "bornes incluses");
+  assert.deepEqual(outsideSeries(on, 50000, 60000), []);
+  assert.deepEqual(outsideSeries(null, 0, 99999), []);
+  assert.deepEqual(outsideSeries(undefined, 0, 99999), []);
+  assert.deepEqual(outsideSeries({ ...on, enabled: false }, 0, 99999), [], "extension éteinte");
+  assert.deepEqual(outsideSeries({ enabled: true, place: "Lyon", reading }, 0, 99999), [], "sans hourly (serveur plus ancien)");
+  assert.deepEqual(outsideSeries({ ...on, hourly: "nope" }, 0, 99999), []);
+  assert.deepEqual(outsideSeries({ ...on, hourly: [] }, 0, 99999), []);
+}
+// La valeur de la rangée « Extensions » de Réglages.
+assert.equal(activeValue(null), "");
+assert.equal(activeValue([]), "Aucune active");
+assert.equal(activeValue([{ enabled: false }, { enabled: false }]), "Aucune active");
+assert.equal(activeValue([{ enabled: true }, { enabled: false }]), "1 active");
+assert.equal(activeValue([{ enabled: true }, { enabled: true }, { enabled: false }]), "2 actives");
+
+// La rangée « À l'extérieur » de Températures : seulement avec une température ; sinon rien.
+{
+  const on = { enabled: true, place: "Lyon", reading, failing: false };
+  const row = outsideRow(on);
+  assert.equal(row.temperature, 7.4);
+  assert.match(row.sub, /^82\s%\s·\s1\s?014\shPa$/);
+  assert.equal(row.stale, false);
+  assert.match(row.aria, /^À l'extérieur : 7,4/);
+  assert.equal(outsideRow(null), null);
+  assert.equal(outsideRow({ enabled: false, reading }), null);
+  assert.equal(outsideRow({ enabled: true, reading: { humidity: 55, at } }), null, "sans température : aucune rangée");
+  assert.match(outsideRow({ ...on, failing: true }).sub, /Dernier relevé à \d\d:\d\d/);
 }

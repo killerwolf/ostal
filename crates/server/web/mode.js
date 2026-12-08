@@ -61,4 +61,7 @@ const EFFECTS = {
   vacances: "Toutes les caméras en surveillance.",
 };
 
+/** Sur la feuille du mode quand la liaison est perdue : on peut la lire, pas la changer. */
+export const LOST_MODE_NOTE = "Modifiable quand la maison répond.";
+
 export const effect = (id) => EFFECTS[isMode(id) ? id : DEFAULT_MODE];

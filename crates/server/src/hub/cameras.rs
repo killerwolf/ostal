@@ -9,10 +9,10 @@
 //! `cameras.json`, diffuse, et si le plan est concerné l'enregistre et le diffuse dans la même
 //! prise (`Hub::delete_camera`). Ne jamais appeler d'ici une méthode qui reprend `write_lock`
 //! (`set_plan`, `replace_document`, `update_document`) : `std::sync::Mutex` n'est pas réentrant, ce
-//! serait un blocage. `persist_and_publish` convient : il suppose le verrou déjà pris.
+//! serait un blocage. `persist_and_publish` convient : il suppose `write_lock` déjà pris (et rend le garde de l'état).
 
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use tokio::sync::mpsc;
 
@@ -63,12 +63,11 @@ impl Hub {
 
     pub fn add_camera(&self, draft: &CameraDraft) -> Result<u64, CameraError> {
         let _write = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut st = self.lock();
-        let backup = st.cameras.clone();
+        let st = self.lock();
+        let mut book = st.cameras.clone();
         let taken = self.device_ids_taken(&st);
-        let id = st.cameras.add_avoiding(draft, &taken)?;
-        self.commit_cameras(&mut st, backup)?;
-        drop(st);
+        let id = book.add_avoiding(draft, &taken)?;
+        drop(self.commit_cameras(st, book)?);
         self.wake_cameras(Wake::Camera(id));
         self.detection().wake();
         log::info!("caméra ajoutée : {id:#x}");
@@ -77,11 +76,10 @@ impl Hub {
 
     pub fn update_camera(&self, id: u64, draft: &CameraDraft) -> Result<(), CameraError> {
         let _write = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut st = self.lock();
-        let backup = st.cameras.clone();
-        st.cameras.update(id, draft)?;
-        self.commit_cameras(&mut st, backup)?;
-        drop(st);
+        let st = self.lock();
+        let mut book = st.cameras.clone();
+        book.update(id, draft)?;
+        drop(self.commit_cameras(st, book)?);
         self.wake_cameras(Wake::Camera(id));
         self.detection().wake();
         log::info!("caméra modifiée : {id:#x}");
@@ -97,37 +95,53 @@ impl Hub {
     /// `write_lock`.
     pub fn delete_camera(&self, id: u64) -> Result<(), CameraError> {
         let _write = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut st = self.lock();
-        let backup = st.cameras.clone();
-        st.cameras.remove(id)?;
-        self.commit_cameras(&mut st, backup)?;
+        let st = self.lock();
+        let mut book = st.cameras.clone();
+        book.remove(id)?;
+        let mut st = self.commit_cameras(st, book)?;
         // --- Emplacement du plan (#6) ---
         if st.plan.remove_camera(id) {
             // Diffusé même si l'écriture échoue : la mémoire fait foi, comme pour tout le plan.
-            let _ = self.persist_and_publish(&mut st, Document::Plan);
+            let _ = self.persist_and_publish(st, Document::Plan);
+        } else {
+            drop(st);
         }
-        drop(st);
         self.detection().wake();
         log::info!("caméra supprimée : {id:#x}");
         Ok(())
     }
 
-    /// Enregistre `cameras.json` et diffuse la liste. Si l'enregistrement échoue, la modification
-    /// est annulée (`backup`) : la fenêtre du serveur ne doit pas montrer une caméra qui
-    /// n'existera plus au prochain lancement. Appelé avec `write_lock` pris.
-    fn commit_cameras(&self, st: &mut HubState, backup: CameraBook) -> Result<(), CameraError> {
-        if !self.demo {
-            if let Err(e) = cameras::save(&self.data_dir, st.cameras.cameras()) {
+    /// Enregistre `book` dans `cameras.json`, puis le met en place et diffuse la liste. Si
+    /// l'enregistrement échoue, rien n'a changé ni en mémoire ni chez les clients : la fenêtre du
+    /// serveur ne montre jamais une caméra qui n'existera plus au prochain lancement. Appelé avec
+    /// `write_lock` pris.
+    ///
+    /// Même schéma que `Hub::change_mode_with` : `book` est une copie modifiée, l'écriture (fsync)
+    /// se fait **sans** le verrou de l'état, puis le verrou est repris pour remplacer la mémoire et
+    /// diffuser. Personne d'autre ne modifie le carnet entre-temps (tous ses écrivains tiennent
+    /// `write_lock`, `record_camera_probe` compris) ; les lecteurs voient l'ancienne liste jusqu'à
+    /// ce que l'écriture ait réussi. Rend le garde de l'état.
+    fn commit_cameras<'a>(
+        &'a self,
+        st: MutexGuard<'a, HubState>,
+        book: CameraBook,
+    ) -> Result<MutexGuard<'a, HubState>, CameraError> {
+        let mut st = if self.demo {
+            st
+        } else {
+            drop(st);
+            if let Err(e) = cameras::save(&self.data_dir, book.cameras()) {
                 log::error!("enregistrement des caméras : {e:#}");
-                st.cameras = backup;
                 return Err(CameraError(
                     "Les caméras n'ont pas pu être enregistrées (droits ou espace disque) : rien n'a changé."
                         .into(),
                 ));
             }
-        }
-        self.publish_cameras(st);
-        Ok(())
+            self.lock()
+        };
+        st.cameras = book;
+        self.publish_cameras(&mut st);
+        Ok(st)
     }
 
     pub(super) fn publish_cameras(&self, st: &mut HubState) {

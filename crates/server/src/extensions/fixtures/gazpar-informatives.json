@@ -1,0 +1,14 @@
+{
+  "01234567890123": {
+    "frequence": null,
+    "idPce": "01234567890123",
+    "releves": [
+      {"coeffConversion": 11.2, "dateDebutReleve": "2026-12-03T06:00:00+00:00", "dateFinReleve": "2026-12-04T06:00:00+00:00", "energieConsomme": 67, "indexDebut": 20100, "indexFin": 20106, "journeeGaziere": "2026-12-03", "natureReleve": "Informative Journalier", "qualificationReleve": "Mesuré", "status": null, "temperature": null, "volumeBrutConsomme": 6, "volumeConverti": null},
+      {"coeffConversion": 11.2, "dateDebutReleve": "2026-12-04T06:00:00+00:00", "dateFinReleve": "2026-12-05T06:00:00+00:00", "energieConsomme": null, "indexDebut": null, "indexFin": null, "journeeGaziere": "2026-12-04", "natureReleve": "Informative Journalier", "qualificationReleve": "Absence de Données", "status": null, "temperature": null, "volumeBrutConsomme": null, "volumeConverti": null},
+      {"coeffConversion": 11.2, "dateDebutReleve": "2026-12-05T06:00:00+00:00", "dateFinReleve": "2026-12-06T06:00:00+00:00", "energieConsomme": 89, "indexDebut": 20106, "indexFin": 20114, "journeeGaziere": "2026-12-05", "natureReleve": "Informative Journalier", "qualificationReleve": "Mesuré", "status": null, "temperature": 3.5, "volumeBrutConsomme": 8, "volumeConverti": null},
+      {"coeffConversion": 11.2, "dateDebutReleve": "2026-12-06T06:00:00+00:00", "dateFinReleve": "2026-12-07T06:00:00+00:00", "energieConsomme": "78,5", "indexDebut": 20114, "indexFin": 20121, "journeeGaziere": null, "natureReleve": "Informative Journalier", "qualificationReleve": "Mesuré", "status": null, "temperature": null, "volumeBrutConsomme": 7, "volumeConverti": null},
+      {"coeffConversion": 11.2, "dateDebutReleve": "2026-10-01T06:00:00+00:00", "dateFinReleve": "2026-11-01T06:00:00+00:00", "energieConsomme": 1500, "indexDebut": 19800, "indexFin": 19934, "journeeGaziere": null, "natureReleve": "Publiée", "qualificationReleve": "Mesuré", "status": null, "temperature": null, "volumeBrutConsomme": 134, "volumeConverti": null},
+      {"coeffConversion": 11.2, "dateDebutReleve": "2026-12-02T06:00:00+00:00", "dateFinReleve": "2026-12-03T06:00:00+00:00", "energieConsomme": 9000, "indexDebut": 20090, "indexFin": 20100, "journeeGaziere": "2026-12-02", "natureReleve": "Informative Journalier", "qualificationReleve": "Mesuré", "status": null, "temperature": null, "volumeBrutConsomme": 10, "volumeConverti": null}
+    ]
+  }
+}

@@ -38,6 +38,20 @@ export function tokenHere(tokens, kind) {
   return myTokens(tokens, kind).find((t) => String(t.label ?? "").trim().toLowerCase() === label) ?? null;
 }
 
+/** La valeur des rangées de Réglages › Raccourcis et widget : « Installés » ou « À installer » (`""` tant
+ *  que les accès ne sont pas connus). `kind` : `mode` (raccourcis) ou `read` (widget). */
+export function installedValue(tokens, kind) {
+  if (!tokens) return "";
+  return tokenHere(tokens, kind) ? "Installés" : "À installer";
+}
+
+/** La valeur de la rangée « Raccourcis et widget » de Réglages : « Installés » quand les deux le sont
+ *  sur ce téléphone, « À installer » sinon. */
+export function widgetsValue(tokens) {
+  if (!tokens) return "";
+  return tokenHere(tokens, "mode") && tokenHere(tokens, "read") ? "Installés" : "À installer";
+}
+
 /** Raccourcis et widget ne savent joindre que l'adresse en .ts.net ou l'adresse publique réglée sur
  *  le serveur (`publicOrigin`, au certificat officiel) : sur une autre (le port 8443, au certificat
  *  auto-signé), on le dit avant d'essayer. Pas de `.ts.net` ni d'adresse publique collés au bout

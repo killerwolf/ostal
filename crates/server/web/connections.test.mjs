@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   deviceClass, defaultName, installationId, describeInstallation, kindLabel, viaLabel,
-  lastSeenLabel, sortConnections, newId,
+  lastSeenLabel, sortConnections, newId, viaShort, lastSeenShort, countValue,
 } from "./connections.js";
 
 const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1";
@@ -67,4 +67,25 @@ test("cet appareil d'abord, puis le plus récent", () => {
     { id: "c", current: true, last_seen: 1 },
   ]);
   assert.deepEqual(out.map((c) => c.id), ["c", "b", "a"]);
+});
+
+test("Réglages › Compte : « Sur place » ou « À distance », jamais « Tailscale »", () => {
+  assert.equal(viaShort("local"), "Sur place");
+  assert.equal(viaShort(undefined), "Sur place");
+  assert.equal(viaShort("tailscale"), "À distance");
+});
+
+test("le dernier accès, court : l'heure aujourd'hui, « hier 21:04 », sinon la date", () => {
+  const now = new Date(2026, 10, 28, 19, 0);
+  const at = (d, h, m) => new Date(2026, 10, d, h, m).getTime() / 1000;
+  assert.equal(lastSeenShort(at(28, 18, 59), now), "maintenant");
+  assert.equal(lastSeenShort(at(28, 18, 31), now), "18:31");
+  assert.equal(lastSeenShort(at(27, 21, 4), now), "hier 21:04");
+  assert.equal(lastSeenShort(at(12, 21, 4), now), "12/11 21:04");
+});
+
+test("la valeur de la rangée du compte : le nombre de connexions", () => {
+  assert.equal(countValue(null), "");
+  assert.equal(countValue([{}]), "1 connexion");
+  assert.equal(countValue([{}, {}]), "2 connexions");
 });

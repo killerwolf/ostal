@@ -128,6 +128,11 @@ static ASSETS: &[Asset] = &[
         "../../web/extensions.js"
     ),
     text!(
+        "energie.js",
+        "text/javascript; charset=utf-8",
+        "../../web/energie.js"
+    ),
+    text!(
         "agents.js",
         "text/javascript; charset=utf-8",
         "../../web/agents.js"

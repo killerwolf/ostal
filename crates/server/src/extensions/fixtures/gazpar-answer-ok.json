@@ -1,0 +1,9 @@
+{
+  "version": "1.0.0",
+  "intent": "LOGIN",
+  "success": {
+    "name": "success-redirect",
+    "href": "https://connexion.grdf.fr/login/token/redirect?stateToken=02.id.FICTIF-ETAT-FINAL"
+  },
+  "user": {"type": "object", "value": {"identifier": "personne@exemple.invalid"}}
+}

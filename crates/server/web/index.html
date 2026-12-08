@@ -20,56 +20,49 @@
 <body>
 <div id="app">
   <header id="topbar" hidden>
-    <h1 id="title" class="sr-only">Appareils</h1>
-    <picture class="brand">
-      <source srcset="logotype-sombre.svg" media="(prefers-color-scheme: dark)">
-      <img src="logotype-clair.svg" alt="Ostal" width="100" height="32">
-    </picture>
+    <div id="back-row" hidden>
+      <button id="back-link" class="back-link" type="button"><span class="ico" data-ico="chevronBack"></span>Caméras</button>
+    </div>
+    <h1 id="title">Maison</h1>
     <button id="mode-chip" class="mode-chip" type="button" aria-haspopup="dialog" hidden></button>
+    <button id="events-open" class="more" type="button" aria-label="Événements" hidden><span class="ico" data-ico="history"></span></button>
+    <button id="rooms-done" class="done" type="button" hidden>Terminé</button>
+    <button id="settings-open" class="more" type="button" aria-label="Réglages" aria-haspopup="dialog" hidden><span class="ico" data-ico="more"></span></button>
   </header>
-  <section id="lost" role="alert" aria-labelledby="lost-title" hidden>
-    <h2 id="lost-title"><span class="ico" data-ico="alert"></span><span id="lost-title-text"></span></h2>
-    <p id="lost-hint"></p>
-    <button id="retry" class="primary" type="button">Réessayer</button>
-  </section>
+  <div id="alert-slot" hidden></div>
   <main id="view"></main>
   <nav id="tabs" aria-label="Navigation principale" hidden>
-    <button type="button" id="tab-devices" data-tab="devices" aria-current="page"><span class="ico" data-ico="tabHome"></span><span>Appareils</span></button>
-    <button type="button" id="tab-plan" data-tab="plan"><span class="ico" data-ico="tabPlan"></span><span>Plan</span></button>
-    <button type="button" id="tab-temps" data-tab="temps"><span class="ico" data-ico="tabTemp"></span><span>Temp.</span></button>
-    <button type="button" id="tab-cameras" data-tab="cameras"><span class="ico" data-ico="tabCamera"></span><span>Caméras</span></button>
-    <button type="button" id="tab-mode" class="tab-mode" aria-haspopup="dialog"><span class="ico" id="tab-mode-icon"></span><span id="tab-mode-label">Présent</span></button>
+    <a href="#maison" id="tab-devices" data-tab="devices" aria-current="page"><span class="ico" data-ico="tabHome"></span><span>Maison</span></a>
+    <a href="#temperatures" id="tab-temps" data-tab="temps"><span class="ico" data-ico="tabTemp"></span><span>Températures</span></a>
+    <a href="#cameras" id="tab-cameras" data-tab="cameras"><span class="ico" data-ico="tabCamera"></span><span>Caméras</span></a>
+    <a href="#plan" id="tab-plan" data-tab="plan"><span class="ico" data-ico="tabPlan"></span><span>Plan</span></a>
   </nav>
 </div>
 
 <section id="login" hidden>
+  <h1 class="login-logo"><picture>
+    <source srcset="logotype-sombre.svg" media="(prefers-color-scheme: dark)">
+    <img src="logotype-clair.svg" alt="Ostal" width="127" height="41">
+  </picture></h1>
+  <p id="login-info" class="notice" role="status" hidden><span class="ico" data-ico="info"></span><span id="login-info-text"></span></p>
   <form id="login-form" method="post" autocomplete="on">
-    <h1><picture>
-      <source srcset="logotype-sombre.svg" media="(prefers-color-scheme: dark)">
-      <img src="logotype-clair.svg" alt="Ostal" width="199" height="64">
-    </picture></h1>
-    <p id="login-intro" class="login-intro">Connectez-vous avec le compte du serveur.</p>
-    <p id="login-info" class="notice" role="status" hidden><span class="ico" data-ico="info"></span><span id="login-info-text"></span></p>
-    <label>Identifiant
-      <input name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required>
-    </label>
-    <label>Mot de passe
+    <div class="field">
+      <label for="login-user">Identifiant</label>
+      <input id="login-user" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required>
+    </div>
+    <div class="field">
+      <label for="login-password">Mot de passe</label>
       <input id="login-password" name="password" type="password" autocomplete="current-password" required aria-describedby="login-error">
-    </label>
-    <p id="login-error" class="field-error" role="alert" hidden><span class="ico" data-ico="errorX"></span><span id="login-error-text"></span></p>
+      <p id="login-error" class="field-error" role="alert" hidden><span class="ico" data-ico="fieldX"></span><span id="login-error-text"></span></p>
+    </div>
     <button type="submit" class="primary">Se connecter</button>
   </form>
 </section>
 
-<section id="phone-pick" aria-label="Choisir son téléphone" role="dialog" aria-modal="true" hidden>
-  <header class="pick-head">
-    <picture class="brand">
-      <source srcset="logotype-sombre.svg" media="(prefers-color-scheme: dark)">
-      <img src="logotype-clair.svg" alt="Ostal" width="100" height="32">
-    </picture>
-    <span id="pick-step" class="muted">Étape 2 sur 2</span>
+<section id="phone-pick" aria-labelledby="pick-heading" role="dialog" aria-modal="true" hidden>
+  <div class="pick-top">
     <button id="pick-cancel" class="ghost" type="button" hidden>Annuler</button>
-  </header>
+  </div>
   <div id="pick-body" class="pick-body"></div>
   <footer class="pick-foot">
     <button id="pick-confirm" class="primary" type="button">Choisir ce téléphone</button>
@@ -78,10 +71,11 @@
 
 <div id="sheet-backdrop" hidden></div>
 <aside id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title" hidden>
-  <div class="grab"></div>
-  <header>
+  <div id="sheet-grab" class="grab" aria-hidden="true"><span></span></div>
+  <header id="sheet-bar" class="sheet-bar">
+    <button id="sheet-back" class="ghost" type="button" hidden><span class="ico" data-ico="chevronBack"></span>Retour</button>
     <h2 id="sheet-title"></h2>
-    <button id="sheet-close" class="ghost" aria-label="Fermer">Fermer</button>
+    <button id="sheet-close" class="ghost" type="button">Fermer</button>
   </header>
   <div id="sheet-body"></div>
 </aside>

@@ -1,5 +1,6 @@
 //! Les réglages des extensions, faits **seulement sur le Mac**, dans Ostal Server : l'interrupteur,
-//! le lieu de la météo, le compte Somfy et le choix de ses volets, « Actualiser », « Délier ».
+//! le lieu de la météo, le compte Somfy et le choix de ses volets, le compteur Linky et son jeton,
+//! le compte GRDF (identifiant, mot de passe, PCE), « Actualiser », « Délier ».
 //! L'API HTTP ne les change plus (`net/extensions.rs` refuse tout `PUT`) : elle ne sert qu'à
 //! **montrer** (météo, état des volets) et à piloter les volets.
 //!
@@ -9,7 +10,7 @@
 use crate::audit::{Action, Entry, Who};
 use crate::extensions::somfy::{self, Choices, RefreshError};
 use crate::extensions::weather::{self, Place};
-use crate::extensions::{bbox, Changes, SearchError, Update, UpdateError, View};
+use crate::extensions::{bbox, gazpar, linky, Changes, SearchError, Update, UpdateError, View};
 
 use super::Hub;
 
@@ -132,6 +133,76 @@ impl Hub {
         self.sync_extension_devices();
         Ok(())
     }
+
+    /// Le compteur Linky (PRM, 14 chiffres) et le jeton Conso API. `token` : `None` garde celui
+    /// qui est gardé (mais un autre PRM sans jeton l'efface, voir `linky::guard_prm_change`).
+    pub fn linky_set_account(
+        &self,
+        prm: &str,
+        token: Option<&str>,
+        who: &Who,
+    ) -> Result<View, UpdateError> {
+        let mut update = Update {
+            config: Some(serde_json::json!({ "prm": prm.trim() })),
+            ..Update::default()
+        };
+        if let Some(t) = token.map(str::trim).filter(|t| !t.is_empty()) {
+            update
+                .secrets
+                .insert(linky::TOKEN.to_string(), Some(t.to_string()));
+        }
+        self.extension_update(linky::ID, update, who)
+    }
+
+    /// « Délier » le compteur : extension éteinte, PRM et jeton effacés, relevés (`linky.json`)
+    /// oubliés.
+    pub fn linky_unlink(&self, who: &Who) -> Result<(), UpdateError> {
+        let mut update = Update {
+            enabled: Some(false),
+            config: Some(serde_json::json!({"prm": ""})),
+            ..Update::default()
+        };
+        update.secrets.insert(linky::TOKEN.to_string(), None);
+        self.extension_update(linky::ID, update, who)?;
+        self.extensions.linky().forget();
+        Ok(())
+    }
+
+    /// Le compte GRDF : identifiant, PCE (facultatif : vide pour le seul PCE du compte) et mot de
+    /// passe. `password` : `None` garde celui qui est gardé (mais un autre identifiant sans mot de
+    /// passe l'efface, voir `gazpar::guard_login_change`).
+    pub fn gazpar_set_account(
+        &self,
+        login: &str,
+        pce: &str,
+        password: Option<&str>,
+        who: &Who,
+    ) -> Result<View, UpdateError> {
+        let mut update = Update {
+            config: Some(serde_json::json!({ "login": login.trim(), "pce": pce.trim() })),
+            ..Update::default()
+        };
+        if let Some(p) = password.filter(|p| !p.is_empty()) {
+            update
+                .secrets
+                .insert(gazpar::PASSWORD.to_string(), Some(p.to_string()));
+        }
+        self.extension_update(gazpar::ID, update, who)
+    }
+
+    /// « Délier » le compte GRDF : extension éteinte, identifiant, PCE et mot de passe effacés,
+    /// relevés (`gazpar.json`) oubliés.
+    pub fn gazpar_unlink(&self, who: &Who) -> Result<(), UpdateError> {
+        let mut update = Update {
+            enabled: Some(false),
+            config: Some(serde_json::json!({"login": "", "pce": ""})),
+            ..Update::default()
+        };
+        update.secrets.insert(gazpar::PASSWORD.to_string(), None);
+        self.extension_update(gazpar::ID, update, who)?;
+        self.extensions.gazpar().forget();
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -229,6 +300,125 @@ mod tests {
             .is_none());
         assert_eq!(view.status["state"], "unconfigured");
         assert!(hub.extensions().somfy().exposed().is_empty());
+    }
+
+    #[test]
+    fn linky_is_set_on_the_mac_journaled_without_values_and_unlinked() {
+        let dir = temp("ext-linky-mac");
+        let (hub, _rx) = hub_with(&dir, 16);
+        let who = Who::server_app();
+        const PRM: &str = "12345678901234";
+        hub.extension_update(
+            linky::ID,
+            Update {
+                enabled: Some(true),
+                ..Update::default()
+            },
+            &who,
+        )
+        .unwrap();
+        assert_eq!(
+            hub.linky_set_account("123", Some("jeton"), &who)
+                .unwrap_err(),
+            UpdateError::Invalid("Numéro de compteur (PRM) invalide : 14 chiffres.")
+        );
+        let view = hub
+            .linky_set_account(PRM, Some("aaa.JETON-SECRET.zzz"), &who)
+            .unwrap();
+        assert!(view.secrets[0].set);
+        // Le premier relevé part aussitôt (Conso API fictif) : la veille est connue.
+        let energy = hub.extensions().electricity();
+        assert_eq!(energy.state, "ok");
+        assert!(energy.yesterday.is_some() && !energy.daily.is_empty());
+        // Un autre PRM sans le jeton : il est effacé.
+        hub.linky_set_account("99999999999999", None, &who).unwrap();
+        assert!(!hub.extensions().secret_is_set(linky::ID, linky::TOKEN));
+        assert_eq!(hub.extensions().electricity().state, "unconfigured");
+        assert!(hub.extensions().electricity().daily.is_empty());
+        // Rien de privé dans le journal ni dans la vue des comptes sans le droit.
+        let text = format!("{:?}", hub.audit().read(&Filter::default()));
+        assert!(
+            !text.contains(PRM) && !text.contains("JETON-SECRET"),
+            "{text}"
+        );
+        let plain = serde_json::to_string(&hub.extensions().get(linky::ID, false)).unwrap();
+        assert!(
+            !plain.contains("99999999999999") && !plain.contains("JETON"),
+            "{plain}"
+        );
+        let lines = audit_details(&hub);
+        assert!(lines.contains(&"linky:secret".to_string()), "{lines:?}");
+        // Délier : éteinte, tout oublié, le fichier effacé.
+        hub.linky_set_account(PRM, Some("aaa.JETON-SECRET.zzz"), &who)
+            .unwrap();
+        hub.linky_unlink(&who).unwrap();
+        assert!(!hub.extensions().is_enabled(linky::ID));
+        assert!(!hub.extensions().secret_is_set(linky::ID, linky::TOKEN));
+        assert_eq!(hub.extensions().config(linky::ID)["prm"], "");
+        let state = crate::security::server_dir(&dir)
+            .unwrap()
+            .join(linky::STATE_FILE);
+        assert!(!state.exists());
+    }
+
+    #[test]
+    fn gazpar_is_set_on_the_mac_journaled_without_values_and_unlinked() {
+        let dir = temp("ext-gazpar-mac");
+        let (hub, _rx) = hub_with(&dir, 16);
+        let who = Who::server_app();
+        const LOGIN: &str = "personne@exemple.invalid";
+        const PCE: &str = "01234567890123";
+        hub.extension_update(
+            gazpar::ID,
+            Update {
+                enabled: Some(true),
+                ..Update::default()
+            },
+            &who,
+        )
+        .unwrap();
+        assert!(matches!(
+            hub.gazpar_set_account(LOGIN, "123", Some("x"), &who),
+            Err(UpdateError::Invalid(_))
+        ));
+        let view = hub
+            .gazpar_set_account(LOGIN, PCE, Some("MOT-DE-PASSE-GRDF"), &who)
+            .unwrap();
+        assert!(view.secrets[0].set);
+        // Le premier relevé part aussitôt (GRDF fictif) : l'historique et la veille sont là.
+        let gas = hub.extensions().gas();
+        assert_eq!(gas.state, "ok");
+        assert!(gas.yesterday.is_some() && gas.daily.len() > 1000);
+        // Un autre identifiant sans le mot de passe : il est effacé.
+        hub.gazpar_set_account("autre@exemple.invalid", "", None, &who)
+            .unwrap();
+        assert!(!hub.extensions().secret_is_set(gazpar::ID, gazpar::PASSWORD));
+        assert_eq!(hub.extensions().gas().state, "unconfigured");
+        // Rien de privé dans le journal ni dans la vue des comptes sans le droit.
+        let text = format!("{:?}", hub.audit().read(&Filter::default()));
+        assert!(
+            !text.contains(LOGIN) && !text.contains(PCE) && !text.contains("MOT-DE-PASSE"),
+            "{text}"
+        );
+        let plain = serde_json::to_string(&hub.extensions().get(gazpar::ID, false)).unwrap();
+        assert!(
+            !plain.contains("exemple.invalid") && !plain.contains("MOT-DE-PASSE"),
+            "{plain}"
+        );
+        let lines = audit_details(&hub);
+        assert!(lines.contains(&"gazpar:secret".to_string()), "{lines:?}");
+        // Délier : éteinte, tout oublié, le fichier effacé.
+        hub.gazpar_set_account(LOGIN, PCE, Some("MOT-DE-PASSE-GRDF"), &who)
+            .unwrap();
+        let state = crate::security::server_dir(&dir)
+            .unwrap()
+            .join(gazpar::STATE_FILE);
+        assert!(state.exists());
+        hub.gazpar_unlink(&who).unwrap();
+        assert!(!hub.extensions().is_enabled(gazpar::ID));
+        assert!(!hub.extensions().secret_is_set(gazpar::ID, gazpar::PASSWORD));
+        assert_eq!(hub.extensions().config(gazpar::ID)["login"], "");
+        assert!(!state.exists());
     }
 
     #[test]

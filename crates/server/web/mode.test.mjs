@@ -1,7 +1,7 @@
 // Essai à la main (non embarqué dans le serveur) : node crates/server/web/mode.test.mjs
 // Le mode de la maison : valeurs, libellés, et caméras éteintes selon le mode.
 import assert from "node:assert/strict";
-import { DEFAULT_MODE, MODES, cameraBehavior, cameraOff, effect, isMode, modeChangeNotice, modeLabel, offText, sourceLabel } from "./mode.js";
+import { DEFAULT_MODE, LOST_MODE_NOTE, MODES, cameraBehavior, cameraOff, effect, isMode, modeChangeNotice, modeLabel, offText, sourceLabel } from "./mode.js";
 
 // Les quatre modes du serveur, dans l'ordre, avec des libellés français.
 assert.deepEqual(MODES.map((m) => m.id), ["present", "absent", "nuit", "vacances"]);
@@ -59,3 +59,8 @@ assert.equal(effect("vacances"), "Toutes les caméras en surveillance.");
 assert.equal(effect("inconnu"), effect("present"), "un mode inconnu se lit comme Présent");
 
 console.log("mode.test.mjs : ok");
+
+// Liaison perdue : la feuille du mode se lit, elle ne se change pas.
+assert.equal(LOST_MODE_NOTE, "Modifiable quand la maison répond.");
+// La phrase de l'effet d'un mode reste la jumelle de HomeMode::effect (protocol/mode.rs) : on ne la change pas d'un seul côté.
+assert.equal(effect("present"), "Caméras intérieures éteintes, extérieures en diffusion.");

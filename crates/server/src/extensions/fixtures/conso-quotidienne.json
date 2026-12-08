@@ -1,0 +1,25 @@
+{
+  "_note": "Forme relevée dans les réponses de Conso API enregistrées par bokub/linky (test/fixtures, 7/10/2026, nouvelle API Enedis) ; valeurs et PRM inventés. À remplacer par une vraie réponse anonymisée.",
+  "idPrm": "00000000000000",
+  "etapeMetier": "BRUT",
+  "periode": { "dateDebut": "2026-11-30", "dateFin": "2026-12-05" },
+  "typeValeur": "GLOBALE",
+  "modeCalcul": "DIFF.INDEX",
+  "pas": "P1D",
+  "grandeur": [
+    {
+      "grandeurMetier": "CONS",
+      "grandeurPhysique": "EA",
+      "unite": "Wh",
+      "points": [
+        { "v": "9418", "d": "2026-11-30" },
+        { "v": "12600", "d": "2026-12-01" },
+        { "v": null, "d": "2026-12-02" },
+        { "v": "14002", "d": "2026-12-03" },
+        { "v": "n/a", "d": "2026-12-04" }
+      ],
+      "calendrier": []
+    }
+  ],
+  "contexte": []
+}

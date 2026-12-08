@@ -1458,7 +1458,7 @@ impl Hub {
         let _write = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut st = self.lock();
         set(&mut st);
-        self.persist_and_publish(&mut st, document)
+        self.persist_and_publish(st, document).1
     }
 
     /// Modifie un document si `change` retourne `Some` ; l'écrit et le diffuse.
@@ -1470,21 +1470,43 @@ impl Hub {
         let _write = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut st = self.lock();
         if change(&mut st).is_some() {
-            let _ = self.persist_and_publish(&mut st, document);
+            let _ = self.persist_and_publish(st, document);
         }
     }
 
-    fn persist_and_publish(&self, st: &mut HubState, document: Document) -> ApiResult<()> {
+    /// Enregistre puis diffuse un document. **Appelé avec `write_lock` pris** (il sérialise les
+    /// écrivains : personne d'autre ne change le plan ni les règles entre-temps).
+    ///
+    /// L'écriture (fsync) se fait **sans** le verrou de l'état, comme pour le mode
+    /// (`change_mode_with`) : les lectures des clients et du moteur ne l'attendent pas. Le verrou
+    /// est donc rendu, puis repris pour diffuser ; l'appelant récupère le garde rendu (le verrou
+    /// n'est jamais tenu pendant l'écriture) et le résultat de l'écriture.
+    fn persist_and_publish<'a>(
+        &'a self,
+        st: MutexGuard<'a, HubState>,
+        document: Document,
+    ) -> (MutexGuard<'a, HubState>, ApiResult<()>) {
+        // Copie de ce qui s'écrit, prise sous le verrou ; le verrou est rendu avant l'écriture.
+        enum Payload {
+            Plan(HomePlan),
+            Rules(RuleSet),
+        }
+        let payload = match document {
+            Document::Plan => Payload::Plan(st.plan.clone()),
+            Document::Rules => Payload::Rules(st.rules.clone()),
+        };
+        drop(st);
         let saved = if self.demo {
             Ok(())
         } else {
-            match document {
-                Document::Plan => persistence::save_json(&self.data_dir.join(PLAN_FILE), &st.plan),
-                Document::Rules => {
-                    persistence::save_json(&self.data_dir.join(RULES_FILE), &st.rules)
+            match &payload {
+                Payload::Plan(plan) => persistence::save_json(&self.data_dir.join(PLAN_FILE), plan),
+                Payload::Rules(rules) => {
+                    persistence::save_json(&self.data_dir.join(RULES_FILE), rules)
                 }
             }
         };
+        let mut st = self.lock();
         // Diffusé même si l'écriture échoue : la mémoire fait foi tant que le serveur tourne.
         let event = match document {
             Document::Plan => WireEvent::PlanChanged {
@@ -1494,8 +1516,9 @@ impl Hub {
                 rules: TextIds(st.rules.clone()),
             },
         };
-        self.publish(st, event);
-        saved.map_err(|e| internal("enregistrement du plan ou des règles", &e))
+        self.publish(&mut st, event);
+        let saved = saved.map_err(|e| internal("enregistrement du plan ou des règles", &e));
+        (st, saved)
     }
 
     // -----------------------------------------------------------------------

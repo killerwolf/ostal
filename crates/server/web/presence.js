@@ -69,6 +69,22 @@ export function presenceCard(view, mode) {
   };
 }
 
+/** La ligne de présence de la feuille du mode : « Hamdi est là · Léa n'est pas là depuis 17:20 ».
+ *  Les noms seulement (« vous » n'y irait pas) et aucun genre n'est supposé. `""` quand il n'y a
+ *  personne de connu (pas de box reliée). */
+export function presenceLine(view) {
+  const people = Array.isArray(view?.people) ? view.people.filter((p) => p.state === "home" || p.state === "away") : [];
+  const home = people.filter((p) => p.state === "home");
+  const away = people.filter((p) => p.state === "away");
+  const parts = [];
+  if (home.length) parts.push(`${joinNames(home.map((p) => p.name))} ${home.length > 1 ? "sont" : "est"} là`);
+  for (const p of away) parts.push(`${p.name} n'est pas là${p.since ? ` depuis ${clock(p.since)}` : ""}`);
+  return parts.join(" · ");
+}
+
+/** La valeur de la rangée « Mon téléphone » de Réglages : le nom choisi, ou « Non attribué ». */
+export const phoneValue = (phones) => phones?.mine || "Non attribué";
+
 /** La pastille de mode de l'en-tête : « Mode : Présent » (automatique dans le libellé vocal). */
 export function modeChipLabel(mode, auto) {
   return auto ? `Mode : ${modeLabel(mode)}, automatique` : `Mode : ${modeLabel(mode)}`;
@@ -100,22 +116,18 @@ export function clearLater(storage = globalThis.localStorage) {
   try { storage?.removeItem(LATER_KEY); } catch { /* rien à effacer */ }
 }
 
-/** Les textes de l'écran. `phones` : la réponse de GET /api/wifi/phones ; `name` : le prénom de la
- *  personne (vide : l'écran dit « Bonjour. »). */
-export function chooserTexts(phones, name = "") {
-  const hello = name ? `Bonjour ${name}. ` : "Bonjour. ";
+/** Les textes de l'écran (maquette `Mob-Connexion-etats`, sans phrase d'explication permanente). `phones` :
+ *  la réponse de GET /api/wifi/phones. */
+export function chooserTexts(phones) {
   const free = phones?.free ?? [];
   return {
     title: "Lequel est votre téléphone ?",
-    intro: `${hello}Ostal reconnaît les téléphones vus sur le Wi-Fi de la maison. Choisissez le vôtre.`,
-    listTitle: "Vus sur le Wi-Fi, pas encore attribués",
+    intro: "Vus sur le Wi-Fi de la maison.",
+    listTitle: "Téléphones vus sur le Wi-Fi",
     empty: "Aucun téléphone libre vu sur le Wi-Fi pour l'instant. Connectez votre téléphone au Wi-Fi de la maison, puis touchez « Actualiser la liste ».",
     refresh: "Actualiser la liste",
     later: "Plus tard : je n'ai pas mon téléphone ici",
     confirm: "Choisir ce téléphone",
-    whyTitle: "À quoi ça sert ?",
-    why: "Ostal voit quand votre téléphone rentre et quand il part. Quand le dernier part, la maison passe en Absent ; dès qu'une personne rentre, elle repasse en Présent.",
-    privacy: "Ostal ne garde que le nom du téléphone, jamais son adresse. Le journal ne se lit que dans Ostal Server, sur le Mac de la maison.",
     hasFree: free.length > 0,
     free,
   };

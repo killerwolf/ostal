@@ -53,6 +53,23 @@ export const HOUSE_SILENT = "La maison ne répond pas.";
 export const HOUSE_HINT = "Le Mac est peut-être en veille : vérifiez qu'il est allumé et que Tailscale est actif.";
 export const HOUSE_HINT_LOCAL = "Le Mac serveur est éteint, en veille, ou n'est plus sur le Wi-Fi de la maison.";
 
+/** Les mots du lexique validé (28/11/2026) pour la liaison perdue : l'écran du démarrage à froid, la
+ *  ligne d'alerte et l'écran de connexion les reprennent tels quels. « Tailscale » n'y est jamais écrit.
+ *  `HOUSE_SILENT` et `HOUSE_HINT*` ci-dessus restent, tels quels, la phrase jumelle des textes du Mac
+ *  (Ostal Server › Dépannage, widget) : ne les changer que des deux côtés à la fois. */
+export const LOST_TITLE = "Plus de connexion à la maison";
+export const LOST_HINT = "Vérifiez que le Mac serveur est allumé.";
+
+/** Démarrage à froid : tant que le premier état n'est pas arrivé, des squelettes pendant 3 s ; passé ce
+ *  délai, l'écran « Plus de connexion à la maison » (la reprise automatique continue derrière). */
+export const COLD_START_MS = 3000;
+
+/** « ready » : le premier état est là ; « skeleton » : on attend depuis moins de 3 s ; « failed » : plus de 3 s. */
+export function coldStartPhase(loaded, startedAt, now = Date.now(), delay = COLD_START_MS) {
+  if (loaded) return "ready";
+  return startedAt != null && now - startedAt < delay ? "skeleton" : "failed";
+}
+
 const PUBLIC_HOST_KEY = "ostal.public-host";
 let knownPublicHost = "";
 

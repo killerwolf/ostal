@@ -261,7 +261,8 @@ fn accepted() -> Response {
 }
 
 /// Les opérations bloquantes (disque, argon2) ne tournent jamais sur les threads du réseau.
-async fn blocking<T: Send + 'static>(
+/// Partagé par `install` et `push`.
+pub(super) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
 ) -> ApiResult<T> {
     match tokio::task::spawn_blocking(work).await {

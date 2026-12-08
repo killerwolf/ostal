@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   joinNames, presenceCard, modeChipLabel, shouldAskPhone, readLater, writeLater, clearLater, LATER_MS,
-  chooserTexts, listWithMine, chooseError, isMissingRoute, initial,
+  chooserTexts, listWithMine, chooseError, isMissingRoute, initial, presenceLine, phoneValue,
 } from "./presence.js";
 
 const at = (h, m) => new Date(2026, 10, 22, h, m).getTime() / 1000;
@@ -97,14 +97,15 @@ test("« plus tard » se garde sans jamais échouer", () => {
 });
 
 test("les textes de l'écran suivent la maquette", () => {
-  const t = chooserTexts({ linked: true, mine: null, free: ["Galaxy-de-Lea", "iPhone-7"] }, "Léa");
+  const t = chooserTexts({ linked: true, mine: null, free: ["Galaxy-de-Lea", "iPhone-7"] });
   assert.equal(t.title, "Lequel est votre téléphone ?");
-  assert.equal(t.intro, "Bonjour Léa. Ostal reconnaît les téléphones vus sur le Wi-Fi de la maison. Choisissez le vôtre.");
+  assert.equal(t.intro, "Vus sur le Wi-Fi de la maison.", "une seule phrase, plus d'explication permanente (C-05)");
   assert.equal(t.hasFree, true);
   assert.equal(t.later, "Plus tard : je n'ai pas mon téléphone ici");
-  assert.match(t.privacy, /jamais son adresse/);
+  assert.equal(t.confirm, "Choisir ce téléphone");
+  assert.equal(t.why, undefined);
+  assert.equal(t.privacy, undefined);
   assert.equal(chooserTexts({ free: [] }).hasFree, false);
-  assert.match(chooserTexts({ free: [] }).intro, /^Bonjour\. /);
 });
 
 test("la liste garde le téléphone déjà choisi, sans doublon", () => {
@@ -122,4 +123,21 @@ test("les refus du serveur ont leur phrase, et une vieille route ne fait pas de 
   assert.equal(isMissingRoute({ status: 404 }), true);
   assert.equal(isMissingRoute({ status: 500 }), false);
   assert.equal(initial("léa"), "L");
+});
+
+test("la ligne de présence de la feuille du mode : les noms, sans genre", () => {
+  const at = new Date(2026, 10, 28, 17, 20).getTime() / 1000;
+  const view = { people: [{ name: "Hamdi", me: true, state: "home" }, { name: "Léa", me: false, state: "away", since: at }] };
+  assert.equal(presenceLine(view), "Hamdi est là · Léa n'est pas là depuis 17:20");
+  assert.equal(presenceLine({ people: [{ name: "Hamdi", state: "home" }, { name: "Sam", state: "home" }] }), "Hamdi et Sam sont là");
+  assert.equal(presenceLine({ people: [{ name: "Léa", state: "away" }] }), "Léa n'est pas là");
+  assert.equal(presenceLine({ people: [{ name: "?", state: "unknown" }] }), "");
+  assert.equal(presenceLine(null), "");
+  assert.equal(presenceLine({}), "");
+});
+
+test("la valeur de « Mon téléphone » dans Réglages", () => {
+  assert.equal(phoneValue({ linked: true, mine: "iPhone de Hamdi" }), "iPhone de Hamdi");
+  assert.equal(phoneValue({ linked: true, mine: null }), "Non attribué");
+  assert.equal(phoneValue(null), "Non attribué");
 });

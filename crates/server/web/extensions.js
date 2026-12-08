@@ -40,8 +40,31 @@ export function weatherCard(weather) {
     line: parts.join(" · "),
     note: weather.failing ? `Dernier relevé à ${at} : Open-Meteo ne répond pas` : `Relevé à ${at}`,
     stale: Boolean(weather.failing),
-    aria: `Dehors : ${parts.join(", ")}`,
+    aria: `À l'extérieur : ${parts.join(", ")}`,
   };
+}
+
+/** La rangée « À l'extérieur » de Températures : seulement quand l'extension Météo fournit déjà une
+ *  température (sinon `null`, aucune rangée). `sub` : humidité, pression, et l'heure du relevé quand la
+ *  valeur est celle d'avant une erreur. */
+export function outsideRow(weather) {
+  const card = weatherCard(weather);
+  const temperature = weather?.reading?.temperature;
+  if (!card || !Number.isFinite(temperature)) return null;
+  const rest = readingParts(weather.reading).slice(1);
+  if (card.stale) rest.push(card.note);
+  return { temperature, sub: rest.join(" · "), stale: card.stale, aria: `À l'extérieur : ${readingParts(weather.reading).join(", ")}` };
+}
+
+/** La série horaire de la température extérieure (`weather.hourly` : paires `[t, °C]`, t en secondes Unix)
+ *  restreinte à [since, until], triée par t, nombres finis seulement. `[]` quand l'extension est éteinte,
+ *  que `weather` est nul ou qu'il n'y a pas de série (serveur plus ancien, pas de lieu, pas de données). */
+export function outsideSeries(weather, since, until) {
+  if (!weather?.enabled || !Array.isArray(weather.hourly)) return [];
+  return weather.hourly
+    .filter((p) => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]) && p[0] >= since && p[0] <= until)
+    .map((p) => [p[0], p[1]])
+    .sort((a, b) => a[0] - b[0]);
 }
 
 /** La ligne qui renvoie au Mac, sur chaque page d'extension. */
@@ -49,6 +72,15 @@ export const ON_THE_MAC = "Se règle dans Ostal Server, sur le Mac";
 
 /** L'état d'une extension en un mot, pour la liste. */
 export const stateLabel = (view) => (view?.enabled ? "Active" : "Inactive");
+
+/** La valeur de la rangée « Extensions » de Réglages : « 1 active », « 2 actives » ou « Aucune active »
+ *  (`""` tant que la liste n'est pas arrivée). */
+export function activeValue(list) {
+  if (!Array.isArray(list)) return "";
+  const n = list.filter((e) => e?.enabled).length;
+  if (n === 0) return "Aucune active";
+  return n === 1 ? "1 active" : `${n} actives`;
+}
 
 /** Ce que dit la page de la météo, d'après `view.status` (lieu, dernier relevé). */
 export function weatherStatusText(view) {

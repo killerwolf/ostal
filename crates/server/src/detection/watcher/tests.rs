@@ -216,7 +216,7 @@ fn a_clip_becomes_an_mp4_without_parameter_sets_in_the_samples() {
     use crate::detection::prebuffer::{Frame, PrebufferConfig, Recorder};
     let sps = [0x67, 0x64, 0x00, 0x1f, 0xac];
     let pps = [0x68, 0xee, 0x3c, 0x80];
-    let avcc = nal::build_avcc(&sps, &pps);
+    let avcc = nal::build_avcc(&sps, &pps).unwrap();
     let avcc_frame = |nals: &[&[u8]]| {
         let mut out = Vec::new();
         for n in nals {

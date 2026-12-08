@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Mob Caméras</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#5fb6de}a:hover{color:#8fd0ee}
+</style>
+</helmet>
+<div style="width: 393px; height: 852px; box-sizing: border-box; position: relative; display: flex; flex-direction: column; overflow: hidden; border-radius: 40px; background: #0b151b; color: #e8eef1; font-family: -apple-system, 'SF Pro Text', system-ui, sans-serif; font-size: 17px; line-height: 22px;">
+
+  <div style="flex: none; height: 54px;"></div>
+
+  <header style="flex: none; height: 52px; box-sizing: border-box; display: flex; align-items: center; gap: 0; padding: 0 0 0 16px;">
+    <h1 style="flex: 1; min-width: 0; margin: 0; font-size: 34px; line-height: 41px; font-weight: 700;">Caméras</h1>
+    <a href="Mob-Mode.dc.html" aria-label="Mode de la maison : Présent" style="flex: none; height: 44px; display: inline-flex; align-items: center; text-decoration: none;">
+      <span style="height: 32px; box-sizing: border-box; padding: 0 8px; display: inline-flex; align-items: center; gap: 4px; background: #ffc35a; color: #10232d; font-size: 15px; line-height: 20px; font-weight: 600;">Présent
+        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"></path></svg>
+      </span>
+    </a>
+    <a href="Mob-Evenements.dc.html" aria-label="Événements" style="flex: none; width: 56px; height: 44px; box-sizing: border-box; padding: 0 16px; display: inline-flex; align-items: center; justify-content: center; color: #5fb6de; text-decoration: none;">
+      <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path><path d="M12 7v5l4 2"></path></svg>
+    </a>
+  </header>
+
+  <main style="flex: 1; min-height: 0; box-sizing: border-box; display: flex; flex-direction: column; gap: 0; padding: 0; overflow: hidden;">
+
+    <!-- 3 vignettes de 393 x 221 (16:9), 0 de marge, séparées par un trait de 1 px compris dans les 221 : 663 = hauteur de main -->
+    <a href="Mob-Camera-grand.dc.html" aria-label="Entrée, Arrêtée" style="flex: none; position: relative; display: block; box-sizing: border-box; width: 393px; height: 221px; overflow: hidden; background: #141414; color: #ffffff; text-decoration: none;">
+      <span style="position: absolute; left: 0; right: 0; bottom: 0; height: 44px; box-sizing: border-box; display: flex; align-items: center; justify-content: space-between; padding: 0 16px; background: rgba(0,0,0,0.45);">
+        <span style="font-size: 17px; line-height: 22px; font-weight: 600; color: #ffffff;">Entrée</span>
+        <span style="font-size: 15px; line-height: 20px; color: #9aacb5;">Arrêtée</span>
+      </span>
+    </a>
+
+    <a href="Mob-Camera-grand.dc.html" aria-label="Garage, En direct" style="flex: none; position: relative; display: block; box-sizing: border-box; width: 393px; height: 221px; overflow: hidden; border-top: 1px solid #2a3c47; background: #141414; color: #ffffff; text-decoration: none;">
+      <span style="position: absolute; left: 0; right: 0; bottom: 0; height: 44px; box-sizing: border-box; display: flex; align-items: center; justify-content: space-between; padding: 0 16px; background: rgba(0,0,0,0.45);">
+        <span style="font-size: 17px; line-height: 22px; font-weight: 600; color: #ffffff;">Garage</span>
+        <span style="font-size: 15px; line-height: 20px; color: #4cc07e;">En direct</span>
+      </span>
+    </a>
+
+    <a href="Mob-Camera-grand.dc.html" aria-label="Jardin, En direct" style="flex: none; position: relative; display: block; box-sizing: border-box; width: 393px; height: 221px; overflow: hidden; border-top: 1px solid #2a3c47; background: #141414; color: #ffffff; text-decoration: none;">
+      <span style="position: absolute; left: 0; right: 0; bottom: 0; height: 44px; box-sizing: border-box; display: flex; align-items: center; justify-content: space-between; padding: 0 16px; background: rgba(0,0,0,0.45);">
+        <span style="font-size: 17px; line-height: 22px; font-weight: 600; color: #ffffff;">Jardin</span>
+        <span style="font-size: 15px; line-height: 20px; color: #4cc07e;">En direct</span>
+      </span>
+    </a>
+
+  </main>
+
+  <nav aria-label="Vues" style="flex: none; height: 83px; box-sizing: border-box; display: flex; padding-bottom: 34px; background: #12202a; border-top: 1px solid #2a3c47;">
+    <a href="Mob-Maison.dc.html" style="flex: 1; height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #9aacb5; text-decoration: none;">
+      <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"></path><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg>
+      <span style="font-size: 10px; line-height: 12px;">Maison</span>
+    </a>
+    <a href="Mob-Temperatures.dc.html" style="flex: 1; height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #9aacb5; text-decoration: none;">
+      <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4v10.5a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z"></path></svg>
+      <span style="font-size: 10px; line-height: 12px;">Températures</span>
+    </a>
+    <a href="Mob-Cameras.dc.html" aria-current="page" style="flex: 1; height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #5fb6de; text-decoration: none;">
+      <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"></path><rect x="2" y="6" width="14" height="12" rx="2"></rect></svg>
+      <span style="font-size: 10px; line-height: 12px; font-weight: 600;">Caméras</span>
+    </a>
+    <a href="Mob-Plan.dc.html" style="flex: 1; height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #9aacb5; text-decoration: none;">
+      <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14.106 5.553a2 2 0 0 0 1.788 0l3.659-1.83A1 1 0 0 1 21 4.619v12.764a1 1 0 0 1-.553.894l-4.553 2.277a2 2 0 0 1-1.788 0l-4.212-2.106a2 2 0 0 0-1.788 0l-3.659 1.83A1 1 0 0 1 3 19.381V6.618a1 1 0 0 1 .553-.894l4.553-2.277a2 2 0 0 1 1.788 0z"></path><path d="M15 5.764v15"></path><path d="M9 3.236v15"></path></svg>
+      <span style="font-size: 10px; line-height: 12px;">Plan</span>
+    </a>
+  </nav>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":393,"height":852}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

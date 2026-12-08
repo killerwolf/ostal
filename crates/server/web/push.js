@@ -113,6 +113,13 @@ export function pushSupport(env) {
   return { ok: true };
 }
 
+/** La valeur de la rangée « Notifications » de Réglages : « Activées » quand cet appareil est abonné et
+ *  que le serveur envoie, « Inactives » sinon ; `""` tant que l'état n'est pas connu. */
+export function notificationsValue(status, subscribed) {
+  if (!status) return "";
+  return subscribed && status.enabled ? "Activées" : "Inactives";
+}
+
 /** L'abonnement a-t-il été fait avec cette clé du serveur ? */
 export function sameKey(subscription, publicKey) {
   const key = subscription?.options?.applicationServerKey;
@@ -200,9 +207,9 @@ export const dateText = (at) => (at ? new Date(at * 1000).toLocaleDateString("fr
 
 /** Les catégories, dans l'ordre d'affichage. */
 export const CATEGORIES = [
-  { id: "rules", label: "Règles « Notifier »" },
-  { id: "detections", label: "Détections caméra (Surveillance)" },
-  { id: "battery", label: "Pile faible (moins de 15 %)" },
-  { id: "unreachable", label: "Appareil injoignable (plus de 10 min)" },
-  { id: "agent_requests", label: "Demandes d'un agent d'IA à valider" },
+  { id: "detections", label: "Détections de caméra" },
+  { id: "battery", label: "Pile faible" },
+  { id: "unreachable", label: "Un appareil ne répond plus" },
+  { id: "agent_requests", label: "Demande d'un agent" },
+  { id: "rules", label: "Automatismes « Notifier »" },
 ];

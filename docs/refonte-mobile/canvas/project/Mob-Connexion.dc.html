@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Mob Connexion</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#5fb6de}a:hover{color:#8fd0ee}
+</style>
+</helmet>
+<div style="width: 393px; height: 852px; box-sizing: border-box; position: relative; display: flex; flex-direction: column; overflow: hidden; border-radius: 40px; background: #0b151b; color: #e8eef1; font-family: -apple-system, 'SF Pro Text', system-ui, sans-serif; font-size: 17px; line-height: 22px;">
+
+  <div style="flex: none; height: 54px;"></div>
+
+  <!-- Budget : 54 + 120 (cale) + 41 (nom) + 48 (cale) + 76 + 76 + 16 + 48 = 479 sur 852 ; reste 373 -->
+  <main style="flex: 1; min-height: 0; box-sizing: border-box; display: flex; flex-direction: column; padding: 0; overflow: hidden;">
+
+    <div aria-hidden="true" style="flex: none; height: 120px;"></div>
+
+    <h1 style="flex: none; margin: 0; text-align: center; font-size: 34px; line-height: 41px; font-weight: 700;">Ostal</h1>
+
+    <div aria-hidden="true" style="flex: none; height: 48px;"></div>
+
+    <form style="flex: none; margin: 0; display: flex; flex-direction: column;">
+
+      <!-- Champ : rangée pleine largeur de 76 = 8 + libellé 20 + 4 + champ 44, sans boîte -->
+      <div style="height: 76px; box-sizing: border-box; padding: 8px 0 0; display: flex; flex-direction: column; gap: 4px;">
+        <label for="identifiant" style="height: 20px; padding: 0 16px; font-size: 15px; line-height: 20px; color: #9aacb5;">Identifiant</label>
+        <input id="identifiant" type="text" autocomplete="username" style="width: 100%; height: 44px; box-sizing: border-box; margin: 0; padding: 0 16px; border: 0; border-bottom: 1px solid #6a8190; background: #12202a; color: #e8eef1; font: inherit;" />
+      </div>
+
+      <div style="height: 76px; box-sizing: border-box; padding: 8px 0 0; display: flex; flex-direction: column; gap: 4px;">
+        <label for="mot-de-passe" style="height: 20px; padding: 0 16px; font-size: 15px; line-height: 20px; color: #9aacb5;">Mot de passe</label>
+        <input id="mot-de-passe" type="password" autocomplete="current-password" style="width: 100%; height: 44px; box-sizing: border-box; margin: 0; padding: 0 16px; border: 0; border-bottom: 1px solid #6a8190; background: #12202a; color: #e8eef1; font: inherit;" />
+      </div>
+
+      <div aria-hidden="true" style="flex: none; height: 16px;"></div>
+
+      <button type="submit" style="width: 100%; height: 48px; box-sizing: border-box; margin: 0; padding: 0; border: 0; background: #0b5f86; color: #ffffff; font: inherit; font-weight: 600;">Se connecter</button>
+
+    </form>
+
+  </main>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":393,"height":852}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

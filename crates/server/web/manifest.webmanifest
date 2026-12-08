@@ -1,12 +1,12 @@
 {
   "name": "Ostal",
   "short_name": "Ostal",
-  "description": "Les appareils, les températures et les caméras de la maison.",
+  "description": "La maison : les pièces, les températures, les caméras et le plan.",
   "lang": "fr",
   "start_url": "/app/",
   "scope": "/app/",
   "display": "standalone",
-  "background_color": "#f3f5f6",
+  "background_color": "#0b151b",
   "theme_color": "#f3f5f6",
   "icons": [
     { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },

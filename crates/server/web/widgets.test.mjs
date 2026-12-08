@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-import { ANDROID_NOTE, SHORTCUT_NAMES, copyLater, copyText, isAndroid, myTokens, originInfo, prepareShortcuts, prepareWidget, sinceText, tokenHere } from "./widgets.js";
+import { ANDROID_NOTE, SHORTCUT_NAMES, copyLater, copyText, installedValue, isAndroid, myTokens, originInfo, prepareShortcuts, prepareWidget, sinceText, tokenHere, widgetsValue } from "./widgets.js";
 
 test("seule l'adresse en .ts.net convient ; sinon, un conseil", () => {
   const ts = originInfo({ origin: "https://mac.tailnet-1234.ts.net" });
@@ -161,4 +161,15 @@ test("copie : presse-papiers, puis repli, puis à la main", async () => {
   assert.equal(await copyText("y", { writeText: refuse, execCopy: () => false }), "manual");
   assert.equal(await copyText("y", { execCopy: () => { throw new Error("non"); } }), "manual");
   assert.equal(await copyText("y"), "manual");
+});
+
+test("Réglages : « Installés » ou « À installer », par élément et pour la rangée", () => {
+  const tokens = { label: "iPhone de Hamdi", items: [{ id: "a", kind: "mode", label: "iPhone de Hamdi" }] };
+  assert.equal(installedValue(null, "mode"), "", "pas encore connu");
+  assert.equal(installedValue(tokens, "mode"), "Installés");
+  assert.equal(installedValue(tokens, "read"), "À installer");
+  assert.equal(widgetsValue(null), "");
+  assert.equal(widgetsValue(tokens), "À installer", "un seul des deux : il reste à installer");
+  const both = { ...tokens, items: [...tokens.items, { id: "b", kind: "read", label: "iPhone de Hamdi" }] };
+  assert.equal(widgetsValue(both), "Installés");
 });

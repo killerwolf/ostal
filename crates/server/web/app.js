@@ -1,22 +1,32 @@
-// App web Ostal : appareils en tuiles, températures, caméras. Sans framework, sans build.
+// App web Ostal : Maison (pièces en tuiles), Températures, Caméras, Plan. Sans framework, sans build.
+//
+// Plan du fichier (la refonte iPhone se fait par lots ; chacun a son point d'entrée ici) :
+//   - état, événements, commandes, toast, alerte de confirmation   (coquille)
+//   - Maison : renderDevices / roomElement / tileElement / patchTile                 (LOT 2 : tuiles de pièce)
+//   - Températures : renderTemps (temps.js) ; Plan : renderPlan (plan.js)          (LOT 4 et LOT 5)
+//   - Caméras : renderCameras, plein écran, événements de détection                    (LOT 4)
+//   - Feuille générique (showSheet / closeSheet / glisser), fiche d'appareil (renderSheet) (LOT 3 : fiches)
+//   - Feuille Mode, Réglages et ses pages                                               (coquille)
+//   - Navigation, ligne d'alerte, démarrage à froid, connexion, démarrage              (coquille)
 import * as api from "./api.js";
 import { ICONS, eventIcon, modeIcon, mountIcons } from "./icons.js";
 import {
-  CLICK_GUARD_MS, EXPECT_TTL_MS, batteryLow, clockText, formatTemperature, groups, isAssumedCover, isOn, isStale, position,
-  statusSummary, tempClass, temperature, tileOf, unreachableSince, watts,
+  CLICK_GUARD_MS, EXPECT_TTL_MS, alertLine, applyRoomOrder, bridgeRows, clockText, cutConfirmation, differsFromPlan, groups, isAssumedCover, isOn, isStale, loadRoomOrder, moveItem,
+  needsCutConfirmation, orderGroups, positionText, roomModel, saveRoomOrder, sheetModel, sparkline, temperature, temperatureText, wholeOutage,
 } from "./tiles.js";
-import { lineChart, rangeOf } from "./charts.js";
 import { mountTemps } from "./temps.js";
 import { mountPlan } from "./plan.js";
-import { createPlayer, createSnapshot, webCodecsSupported } from "./cameras.js";
-import { classesText, createThumbCache, deleteEvent, descriptionText, loadEvents, niveauLabel, playClip, whenText } from "./events.js";
-import { DEFAULT_MODE, MODES, cameraOff, effect, isMode, modeChangeNotice, modeLabel, offText } from "./mode.js";
+import { VIDEO_UNSUPPORTED, cameraAlert, cameraFoot, createPlayer, createSnapshot, thumbState, webCodecsSupported } from "./cameras.js";
+import { classesText, createThumbCache, deleteEvent, descriptionText, loadEvents, niveauLabel, playClip, visibleLevel, whenText } from "./events.js";
+import { DEFAULT_MODE, LOST_MODE_NOTE, MODES, cameraOff, effect, isMode, modeChangeNotice, modeLabel, offText } from "./mode.js";
 import * as push from "./push.js";
-import { kindLabel, lastSeenLabel, sortConnections, viaLabel } from "./connections.js";
+import { countValue, lastSeenShort, sortConnections, viaShort } from "./connections.js";
 import * as presence from "./presence.js";
 import * as agents from "./agents.js";
 import * as ext from "./extensions.js";
-import { ANDROID_NOTE, SHORTCUT_NAMES, copyLater, copyText, isAndroid, myTokens, originInfo, prepareShortcuts, prepareWidget, sinceText, tokenHere } from "./widgets.js";
+import * as en from "./energie.js";
+import { barChart, lineChart } from "./charts.js";
+import { ANDROID_NOTE, SHORTCUT_NAMES, copyLater, installedValue, isAndroid, myTokens, originInfo, prepareShortcuts, prepareWidget, sinceText, tokenHere, widgetsValue } from "./widgets.js";
 
 const $ = (sel) => document.querySelector(sel);
 const view = $("#view");
@@ -33,13 +43,14 @@ const state = {
   connection: "connecting", // « connecting », « connected » ou « lost » (voir api.connectEvents)
   loaded: false,
   updatedAt: null, // l'heure du dernier état ou événement reçu (« À jour à 18:42 »)
-  lostAt: null, // la liaison perdue après avoir été établie : le bandeau « La maison ne répond pas »
-  notice: "", // un changement de mode venu d'ailleurs, à la place de la carte d'état
+  lostAt: null, // la liaison perdue après avoir été établie : la ligne d'alerte « Plus de connexion à la maison »
+  startedAt: null, // l'instant du démarrage (squelettes pendant 3 s, puis « Plus de connexion à la maison »)
   presence: null, // GET /api/presence/people : { people, auto_mode, box_link, updated_at } ; null : rien à montrer (pas de box, serveur plus ancien)
+  energy: null, // GET /api/energy : { electricity: { enabled, state, yesterday, daily, curve, … }, gas: { enabled, state, yesterday, latest, daily, volume, … } } ; null : rien à montrer (serveur plus ancien)
   weather: null, // GET /api/weather : { enabled, place, reading: { temperature, humidity, pressure, at }, failing } ; null : rien à montrer (extension éteinte ou serveur plus ancien)
   phones: null, // GET /api/wifi/phones : { linked, box_link, mine, free } (noms seulement)
   requests: [], // GET /api/agent-requests : les demandes d'agents d'IA qui attendent mon accord (cartes de agents.js)
-  tokens: null, // GET /api/tokens : mes jetons { mode: { exists, created }, read: { … }, items: [{ id, kind, label, created }], label } (carte « Installer »)
+  tokens: null, // GET /api/tokens : mes accès { items: [{ id, kind, label, created }], label, public_origin } (Réglages › Raccourcis et widget)
 };
 const expects = new Map(); // id -> { on, motion, at, acked, req, timer }
 let tab = "devices";
@@ -111,7 +122,7 @@ function applyEvent(e) {
       // changé.
       if (!before || before.in_progress !== e.event.in_progress || before.end !== e.event.end) thumbs.forget(e.event.id);
       detections.list = [e.event, ...detections.list.filter((x) => x.id !== e.event.id)].slice(0, 60);
-      if (tab === "cameras") renderDetections();
+      if (tab === "cameras" && camPage === "events") renderEvents();
       return;
     }
     default: return;
@@ -143,13 +154,23 @@ function clearExpect(id) {
   scheduleRender(false);
 }
 
-function toast(text, role = "alert") {
-  const node = document.createElement("div");
-  node.className = role === "status" ? "banner info toast" : "banner toast";
-  node.setAttribute("role", role);
-  node.textContent = text;
+/** Une notification brève, posée au-dessus de la barre d'onglets (jamais sur le titre) : une seule à la
+ *  fois. `error` : bord rouge, icône ; `retry` : un bouton « Réessayer » qui refait le geste manqué. */
+let toastTimer = null;
+function toast(text, { error = false, retry = null } = {}) {
+  document.querySelector(".toast")?.remove();
+  clearTimeout(toastTimer);
+  const node = make("div", `toast${error ? " error" : ""}`);
+  node.setAttribute("role", error ? "alert" : "status");
+  node.append(icon(error ? "errorX" : "info"), make("span", "toast-text", text));
+  if (retry) {
+    const again = make("button", "", "Réessayer");
+    again.type = "button";
+    again.addEventListener("click", () => { node.remove(); clearTimeout(toastTimer); retry(); });
+    node.appendChild(again);
+  }
   document.body.appendChild(node);
-  setTimeout(() => node.remove(), 4000);
+  toastTimer = setTimeout(() => node.remove(), retry ? 8000 : 4000);
 }
 
 /** La confirmation d'un geste qu'on ne défait pas : un dialogue [Annuler][action] dont les deux
@@ -161,7 +182,7 @@ function askConfirm({ title, text, action, plain = false }) {
   return new Promise((resolve) => {
     const box = $("#confirm");
     const opener = document.activeElement;
-    $("#confirm-title").textContent = title;
+    $("#confirm-title").textContent = title.replace(/ \?$/, "\u00a0?"); // l'espace insécable garde le « ? » avec le dernier mot
     $("#confirm-text").textContent = text;
     const ok = $("#confirm-ok");
     ok.textContent = action;
@@ -189,19 +210,22 @@ function askConfirm({ title, text, action, plain = false }) {
   });
 }
 
-/** Un changement de mode venu d'ailleurs : « Mode Absent · raccourci iPhone ». Sur Appareils, il
- *  prend quelques secondes la place de la carte d'état ; ailleurs, une notification brève. */
-let noticeTimer = null;
+/** Le texte d'une erreur de l'API : « Plus de connexion à la maison. » quand le réseau manque (le `detail` d'une
+ *  erreur réseau est la phrase d'avant, `HOUSE_SILENT`), sinon ce que dit le serveur, sinon `fallback`. */
+function reasonOf(error, fallback) {
+  return error?.status === 0 ? `${api.LOST_TITLE}.` : (error?.detail || fallback);
+}
+
+/** Un changement de mode venu d'ailleurs : « Mode Absent · raccourci iPhone », une notification brève. */
 function showModeNotice(text) {
-  if (tab !== "devices") { toast(text, "status"); return; }
-  state.notice = text;
-  clearTimeout(noticeTimer);
-  noticeTimer = setTimeout(() => { state.notice = ""; scheduleRender(false); }, 6000);
+  toast(text);
 }
 
 /** Envoie une commande. Une tuile avec une commande en cours ignore un nouveau tap (ni double
- *  envoi, ni annulation par un double-tap) ; la tuile montre aussitôt l'effet attendu. */
+ *  envoi, ni annulation par un double-tap) ; la tuile montre aussitôt l'effet attendu. Liaison perdue :
+ *  les contrôles sont inertes (rien ne part, aucun message d'échec : la ligne d'alerte le dit déjà). */
 async function sendCommand(dev, kind, command, expectation) {
+  if (state.lostAt) return;
   const id = dev.id;
   const existing = expects.get(id);
   if (existing && (!existing.acked || Date.now() - existing.at < CLICK_GUARD_MS)) return;
@@ -215,7 +239,7 @@ async function sendCommand(dev, kind, command, expectation) {
     if (expects.get(id)?.req === e.req) { e.acked = true; settleExpect(id); }
   } catch (error) {
     if (expects.get(id)?.req === e.req) clearExpect(id);
-    if (error.code !== "unauthorized") toast("La commande n'a pas pu être envoyée.");
+    if (error.code !== "unauthorized") toast("Commande non envoyée.", { error: true, retry: () => sendCommand(dev, kind, command, expectation) });
   }
 }
 
@@ -260,116 +284,6 @@ const icon = (name, className = "ico") => {
   return node;
 };
 
-function tileElement(id) {
-  const b = document.createElement("button");
-  b.type = "button";
-  b.className = "tile";
-  b.dataset.id = id;
-  b.innerHTML = `<span class="icon"></span><span class="name"></span><span class="value"><span class="ico">${ICONS.blocked}</span><span class="vtext"></span></span><span class="small"></span>`;
-  return b;
-}
-
-function patchTile(b, dev, bridgeCount) {
-  const expect = expects.get(dev.id);
-  const live = expect && Date.now() - expect.at < EXPECT_TTL_MS ? expect : null;
-  const t = bridgeCount != null
-    ? { icon: ICONS.bridge, iconWarn: false, value: `${bridgeCount} appareil${bridgeCount > 1 ? "s" : ""}`, valueWarn: false, small: isStale(dev) ? { kind: "err", text: "injoignable" } : null, lit: false, dim: isStale(dev), action: "detail" }
-    : tileOf(dev, live);
-  // Injoignable : le mot prend la place de la valeur (orange, avec son icône), pas de seconde ligne.
-  const unreachable = t.small?.kind === "err";
-  const valueText = unreachable ? t.small.text : (t.value ?? "");
-  // Injoignable : « depuis 18:02 » dessous (d'après last_seen), rien si le serveur ne sait pas.
-  const since = unreachable && dev.status?.state === "unreachable" ? unreachableSince(dev) : null;
-  const small = unreachable ? (since ? { kind: "err", text: since } : null) : t.small;
-  b.classList.toggle("lit", t.lit);
-  b.classList.toggle("unreach", unreachable);
-  b.classList.toggle("pending", Boolean(live) && !live.acked);
-  b.dataset.action = t.action;
-  const ico = b.querySelector(".icon");
-  if (ico._html !== t.icon) { ico.innerHTML = t.icon; ico._html = t.icon; }
-  ico.classList.toggle("warn", t.iconWarn);
-  const nameEl = b.querySelector(".name");
-  nameEl.textContent = dev.info.name;
-  b.title = dev.info.name; // le nom complet, quand la ligne le coupe
-  b.querySelector(".vtext").textContent = valueText;
-  const value = b.querySelector(".value");
-  value.classList.toggle("warn", t.valueWarn);
-  value.classList.toggle("off", valueText === "Éteinte");
-  const note = b.querySelector(".small");
-  note.textContent = small?.text ?? "";
-  note.className = `small ${small?.kind ?? ""}`;
-  b.setAttribute("aria-label", [dev.info.name, valueText, small?.text].filter(Boolean).join(", "));
-}
-
-/** La carte d'état : la phrase de statusSummary (jumelle de protocol::status), puis « À jour à ».
- *  Un changement de mode venu d'ailleurs la remplace quelques secondes (« Mode Absent · raccourci iPhone »). */
-function patchStatus() {
-  const slot = $("#status-slot");
-  if (!slot) return;
-  slot.hidden = !state.loaded || Boolean(state.lostAt);
-  if (slot.hidden) return;
-  if (state.notice) {
-    if (slot._key !== `notice:${state.notice}`) {
-      slot._key = `notice:${state.notice}`;
-      const p = make("p", "notice");
-      p.setAttribute("role", "status");
-      p.append(icon("info"), make("span", "", state.notice));
-      slot.replaceChildren(p);
-    }
-    return;
-  }
-  const s = statusSummary(state.devices, state.cameras);
-  const key = JSON.stringify([s.title, s.detail, s.ok]);
-  if (slot._key !== key) {
-    slot._key = key;
-    const card = make("section", "card");
-    card.setAttribute("aria-label", "État de la maison");
-    const row = make("div", `state ${s.ok ? "ok" : "warn"}`);
-    row.setAttribute("role", "status");
-    const text = make("div");
-    text.append(make("div", "state-title", s.title), make("div", "state-detail", s.detail));
-    row.append(icon(s.ok ? "okCircle" : "alert"), text);
-    const time = make("div", "state-time");
-    time.id = "state-time";
-    text.appendChild(time);
-    card.appendChild(row);
-    slot.replaceChildren(card);
-  }
-  const time = $("#state-time");
-  if (time && state.updatedAt) time.textContent = `À jour à ${clockText(state.updatedAt)}`;
-}
-
-/** La carte « Présence » : qui est à la maison, qui n'y est pas, le mode (« automatique » quand
- *  l'interrupteur du serveur est allumé). Absente sans box reliée ni personne de connue. */
-function patchPresence() {
-  const slot = $("#presence-slot");
-  if (!slot) return;
-  const card = state.loaded && !state.lostAt ? presence.presenceCard(state.presence, state.mode) : null;
-  slot.hidden = !card;
-  if (!card) { slot._key = ""; return; }
-  const key = JSON.stringify(card);
-  if (slot._key === key) return;
-  slot._key = key;
-  const section = make("section", "card presence");
-  section.setAttribute("aria-label", "Présence à la maison");
-  const text = make("div", "presence-text");
-  text.appendChild(make("div", "presence-lead", card.lead));
-  if (card.away) text.appendChild(make("div", "presence-away", card.away));
-  text.appendChild(make("div", "presence-mode", card.mode));
-  if (card.note) text.appendChild(make("div", "presence-note", card.note));
-  const faces = make("div", "faces");
-  for (const p of card.people) {
-    const face = make("div", "face");
-    const dot = make("span", `avatar${p.home ? "" : " away"}`, p.initial);
-    dot.setAttribute("role", "img");
-    dot.setAttribute("aria-label", p.aria);
-    face.append(dot, make("span", "face-name", p.name));
-    faces.appendChild(face);
-  }
-  section.append(text, faces);
-  slot.replaceChildren(section);
-}
-
 let presenceTimer = null;
 /** Qui est à la maison : à l'ouverture, au retour de l'app, à chaque changement de mode et toutes les
  *  minutes (la box est relevée toutes les deux minutes). Un serveur plus ancien n'a pas la route :
@@ -389,27 +303,29 @@ function startPresence() {
   clearInterval(presenceTimer);
   loadPresence();
   loadWeather();
-  presenceTimer = setInterval(() => { if (!document.hidden) { loadPresence(); loadWeather(); } }, 60_000);
+  loadEnergy();
+  presenceTimer = setInterval(() => { if (!document.hidden) { loadPresence(); loadWeather(); loadEnergy(); } }, 60_000);
 }
 
-/** La carte « Dehors » de l'accueil : la météo de l'extension (Open-Meteo), absente tant que
- *  l'extension est éteinte ou sans relevé. Hors ligne, la dernière valeur reste avec son heure. */
-function patchWeather() {
-  const slot = $("#weather-slot");
-  if (!slot) return;
-  const card = state.loaded ? ext.weatherCard(state.weather) : null;
-  slot.hidden = !card;
-  if (!card) { slot._key = ""; return; }
-  const key = JSON.stringify(card);
-  if (slot._key === key) return;
-  slot._key = key;
-  const section = make("section", `card weather${card.stale ? " stale" : ""}`);
-  section.setAttribute("aria-label", card.aria);
-  section.append(make("div", "weather-title", card.place ? `Dehors · ${card.place}` : "Dehors"), make("div", "weather-line", card.line), make("div", "weather-note", card.note));
-  slot.replaceChildren(section);
+/** Les consommations (GET /api/energy), pour la tuile « Électricité » et la page Consommation. Elles ne
+ *  changent qu'une fois par jour : relues au plus toutes les 10 minutes, et à l'ouverture de la page. Un
+ *  serveur plus ancien n'a pas la route : rien à montrer, sans erreur. */
+let energyAt = 0;
+async function loadEnergy(force = false) {
+  if (!api.hasToken()) return;
+  if (!force && Date.now() - energyAt < 10 * 60_000) return;
+  energyAt = Date.now();
+  try {
+    state.energy = await api.request("GET", "/api/energy");
+  } catch (error) {
+    if (en.isMissingRoute(error)) state.energy = null;
+    else energyAt = 0; // réseau coupé : on réessaie au prochain tour, en gardant ce qu'on savait
+  }
+  scheduleRender(false);
+  if (energyUi.open) renderEnergySheet();
 }
 
-/** La météo extérieure (GET /api/weather) : en même temps que la présence. */
+/** La météo extérieure (GET /api/weather), pour l'étiquette du plan : en même temps que la présence. */
 async function loadWeather() {
   if (!api.hasToken()) return;
   try {
@@ -426,6 +342,8 @@ function stopPresence() {
   presenceTimer = null;
   state.presence = null;
   state.weather = null;
+  state.energy = null;
+  energyAt = 0;
   state.phones = null;
   closePhonePick();
 }
@@ -590,7 +508,8 @@ function openPhonePick(first) {
   $("#phone-pick").hidden = false;
   document.documentElement.classList.add("noscroll");
   renderPhonePick();
-  $("#pick-body").querySelector("input[type=radio]:checked, input[type=radio]")?.focus();
+  // Le focus va au titre (lu par le lecteur d'écran), pas sur un bouton radio : aucun choix n'est suggéré.
+  $("#pick-heading")?.focus();
 }
 
 function closePhonePick() {
@@ -600,77 +519,68 @@ function closePhonePick() {
   document.documentElement.classList.remove("noscroll");
 }
 
+/** La page « Lequel est votre téléphone ? » (maquette `Mob-Connexion-etats`) : grand titre, une phrase, la
+ *  liste des téléphones vus sur le Wi-Fi, « Actualiser la liste », « Plus tard » (première fois), puis le
+ *  bouton, toujours actif : sans choix, il demande de choisir (message sous la liste), il ne se grise pas. */
 function renderPhonePick() {
-  const t = presence.chooserTexts(pick.phones, pick.phones?.name ?? "");
+  const t = presence.chooserTexts(pick.phones);
   const list = presence.listWithMine(pick.phones);
   const body = $("#pick-body");
   const keep = body.scrollTop;
-  $("#pick-step").hidden = !pick.first;
   $("#pick-cancel").hidden = pick.first;
   body.replaceChildren();
-  const head = make("div");
-  head.append(make("h1", "pick-title", t.title), make("p", "pick-intro", t.intro));
-  const group = make("div", "pick-group");
-  group.setAttribute("role", "radiogroup");
-  group.setAttribute("aria-labelledby", "pick-list-title");
-  const choiceRow = (value, label, selected, className = "") => {
-    const row = make("label", `pick-row${selected ? " chosen" : ""} ${className}`.trim());
-    const input = make("input");
-    input.type = "radio";
-    input.name = "tel";
-    input.value = value;
-    input.checked = selected;
-    input.disabled = pick.busy;
-    input.addEventListener("change", () => { pick.choice = value; pick.error = ""; renderPhonePick(); });
-    row.appendChild(input);
-    return [row, input];
-  };
+  const heading = make("h1", "pick-title", t.title);
+  heading.id = "pick-heading";
+  heading.tabIndex = -1;
+  body.append(heading, make("p", "pick-intro", t.intro));
   if (list.length) {
-    const section = make("section", "pick-list");
-    const title = make("h2", "", t.listTitle);
-    title.id = "pick-list-title";
-    section.appendChild(title);
+    const group = make("div", "list pick-list");
+    group.setAttribute("role", "radiogroup");
+    group.setAttribute("aria-label", t.listTitle);
     for (const name of list) {
-      const selected = pick.choice === name.toLowerCase();
-      const [row] = choiceRow(name.toLowerCase(), name, selected);
-      row.append(icon("phone", "ico pick-ico"), make("span", "pick-name", name));
-      if (selected) row.appendChild(make("span", "pick-ok", "✓ choisi"));
-      section.appendChild(row);
+      const row = make("label", "row pick-row");
+      const input = make("input");
+      input.type = "radio";
+      input.name = "tel";
+      input.value = name.toLowerCase();
+      input.checked = pick.choice === name.toLowerCase();
+      input.disabled = pick.busy;
+      input.addEventListener("change", () => { pick.choice = input.value; pick.error = ""; renderPhonePick(); body.querySelector("input[type=radio]:checked")?.focus({ preventScroll: true }); });
+      row.append(input, make("span", "row-text", name));
+      if (input.checked) row.append(icon("check", "ico pick-check"));
+      group.appendChild(row);
     }
-    group.appendChild(section);
+    body.appendChild(group);
   } else {
     const empty = make("p", "pick-empty", t.empty);
     empty.setAttribute("role", "status");
-    empty.id = "pick-list-title";
-    group.appendChild(empty);
+    body.appendChild(empty);
   }
-  const refresh = make("button", "ghost pick-refresh", t.refresh);
+  const links = make("div", "pick-links");
+  const refresh = make("button", "ghost", t.refresh);
   refresh.type = "button";
   refresh.disabled = pick.busy;
   refresh.addEventListener("click", async () => { pick.busy = true; renderPhonePick(); await loadPhones(true); pick.busy = false; renderPhonePick(); });
-  (group.querySelector(".pick-list") ?? group).appendChild(refresh);
+  links.appendChild(refresh);
   if (pick.first) {
-    const [laterRow] = choiceRow("later", t.later, pick.choice === "later", "pick-later");
-    laterRow.appendChild(make("span", "pick-name", t.later));
-    group.appendChild(laterRow);
+    const later = make("button", "ghost", t.later);
+    later.type = "button";
+    later.addEventListener("click", () => { presence.writeLater(); closePhonePick(); });
+    links.appendChild(later);
   }
-  const why = make("section", "pick-why");
-  why.append(make("h2", "", t.whyTitle), make("p", "", t.why), make("p", "pick-privacy", t.privacy));
-  body.append(head, group);
+  body.appendChild(links);
   if (pick.error) { const e = make("p", "error", pick.error); e.setAttribute("role", "alert"); body.appendChild(e); }
-  body.appendChild(why);
   body.scrollTop = keep;
   const confirm = $("#pick-confirm");
-  const later = pick.choice === "later";
-  confirm.textContent = later ? "Continuer sans téléphone" : t.confirm;
-  confirm.disabled = pick.busy || !pick.choice || (pick.choice !== "later" && !list.some((n) => n.toLowerCase() === pick.choice));
+  confirm.textContent = t.confirm;
+  confirm.disabled = pick.busy;
 }
 
 async function confirmPhonePick() {
-  if (pick.busy || !pick.choice) return;
-  if (pick.choice === "later") {
-    presence.writeLater();
-    closePhonePick();
+  if (pick.busy) return;
+  if (!pick.choice || !presence.listWithMine(pick.phones).some((n) => n.toLowerCase() === pick.choice)) {
+    pick.error = "Choisissez d'abord un téléphone dans la liste.";
+    renderPhonePick();
     return;
   }
   const name = (presence.listWithMine(pick.phones).find((n) => n.toLowerCase() === pick.choice)) ?? pick.choice;
@@ -693,81 +603,335 @@ async function confirmPhonePick() {
   }
 }
 
-/** Les trois étapes de « Installer sur l'iPhone » : l'état vient des jetons (GET /api/tokens) et de
- *  l'abonnement de cet appareil aux notifications. `null` tant que les jetons ne sont pas connus. */
-function installSteps() {
-  if (!state.tokens) return null;
-  const modeDone = Boolean(tokenHere(state.tokens, "mode"));
-  const readDone = Boolean(tokenHere(state.tokens, "read"));
-  const steps = [
-    { done: modeDone, parts: ["Ajouter vos raccourcis : ", ["Je pars", "Je rentre", "Mode nuit", "Mode vacances"], "."], open: openWidgets },
-    { done: readDone, parts: ["Ajouter le ", ["widget"], " à l'écran d'accueil."], open: openWidgets },
-  ];
-  // Les notifications sont facultatives : la dernière étape n'apparaît qu'une fois les deux autres
-  // faites, et « Plus tard » la ferme pour de bon (c'est la seule étape qui reste). Un navigateur qui ne sait pas en recevoir n'a rien à y faire.
-  const support = push.pushSupport(pushEnv());
-  if (modeDone && readDone && !pushUi.mine && !push.readNotificationsDismissed() && support.reason !== "unsupported") {
-    steps.push({ done: false, optional: true, parts: ["Activer les ", ["notifications"], " sur cet iPhone (facultatif)."], open: openNotifications });
-  }
-  return steps;
+// ---- Maison : une tuile par pièce (maquettes Mob-Maison*, GABARIT-MOBILE.md « Tuile de pièce ») ------------
+
+/** L'interrupteur 51 × 31 : le vrai champ (transparent) et son dessin. Un geste ne bascule jamais la case : il
+ *  demande l'ordre (`onWant(true | false)`) et la case suit l'état de la maison, au rendu suivant. */
+function switchControl({ on, tone, label, disabled, key, onWant }) {
+  const input = make("input");
+  input.type = "checkbox";
+  input.setAttribute("role", "switch");
+  input.checked = on;
+  input.disabled = disabled;
+  input.dataset.focus = key;
+  input.setAttribute("aria-label", disabled ? `${label}, commande indisponible` : label);
+  input.addEventListener("change", () => {
+    const want = input.checked;
+    input.checked = !want;
+    onWant(want);
+  });
+  const track = make("span", `sw-track ${tone}`);
+  track.setAttribute("aria-hidden", "true");
+  track.appendChild(make("span", "sw-thumb"));
+  return [input, track];
 }
 
-function patchInstall() {
-  const slot = $("#install-slot");
-  if (!slot) return;
-  const env = pushEnv();
-  const wanted = push.showInstallCard(env.ua, env.touch, push.readInstallLater());
-  const steps = wanted && state.loaded && !state.lostAt ? installSteps() : null;
-  const current = steps?.findIndex((x) => !x.done) ?? -1;
-  slot.hidden = current < 0; // tout est fait : la carte disparaît
-  if (slot.hidden) { slot._key = null; return; }
-  const key = JSON.stringify(steps.map((x) => x.done));
-  if (slot._key === key) return;
-  slot._key = key;
-  const done = steps.filter((x) => x.done).length;
-  const card = make("section", "install");
-  card.setAttribute("aria-labelledby", "install-title");
-  const head = make("div", "install-head");
-  const h2 = make("h2", "", "Installer sur l'iPhone");
-  h2.id = "install-title";
-  head.append(h2, make("span", "install-step", `Étape ${done + 1} sur ${steps.length}`));
-  const bar = make("div", "progress");
-  bar.setAttribute("aria-hidden", "true");
-  steps.forEach((_, i) => bar.appendChild(make("span", i <= done ? "done" : "")));
-  const text = make("p");
-  for (const part of steps[current].parts) {
-    if (Array.isArray(part)) part.forEach((word, i) => { if (i > 0) text.append(i === part.length - 1 ? " et " : ", "); text.appendChild(make("strong", "", word)); });
-    else text.append(part);
-  }
-  const go = make("button", "link-button", "Continuer l'installation");
-  go.type = "button";
-  go.addEventListener("click", () => steps[current].open());
-  const later = make("button", "link-button", "Plus tard");
-  later.type = "button";
-  later.addEventListener("click", () => { if (steps[current].optional) push.writeNotificationsDismissed(); else push.writeInstallLater(); slot._key = null; slot.hidden = true; slot.replaceChildren(); });
-  const actions = make("div", "install-actions");
-  actions.append(go, later);
-  card.append(head, bar, text, actions);
-  slot.replaceChildren(card);
+/** Allumer ou couper : couper une prise demande d'abord confirmation (elle alimente parfois un frigo). */
+async function setPower(dev, want) {
+  if (state.lostAt) return;
+  if (needsCutConfirmation(dev, want) && !(await askConfirm(cutConfirmation(dev.info.name)))) return;
+  sendCommand(dev, "on-off", want ? "On" : "Off", { on: want });
 }
 
-function roomElement(key, title, note) {
-  const section = make("article", "room");
+/** Un lien vers la fiche d'un appareil : un vrai `<a>` (aucun bouton ni champ dedans). */
+function deviceLink(className, id, label) {
+  const a = make("a", className);
+  a.href = "#maison";
+  a.dataset.open = id;
+  a.dataset.focus = `open:${id}`;
+  a.setAttribute("aria-label", label);
+  return a;
+}
+
+/** Une lecture de capteur, nue : une icône et un texte (charte v2 : pas de pastille), cible de 44 pt de haut. */
+function pillElement(p) {
+  const a = deviceLink(`sensor${p.warn ? " warn" : ""}`, p.id, p.label);
+  a.append(icon(p.icon), document.createTextNode(p.text));
+  return a;
+}
+
+function rowElement(r, lost) {
+  const wrap = make("div", `drow${r.stale ? " stale" : ""}${r.pending ? " pending" : ""}`);
+  wrap.dataset.device = r.id;
+  const a = deviceLink(`drow-open${r.control ? "" : " solo"}`, r.id, r.label);
+  a.append(icon(r.icon, `ico drow-icon${r.tone ? ` ${r.tone}` : ""}`), make("span", "drow-name", r.name));
+  if (r.value || r.valueTail) {
+    const value = make("span", `drow-value${r.valueWarn ? " warn" : ""}`, r.value);
+    // « 19,3 °C · Pile faible » : la fin peut être en warn quand le début ne l'est pas.
+    if (r.valueTail) value.append(document.createTextNode(r.value ? " · " : ""), make("span", r.valueTail.warn ? "warn" : "", r.valueTail.text));
+    a.appendChild(value);
+  }
+  wrap.appendChild(a);
+  const c = r.control;
+  if (c?.type === "switch") {
+    const sw = make("label", "sw");
+    sw.append(...switchControl({
+      on: c.on, tone: c.tone, label: c.label, disabled: lost, key: `switch:${r.id}`,
+      onWant: (want) => { const dev = state.devices.get(r.id); if (dev) setPower(dev, want); },
+    }));
+    wrap.appendChild(sw);
+  } else if (c?.type === "cover") {
+    const b = make("button", "cover-btn");
+    b.type = "button";
+    b.disabled = lost;
+    b.dataset.focus = `cover:${r.id}`;
+    b.dataset.action = c.action;
+    b.setAttribute("aria-label", lost ? `${c.label}, commande indisponible` : c.label);
+    const face = make("span", "cover-face");
+    face.setAttribute("aria-hidden", "true");
+    face.appendChild(icon(c.icon));
+    b.appendChild(face);
+    b.addEventListener("click", () => { const dev = state.devices.get(r.id); if (dev) actOn(dev, c.action); });
+    wrap.appendChild(b);
+  }
+  return wrap;
+}
+
+function roomElement(key, title) {
+  const section = make("section", "room");
   section.dataset.room = key;
-  const head = make("div", "room-head");
-  head.appendChild(make("h3", "", title));
-  // La température moyenne de la pièce, juste à côté de son nom ; l'étage vient après.
-  const pill = make("span", "pill");
-  pill.hidden = true;
-  head.appendChild(pill);
-  if (note) head.appendChild(make("span", "note", note));
-  section.appendChild(head);
+  const heading = make("h2", "room-name", title);
+  heading.id = `room-${key.replace(/[^\w-]/g, "-")}`;
+  section.setAttribute("aria-labelledby", heading.id);
+  section._heading = heading;
   return section;
 }
 
+/** Remplit une tuile d'après son modèle (`roomModel` ou `bridgeRows`) ; elle n'est refaite que si son
+ *  contenu a changé, et le focus clavier y revient. */
+function fillRoom(section, title, model, lost) {
+  const sig = JSON.stringify([title, model, lost]);
+  if (section._sig === sig) return;
+  section._sig = sig;
+  const focus = section.contains(document.activeElement) ? document.activeElement.dataset.focus : null;
+  const head = make("div", "room-head");
+  section._heading.textContent = title;
+  head.appendChild(section._heading);
+  const pills = model.pills ?? [];
+  if (pills.length || model.temp) {
+    const cluster = make("div", "room-sensors");
+    for (const p of pills) cluster.appendChild(pillElement(p));
+    if (model.temp) {
+      const a = make("a", `sensor temp ${model.temp.tone}`);
+      a.href = "#temperatures";
+      a.dataset.goto = "temps";
+      a.dataset.focus = "temp";
+      a.setAttribute("aria-label", `${title}, ${model.temp.text.replace(/ /g, " ")} : voir les températures`);
+      a.textContent = model.temp.text;
+      cluster.appendChild(a);
+    }
+    head.appendChild(cluster);
+  }
+  section.replaceChildren(head, ...model.rows.map((r) => rowElement(r, lost)));
+  section.classList.toggle("lit", Boolean(model.lit));
+  section.classList.toggle("alert", Boolean(model.alert));
+  if (focus) [...section.querySelectorAll("[data-focus]")].find((n) => n.dataset.focus === focus)?.focus({ preventScroll: true });
+}
+
+const liveExpect = (id) => {
+  const e = expects.get(id);
+  return e && Date.now() - e.at < EXPECT_TTL_MS ? e : null;
+};
+
+// ---- Maison : l'ordre des pièces (mode Modifier à poignées, archi.md § 5 bis) ----------------------------
+// L'ordre est enregistré SUR L'APPAREIL (localStorage « ostal.rooms ») ; un stockage refusé laisse l'ordre en mémoire.
+const safeStorage = () => { try { return window.localStorage; } catch { return null; } };
+const roomOrder = { saved: loadRoomOrder(safeStorage()) };
+const roomEdit = { active: false, order: [], planKeys: [], titles: new Map(), drag: null, stale: false };
+
+/** Les boutons de la rangée de titre selon le mode : « Terminé » remplace le mode et « ⋯ » pendant l'édition. */
+function syncHeaderButtons() {
+  const editing = roomEdit.active && tab === "devices";
+  $("#rooms-done").hidden = !editing;
+  $("#settings-open").hidden = tab !== "devices" || editing;
+  modeChip.hidden = editing || !(state.loaded && state.hasMode);
+}
+
+function enterRoomEdit() {
+  if (roomEdit.active) return;
+  roomEdit.active = true;
+  roomEdit.order = roomOrder.saved ?? [];
+  syncHeaderButtons();
+  patchAlert();
+  structureDirty = true;
+  render();
+  $("#rooms-done").focus({ preventScroll: true });
+}
+
+function leaveRoomEdit({ focusLink = false } = {}) {
+  if (!roomEdit.active) return;
+  roomEdit.active = false;
+  roomEdit.drag = null;
+  syncHeaderButtons();
+  patchAlert();
+  structureDirty = true;
+  view._tab = null;
+  render();
+  if (focusLink) view.querySelector('[data-focus="edit-link"]')?.focus({ preventScroll: true });
+}
+
+/** Enregistre un nouvel ordre : en mémoire toujours, sur l'appareil si le stockage le veut ; l'ordre du plan
+ *  lui-même n'est pas enregistré (la clé disparaît : le plan, modifié sur le Mac, reste la référence). */
+function commitRoomOrder(order) {
+  roomEdit.order = order;
+  const differs = differsFromPlan(order, roomEdit.planKeys);
+  roomOrder.saved = differs ? order : null;
+  saveRoomOrder(safeStorage(), roomOrder.saved);
+}
+
+function resetRoomOrder() {
+  roomEdit.order = [...roomEdit.planKeys];
+  roomOrder.saved = null;
+  saveRoomOrder(safeStorage(), null);
+  announceRooms("Ordre du plan rétabli.");
+  structureDirty = true;
+  view._tab = null;
+  render();
+  $("#rooms-done").focus({ preventScroll: true });
+}
+
+function announceRooms(text) {
+  const live = view.querySelector("#rank-live");
+  if (live) live.textContent = text;
+}
+
+function syncResetButton(order = roomEdit.order) {
+  const button = view.querySelector("#rank-reset");
+  if (button) button.hidden = !differsFromPlan(order, roomEdit.planKeys);
+}
+
+function gripLabel(key, index, count) {
+  return `Déplacer ${roomEdit.titles.get(key)}, position ${index + 1} sur ${count}`;
+}
+
+/** La liste des pièces réduites à leur rangée : nom, poignée. Refaite seulement si l'ordre ou les noms changent,
+ *  et jamais pendant un glissement (l'état en direct de la maison ne le casse pas : il attend la fin). */
+function renderRoomEdit(planGroups) {
+  const rooms = planGroups.filter((g) => g.key !== "loose");
+  roomEdit.planKeys = rooms.map((g) => g.key);
+  roomEdit.titles = new Map(rooms.map((g) => [g.key, g.title]));
+  roomEdit.order = applyRoomOrder(roomEdit.planKeys, roomEdit.order);
+  if (roomEdit.drag) { roomEdit.stale = true; return; }
+  const signature = JSON.stringify(["edit", roomEdit.order, roomEdit.order.map((k) => roomEdit.titles.get(k))]);
+  if (view._tab === "devices-edit" && view._signature === signature) { syncResetButton(); return; }
+  const focus = view.contains(document.activeElement) ? document.activeElement.dataset.focus : null;
+  view._signature = signature;
+  view._tab = "devices-edit";
+  const list = make("ol", "rank-list");
+  list.id = "rank-list";
+  list.setAttribute("aria-label", "Ordre des pièces");
+  const count = roomEdit.order.length;
+  roomEdit.order.forEach((key, index) => {
+    const li = make("li", "rank");
+    li.dataset.key = key;
+    const grip = make("button", "grip");
+    grip.type = "button";
+    grip.dataset.focus = `grip:${key}`;
+    grip.setAttribute("aria-label", gripLabel(key, index, count));
+    grip.setAttribute("aria-pressed", "false");
+    grip.appendChild(icon("grip"));
+    grip.addEventListener("pointerdown", (e) => startGrab(e, li, grip));
+    grip.addEventListener("keydown", (e) => keyMove(e, key));
+    li.append(make("span", "rank-name", roomEdit.titles.get(key)), grip);
+    list.appendChild(li);
+  });
+  const reset = make("button", "room-edit-link", "Rétablir l'ordre du plan");
+  reset.id = "rank-reset";
+  reset.type = "button";
+  reset.hidden = !differsFromPlan(roomEdit.order, roomEdit.planKeys);
+  reset.addEventListener("click", resetRoomOrder);
+  const live = make("div", "sr-only");
+  live.id = "rank-live";
+  live.setAttribute("role", "status");
+  live.setAttribute("aria-live", "polite");
+  view.replaceChildren(list, reset, live);
+  if (focus) [...view.querySelectorAll("[data-focus]")].find((n) => n.dataset.focus === focus)?.focus({ preventScroll: true });
+}
+
+/** Au clavier : flèches haut et bas sur la poignée. */
+function keyMove(e, key) {
+  if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+  e.preventDefault();
+  const from = roomEdit.order.indexOf(key);
+  const to = from + (e.key === "ArrowUp" ? -1 : 1);
+  if (from < 0 || to < 0 || to >= roomEdit.order.length) return;
+  commitRoomOrder(moveItem(roomEdit.order, from, to));
+  view._signature = null;
+  renderRoomEdit(groups(state.devices, state.plan).groups);
+  announceRooms(positionText(roomEdit.titles.get(key), to, roomEdit.order.length));
+}
+
+/** Glisser par la poignée : la rangée saisie suit le doigt, les autres s'écartent (transformations seulement,
+ *  le DOM n'est refait qu'au relâchement : la saisie du pointeur ne se perd pas). */
+function startGrab(e, li, grip) {
+  if (roomEdit.drag || (e.pointerType === "mouse" && e.button !== 0)) return;
+  const list = li.parentElement;
+  const items = [...list.children];
+  const from = items.indexOf(li);
+  const rowH = li.getBoundingClientRect().height || 45;
+  const key = li.dataset.key;
+  const drag = { key, from, to: from, startY: e.clientY, rowH, items, grip, li };
+  roomEdit.drag = drag;
+  try { grip.setPointerCapture(e.pointerId); } catch { /* sans capture, les événements restent sur la poignée */ }
+  li.classList.add("grabbed");
+  grip.setAttribute("aria-pressed", "true");
+  e.preventDefault();
+  const move = (ev) => {
+    const max = (items.length - 1 - from) * rowH;
+    const dy = Math.max(-from * rowH, Math.min(max, ev.clientY - drag.startY));
+    li.style.transform = `translateY(${dy}px)`;
+    const to = Math.max(0, Math.min(items.length - 1, Math.round(from + dy / rowH)));
+    items.forEach((item, i) => {
+      if (item === li) return;
+      const shift = from < to && i > from && i <= to ? -rowH : from > to && i >= to && i < from ? rowH : 0;
+      item.style.transform = shift ? `translateY(${shift}px)` : "";
+    });
+    if (to !== drag.to) {
+      drag.to = to;
+      announceRooms(positionText(roomEdit.titles.get(key), to, items.length));
+    }
+    syncResetButton(moveItem(roomEdit.order, from, to));
+  };
+  const end = (ev) => {
+    grip.removeEventListener("pointermove", move);
+    grip.removeEventListener("pointerup", end);
+    grip.removeEventListener("pointercancel", end);
+    try { grip.releasePointerCapture(ev.pointerId); } catch { /* déjà relâchée */ }
+    const cancelled = ev.type === "pointercancel";
+    items.forEach((item) => { item.style.transform = ""; });
+    roomEdit.drag = null;
+    if (!cancelled && drag.to !== from) commitRoomOrder(moveItem(roomEdit.order, from, drag.to));
+    view._signature = null;
+    roomEdit.stale = false;
+    renderRoomEdit(groups(state.devices, state.plan).groups);
+    if (!cancelled && drag.to !== from) announceRooms(positionText(roomEdit.titles.get(key), drag.to, roomEdit.order.length));
+    view.querySelector(`[data-focus="grip:${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+    if (roomEdit.stale) { roomEdit.stale = false; scheduleRender(true); }
+  };
+  grip.addEventListener("pointermove", move);
+  grip.addEventListener("pointerup", end);
+  grip.addEventListener("pointercancel", end);
+}
+
+$("#rooms-done").addEventListener("click", () => leaveRoomEdit({ focusLink: true }));
+
+/** La page Maison. Rien avant la première pièce (ni état, ni présence, ni météo, ni « Installer », ni titre
+ *  « Pièces ») : la ligne d'alerte est posée par `patchAlert`, hors de `#view`. Seule exception, la demande
+ *  d'un agent d'IA qui attend l'accord d'une personne (rare, 5 minutes). Une tuile par pièce, dans l'ordre du
+ *  plan, puis « Sans pièce » et « Ponts ». */
 function renderDevices() {
   const layout = groups(state.devices, state.plan);
-  const signature = JSON.stringify([layout.groups.map((g) => [g.key, g.title, g.ids]), layout.bridges, state.devices.size === 0]);
+  if (roomEdit.active) {
+    renderRoomEdit(layout.groups);
+    if (sheetId) renderSheet();
+    return;
+  }
+  const planKeys = layout.groups.filter((g) => g.key !== "loose").map((g) => g.key);
+  roomEdit.planKeys = planKeys;
+  layout.groups = orderGroups(layout.groups, roomOrder.saved);
+  const hasRooms = (state.plan?.floors ?? []).some((f) => (f.rooms ?? []).length > 0);
+  const canReorder = planKeys.length >= 2;
+  const signature = JSON.stringify([layout.groups.map((g) => [g.key, g.title]), layout.bridges.length > 0, state.devices.size === 0, hasRooms, canReorder]);
   if (structureDirty || view._signature !== signature || view._tab !== "devices") {
     view._signature = signature;
     view._tab = "devices";
@@ -775,93 +939,172 @@ function renderDevices() {
     const requestsSlot = make("div");
     requestsSlot.id = "requests-slot";
     requestsSlot.hidden = true;
-    const status = make("div");
-    status.id = "status-slot";
-    const presenceSlot = make("div");
-    presenceSlot.id = "presence-slot";
-    presenceSlot.hidden = true;
-    const weatherSlot = make("div");
-    weatherSlot.id = "weather-slot";
-    weatherSlot.hidden = true;
-    const install = make("div");
-    install.id = "install-slot";
-    install.hidden = true;
-    const note = make("p", "view-note");
-    note.id = "rooms-note";
-    note.hidden = true;
-    view.append(requestsSlot, status, presenceSlot, weatherSlot, install, make("h2", "view-title", "Pièces"), note);
-    if (state.devices.size === 0) view.appendChild(make("p", "empty", state.loaded ? "Aucun appareil sur ce serveur. Ajoutez-en depuis l'app Ostal sur le Mac (« + Ajouter ») ; l'onglet Appareils d'Ostal Server explique comment." : "Chargement…"));
+    view.appendChild(requestsSlot);
+    if (state.devices.size === 0) view.appendChild(make("p", "empty", "Aucun appareil sur ce serveur. Ajoutez-en depuis l'app Ostal sur le Mac."));
+    else if (!hasRooms) view.appendChild(make("p", "room-note", "Dessinez le plan sur le Mac pour grouper par pièce."));
     const rooms = make("div", "rooms");
     rooms.id = "rooms";
     view.appendChild(rooms);
-    for (const g of layout.groups) {
-      const section = roomElement(g.key, g.title, g.note);
-      for (const id of g.ids) section.appendChild(tileElement(id));
-      rooms.appendChild(section);
-    }
+    for (const g of layout.groups) rooms.appendChild(roomElement(g.key, g.title));
     if (layout.bridges.length) {
-      // Les ponts forment un dernier bloc, comme une pièce.
-      const section = roomElement("bridges", "Ponts", null);
-      delete section.dataset.room;
+      const section = roomElement("bridges", "Ponts");
       section.classList.add("bridges");
-      for (const id of layout.bridges) { const t = tileElement(id); t.dataset.bridge = "1"; section.appendChild(t); }
       rooms.appendChild(section);
     }
-    if (state.loaded) {
-      const out = make("div", "section-title");
-      const notif = make("button", "ghost", "Notifications");
-      notif.id = "notifications";
-      const connections = make("button", "ghost", "Mes connexions");
-      connections.id = "connections";
-      const myAgents = make("button", "ghost", "Mes agents");
-      myAgents.id = "agents";
-      const myPhone = make("button", "ghost", "Mon téléphone");
-      myPhone.id = "my-phone";
-      myPhone.hidden = !state.phones?.linked;
-      const widgets = make("button", "ghost", "Widgets et raccourcis");
-      widgets.id = "widgets";
-      const extensions = make("button", "ghost", "Extensions");
-      extensions.id = "extensions";
-      const logout = make("button", "ghost", "Se déconnecter");
-      logout.id = "logout";
-      out.append(notif, connections, myAgents, myPhone, widgets, extensions, logout);
-      view.appendChild(out);
+    // La section « Électricité », « Gaz » ou « Énergie » (extensions Linky et Gaz) : en fin de liste, seulement quand elle a un relevé.
+    const energySlot = make("div");
+    energySlot.id = "energy-slot";
+    energySlot.hidden = true;
+    rooms.appendChild(energySlot);
+    if (canReorder) {
+      // La rangée-lien « Modifier l'ordre des pièces » : en fin de liste, seulement s'il y a au moins deux pièces.
+      const edit = make("button", "room-edit-link", "Modifier l'ordre des pièces");
+      edit.type = "button";
+      edit.dataset.focus = "edit-link";
+      edit.addEventListener("click", enterRoomEdit);
+      rooms.appendChild(edit);
     }
     structureDirty = false;
   }
-  for (const section of view.querySelectorAll(".room[data-room]")) {
-    const avg = layout.averages.get(section.dataset.room);
-    const pill = section.querySelector(".pill");
-    pill.hidden = avg == null;
-    if (avg != null) { pill.textContent = formatTemperature(avg); pill.className = `pill ${tempClass(avg)}`; }
-  }
-  for (const b of view.querySelectorAll(".tile")) {
-    const dev = state.devices.get(b.dataset.id);
-    if (!dev) continue;
-    const count = b.dataset.bridge
-      ? [...state.devices.values()].filter((o) => o.info.bridge?.node_id === dev.id).length
-      : null;
-    patchTile(b, dev, count);
-  }
-  // La pièce prend la teinte Lueur s'il y a une lampe allumée, la bordure orange s'il y a un appareil injoignable.
-  for (const section of view.querySelectorAll(".room")) {
-    section.classList.toggle("lit", Boolean(section.querySelector(".tile.lit")));
-    section.classList.toggle("alert", Boolean(section.querySelector(".tile.unreach")));
-  }
-  // La maison ne répond pas : les cartes restent, atténuées, avec l'heure de la dernière lecture.
   const lost = Boolean(state.lostAt);
-  $("#rooms")?.classList.toggle("stale", lost);
-  const note = $("#rooms-note");
-  if (note) {
-    note.hidden = !lost;
-    if (lost) note.textContent = `Dernières valeurs connues. Lu à ${clockText(state.updatedAt ?? state.lostAt)}.`;
+  for (const g of layout.groups) {
+    const section = view.querySelector(`.room[data-room="${CSS.escape(g.key)}"]`);
+    if (!section) continue;
+    const model = roomModel(g.ids, state.devices, { average: layout.averages.get(g.key) ?? null, named: g.key === "loose", expectOf: liveExpect, room: g.key === "loose" ? null : g.title });
+    fillRoom(section, g.title, model, lost);
   }
+  const bridges = view.querySelector(".room.bridges");
+  if (bridges) fillRoom(bridges, "Ponts", { pills: [], temp: null, rows: bridgeRows(layout.bridges, state.devices), lit: false, alert: layout.bridges.some((id) => state.devices.get(id)?.status?.state === "unreachable") }, lost);
   patchRequests();
-  patchStatus();
-  patchPresence();
-  patchWeather();
-  patchInstall();
+  patchEnergy();
   if (sheetId) renderSheet();
+}
+
+/** La section « Électricité » (ou « Gaz », ou « Énergie » pour les deux) de Maison : la bande d'en-tête
+ *  (aplat `surface`, 44) puis une rangée-lien par fluide (« Hier · 12,3 kWh », « Hier · 67,0 kWh (gaz) », 45)
+ *  qui ouvre la page Consommation sur ce fluide. Cachée sans relevé. */
+function patchEnergy() {
+  const slot = $("#energy-slot");
+  if (!slot) return;
+  const title = en.sectionTitle(state.energy);
+  const rows = en.tileRows(state.energy);
+  slot.hidden = !title || !rows.length;
+  const key = JSON.stringify([title, rows]);
+  if (slot._key === key) return;
+  slot._key = key;
+  if (slot.hidden) { slot.replaceChildren(); return; }
+  const section = make("section", "room energy");
+  const head = make("div", "room-head");
+  const h = make("h2", "room-name", title);
+  h.id = "room-energy";
+  section.setAttribute("aria-labelledby", h.id);
+  head.appendChild(h);
+  section.appendChild(head);
+  for (const model of rows) {
+    const row = make("button", "row energy-row");
+    row.type = "button";
+    row.dataset.focus = `energy-${model.fluid}`;
+    row.setAttribute("aria-label", model.aria);
+    row.append(make("span", "row-text", model.label), make("span", "row-value", model.value), icon("chevron", "ico chev"));
+    row.addEventListener("click", () => openEnergySheet(model.fluid));
+    section.appendChild(row);
+  }
+  slot.replaceChildren(section);
+}
+
+// ---- Page Consommation (feuille) ---------------------------------------------------------------------
+const energyUi = { open: false, period: "days", fluid: "electricity" };
+const ENERGY_PERIODS = [{ key: "days", label: "30 jours" }, { key: "months", label: "12 mois" }];
+const ENERGY_FLUIDS = [{ key: "electricity", label: "Électricité" }, { key: "gas", label: "Gaz" }];
+
+function openEnergySheet(fluid = "electricity") {
+  closeSheet();
+  energyUi.open = true;
+  energyUi.fluid = fluid;
+  $("#sheet-title").textContent = "Consommation";
+  renderEnergySheet();
+  showSheet("tall");
+  loadEnergy(true);
+}
+
+/** Une rangée de segments (`aria-pressed`) : `choices` [{ key, label }], `current`, `pick(key)`. */
+function segmentRow(label, choices, current, pick) {
+  const seg = make("div", "segment");
+  seg.setAttribute("role", "group");
+  seg.setAttribute("aria-label", label);
+  for (const c of choices) {
+    const b = make("button");
+    b.type = "button";
+    b.setAttribute("aria-pressed", String(current === c.key));
+    b.appendChild(make("span", "", c.label));
+    b.addEventListener("click", () => { if (current !== c.key) pick(c.key); });
+    seg.appendChild(b);
+  }
+  return seg;
+}
+
+function renderEnergySheet() {
+  const body = $("#sheet-body");
+  body.dataset.id = "energy";
+  const e = en.electricity(state.energy);
+  const g = en.gas(state.energy);
+  const stack = make("div", "stack energy-page");
+  if (!e && !g) {
+    stack.appendChild(make("p", "group-note", "Pas encore de relevé. Les extensions « Électricité (Linky) » et « Gaz (GRDF) » se règlent dans Ostal Server, sur le Mac."));
+    body.replaceChildren(stack);
+    return;
+  }
+  // Le fluide montré : celui demandé s'il a des relevés, sinon l'autre ; le choix seulement s'il y a les deux.
+  const fluid = energyUi.fluid === "gas" ? (g ? "gas" : "electricity") : (e ? "electricity" : "gas");
+  if (e && g) stack.appendChild(segmentRow("Énergie", ENERGY_FLUIDS, fluid, (k) => { energyUi.fluid = k; renderEnergySheet(); }));
+  const today = en.dateKey(new Date());
+  const months = energyUi.period === "months";
+  stack.appendChild(segmentRow("Période", ENERGY_PERIODS, energyUi.period, (k) => { energyUi.period = k; renderEnergySheet(); }));
+  const isGas = fluid === "gas";
+  const f = isGas ? g : e;
+  const name = isGas ? "gaz" : "électricité";
+  const bars = months ? en.monthBars(f.daily, 12, today) : en.dayBars(f.daily, 30, today);
+  const sum = en.total(bars);
+  const facts = make("div", "list");
+  const fact = (label, value) => {
+    const row = make("div", "row");
+    row.append(make("span", "row-text", label), make("span", "row-value", value));
+    return row;
+  };
+  if (isGas) {
+    const day = (d) => `${en.kwhText(d.kwh)}${Number.isFinite(d.m3) ? ` · ${en.m3Text(d.m3)}` : ""}`;
+    if (Number.isFinite(f.yesterday?.kwh)) facts.appendChild(fact("Hier", day(f.yesterday)));
+    else if (Number.isFinite(f.latest?.kwh)) facts.appendChild(fact(`Dernier jour relevé (${en.shortDay(f.latest.date)})`, day(f.latest)));
+    else facts.appendChild(fact("Hier", "pas encore relevé"));
+    const vol = en.volumeTotal(f.volume, bars);
+    const totalText = sum.count ? `${en.kwhText(sum.kwh)}${vol.count ? ` · ${en.m3Text(vol.m3)}` : ""}` : "—";
+    facts.appendChild(fact(months ? "Sur 12 mois" : "Sur 30 jours", totalText));
+  } else {
+    facts.appendChild(fact("Hier", f.yesterday ? en.kwhText(f.yesterday.kwh) : "pas encore relevé"));
+    facts.appendChild(fact(months ? "Sur 12 mois" : "Sur 30 jours", sum.count ? en.kwhText(sum.kwh) : "—"));
+  }
+  const chart = make("div", "chart-host");
+  chart.appendChild(barChart(bars, { ariaLabel: months ? `Consommation de ${name} par mois, sur 12 mois, en kWh` : `Consommation de ${name} par jour, sur 30 jours, en kWh` }));
+  stack.append(make("p", "group-title", months ? "kWh par mois" : "kWh par jour"), chart, facts);
+  if (!isGas) {
+    // La veille à la demi-heure, si la courbe est là.
+    const ykey = f.yesterday?.date;
+    const curve = ykey ? en.dayCurve(f.curve, ykey) : [];
+    if (curve.length) {
+      const start = en.fromKey(ykey);
+      start.setHours(0, 0, 0, 0);
+      const t0 = start.getTime() / 1000;
+      const host = make("div", "chart-host");
+      host.appendChild(lineChart([{ colorIndex: 1, points: curve }], t0, t0 + 86400, { width: 393, height: 160, ariaLabel: `Puissance moyenne par demi-heure, ${en.dayLabel(ykey)}, en kW` }));
+      stack.append(make("p", "group-title", `${en.dayLabel(ykey)}, kW par demi-heure`), host);
+    }
+  }
+  const note = isGas ? en.gasStateNote(f) : en.stateNote(f);
+  if (note) stack.appendChild(make("p", "group-note", note));
+  const at = Number.isFinite(f.last_ok) ? ` Dernier relevé à ${clockText(f.last_ok * 1000)}.` : "";
+  const source = isGas ? "Relevés du compteur Gazpar, lus dans l'espace client GRDF, avec 1 à 2 jours de retard." : "Relevés d'Enedis par Conso API, avec un jour de retard.";
+  stack.appendChild(make("p", "group-note", `${source}${at}`));
+  body.replaceChildren(stack);
 }
 
 // ---------------------------------------------------------------------------
@@ -887,7 +1130,7 @@ function stopTemps() {
   temps = null;
 }
 
-/** Les thermomètres (hors ponts), avec leur pièce et leur état actuel. */
+/** Les thermomètres (hors ponts), dans l'ordre du plan, avec leur pièce et leur état actuel. */
 function tempSensors() {
   const out = [];
   for (const g of groups(state.devices, state.plan).groups) {
@@ -896,29 +1139,32 @@ function tempSensors() {
       if (!d?.info.caps.temperature) continue;
       out.push({
         id, label: d.info.name, room: g.key === "loose" ? null : g.title,
-        stale: isStale(d), current: temperature(d), mode: d.mode,
+        stale: isStale(d), current: temperature(d), humidity: d.latest?.humidity?.value ?? null, mode: d.mode,
       });
     }
   }
   return out;
 }
 
+/** La rangée « À l'extérieur » : seulement si l'extension Météo fournit déjà une température. */
+const outsideNow = () => (state.loaded ? ext.outsideRow(state.weather) : null);
+
 function renderTemps() {
   const sensors = tempSensors();
-  const signature = JSON.stringify(sensors.map((s) => [s.id, s.label, s.room]));
+  const signature = JSON.stringify([sensors.map((s) => [s.id, s.label, s.room]), outsideNow() !== null]);
   if (view._tab === "temps" && temps && view._tempSignature === signature) { temps.refreshLive(); return; }
   stopTemps();
   view._tab = "temps";
   view._tempSignature = signature;
   view.replaceChildren();
   if (!sensors.length) {
-    const p = document.createElement("p");
-    p.className = "empty";
-    p.textContent = state.loaded ? "Aucun thermomètre sur ce serveur." : "Chargement…";
-    view.appendChild(p);
+    // Aucun thermomètre : un état vide au centre (le Mac sait en ajouter), pas de graphique.
+    const empty = make("div", "empty-state temps-empty");
+    empty.append(make("strong", "", "Aucun thermomètre"), make("p", "", "Ajoutez-en sur le Mac."));
+    view.appendChild(empty);
     return;
   }
-  temps = mountTemps(view, { request: api.request, getSensors: tempSensors });
+  temps = mountTemps(view, { request: api.request, getSensors: tempSensors, getOutside: outsideNow, getWeather: () => (state.loaded ? state.weather : null) });
 }
 
 // ---------------------------------------------------------------------------
@@ -941,10 +1187,9 @@ function renderPlan() {
       getPlan: () => state.plan,
       getDevices: () => state.devices,
       getCameras: () => state.cameras,
-      getWeather: () => (state.loaded ? ext.weatherCard(state.weather) : null),
       getExpect: (id) => expects.get(id) ?? null,
       get loaded() { return state.loaded; },
-      onOpenDevice: (id) => openDetail(id, "half"),
+      onOpenDevice: (id) => openDetail(id),
       onOpenCameras: () => selectTab("cameras"),
     });
   } else plan.update();
@@ -979,18 +1224,12 @@ function reconcileCams() {
   // Les vignettes à l'écran qui ne lisent pas de flux (pas de flux réduit, ou au-delà du plafond)
   // montrent l'image fixe du serveur, rafraîchie toutes les 20 s.
   const still = new Set(visible.filter((c) => !live.has(c)));
-  // Flux actif : le libellé « En direct » (ou « Image fixe · HH:MM ») sous le nom ; sinon le message au centre.
-  const showMsg = (c, st, stillImage) => {
-    c.msg.textContent = st.text;
-    c.msg.hidden = st.kind === "live";
-    c.state.textContent = st.kind !== "live" ? "" : stillImage ? `Image fixe · ${clockText(Date.now())} · Touchez pour ouvrir` : "En direct";
-  };
   for (const c of camCards) {
     if (live.has(c) && !c.player) {
       c.snap?.stop();
       players = players.filter((p) => p !== c.snap);
       c.snap = null;
-      c.player = createPlayer(c.cam.id, "sub", c.canvas, (st) => showMsg(c, st, false));
+      c.player = createPlayer(c.cam.id, "sub", c.canvas, (st) => showCamState(c, st));
       players.push(c.player);
     } else if (!live.has(c) && c.player) {
       c.player.stop();
@@ -998,26 +1237,72 @@ function reconcileCams() {
       c.player = null;
     }
     if (still.has(c) && !c.snap && !c.player) {
-      c.snap = createSnapshot(c.cam.id, c.canvas, (st) => showMsg(c, st, true));
+      c.snap = createSnapshot(c.cam.id, c.canvas, (st) => showCamState(c, st));
       players.push(c.snap);
     } else if (!still.has(c) && c.snap) {
       c.snap.stop();
       players = players.filter((p) => p !== c.snap);
       c.snap = null;
     }
-    if (!c.player && !c.snap) {
-      c.state.textContent = "";
-      c.msg.hidden = false;
-      c.msg.textContent = c.thumb ? "En attente…" : "Touchez pour ouvrir";
-    }
+    if (!c.player && !c.snap) idleCam(c);
   }
 }
 
+/** Le pied d'une vignette (nom, état en un mot, teinte) et son nom pour un lecteur d'écran ; la bordure
+ *  orange quand la caméra ne répond plus. */
+function paintFoot(el, capState, cam, foot, open) {
+  capState.textContent = foot.text;
+  capState.dataset.tone = foot.tone;
+  el.classList.toggle("warn", foot.tone === "warn");
+  const label = `${cam.name}, ${foot.text}`;
+  if (open) open.setAttribute("aria-label", `${label} : ouvrir en grand`);
+  else el.setAttribute("aria-label", label);
+}
+
+function syncFoot(c) {
+  paintFoot(c.el, c.state, c.cam, cameraFoot(c.cam, state.mode, { problem: c.problem, still: Boolean(c.snap && !c.player) }), c.open);
+}
+
+/** Un état du lecteur : le message du centre (Connexion…, Reconnexion…), le pied, et la ligne d'alerte
+ *  quand la vidéo n'est pas prise en charge ici. */
+function showCamState(c, st) {
+  const t = thumbState(st);
+  c.msg.textContent = t.center;
+  c.msg.hidden = t.center === "";
+  c.problem = t.problem;
+  syncFoot(c);
+  if (t.unsupported !== c.unsupported) { c.unsupported = t.unsupported; patchAlert(); }
+}
+
+/** Aucun lecteur n'est lancé (hors écran, ou en attente d'être vu) : seulement le pied. */
+function idleCam(c) {
+  c.msg.hidden = !c.thumb;
+  c.msg.textContent = c.thumb ? "Connexion…" : "";
+  syncFoot(c);
+}
+
+/** La ligne d'alerte de l'onglet Caméras : une caméra qui ne répond plus (« Voir › » la montre), sinon, une
+ *  fois, « Vidéo non prise en charge · iOS 17 requis ». */
+function cameraAlertNow() {
+  const down = cameraAlert(state.cameras, state.mode);
+  if (down) {
+    return {
+      ...down,
+      onActivate: () => document.querySelector(".cam.warn")?.scrollIntoView({ block: "center", behavior: reducedMotion() ? "auto" : "smooth" }),
+    };
+  }
+  if (state.cameras.length && (!webCodecsSupported() || camCards.some((c) => c.unsupported))) return { count: 0, ids: [], text: VIDEO_UNSUPPORTED, info: true };
+  return null;
+}
+
 // ---------------------------------------------------------------------------
-// Événements de détection (ticket n° 18), sous les caméras
+// Événements de détection (ticket n° 18) : une page de l'onglet Caméras (« ‹ Caméras », grand titre), des
+// rangées de 72 pt, « Afficher plus » après 20, et une feuille par événement.
 // ---------------------------------------------------------------------------
-const detections = { list: [], status: null, loaded: false, error: "", box: null, at: 0 };
+const PAGE_SIZE = 20;
+const detections = { list: [], status: null, loaded: false, error: "", at: 0, shown: PAGE_SIZE };
 const thumbs = createThumbCache();
+let camPage = "list"; // « list » : les vignettes ; « events » : la page des événements
 
 /** La liste n'est relue qu'à l'entrée dans l'onglet (au plus une fois par minute) ; ensuite, les
  *  événements `detection` du WebSocket la complètent. */
@@ -1032,83 +1317,97 @@ async function refreshDetections() {
     if (r === null) { detections.status = null; detections.error = "absent"; }
     else { detections.list = r.events ?? []; detections.status = r.detection ?? null; detections.error = ""; }
   } catch (error) {
-    detections.error = error?.detail || "Événements indisponibles pour l'instant";
+    detections.error = reasonOf(error, "Événements indisponibles pour l'instant");
   }
   detections.loaded = true;
-  if (tab === "cameras") renderDetections();
+  syncHeader();
+  if (tab === "cameras" && camPage === "events") renderEvents();
 }
 
-function renderDetections() {
-  const box = detections.box;
-  if (!box || !document.contains(box)) return;
-  box.replaceChildren();
-  if (detections.error === "absent") return; // serveur sans détection : rien à montrer
-  const h = document.createElement("h2");
-  h.className = "ev-title";
-  h.textContent = "Événements";
-  box.appendChild(h);
-  const st = detections.status;
-  if (st && !st.available) {
-    const p = document.createElement("p");
-    p.className = "ev-note";
-    p.textContent = `Détection ${st.engine || "désactivée"}.`;
-    box.appendChild(p);
-  } else if (st?.paused) {
-    const p = document.createElement("p");
-    p.className = "ev-note";
-    p.textContent = "Détection suspendue : le serveur est surchargé.";
-    box.appendChild(p);
+/** Le contenu de la rangée de titre selon la page : sur les Événements, « ‹ Caméras » puis le grand titre
+ *  (sans pastille de mode) ; sur Caméras, l'icône Événements (sauf serveur sans détection). */
+function syncHeader() {
+  const sub = tab === "cameras" && camPage === "events";
+  $("#topbar").classList.toggle("sub", sub);
+  if (sub) $("#topbar").classList.remove("collapsed");
+  $("#back-row").hidden = !sub;
+  $("#title").textContent = sub ? "Événements" : TITLES[tab];
+  $("#events-open").hidden = !(tab === "cameras" && !sub && detections.error !== "absent");
+}
+
+function showCamPage(page) {
+  camPage = page;
+  syncHeader();
+  view._tab = null;
+  window.scrollTo(0, 0);
+  render();
+  updateTitleFold();
+}
+$("#events-open").addEventListener("click", () => showCamPage("events"));
+$("#back-link").addEventListener("click", () => showCamPage("list"));
+
+/** « Personne · Garage », « aujourd'hui 14:05 » puis, seulement s'il est suspect ou critique, le niveau avec
+ *  son icône et son mot. */
+function eventRow(ev) {
+  const li = document.createElement("li");
+  const b = make("button", "ev");
+  b.type = "button";
+  b.dataset.event = ev.id;
+  const title = `${classesText(ev)} · ${ev.camera_name}`;
+  const level = visibleLevel(ev);
+  const when = `${whenText(ev.start)}${ev.in_progress ? " · en cours" : ""}`;
+  b.setAttribute("aria-label", [classesText(ev), ev.camera_name, when, level].filter(Boolean).join(", "));
+  // La capture, ou à défaut le pictogramme de la classe, sur un fond sombre.
+  const thumb = make("span", "thumb");
+  thumb.setAttribute("aria-hidden", "true");
+  const pic = make("span", "ico");
+  pic.innerHTML = eventIcon(ev.classes);
+  const canvas = document.createElement("canvas");
+  canvas.width = 160; canvas.height = 90;
+  canvas.hidden = true;
+  thumb.append(pic, canvas);
+  const text = make("span", "ev-text");
+  const meta = make("span", "ev-when", when);
+  if (level) {
+    meta.append(" · ");
+    const mark = make("span", `ev-level niv-${ev.niveau}`);
+    mark.append(icon(ev.niveau === 1 ? "alert" : "errorX"), level);
+    meta.appendChild(mark);
   }
-  if (detections.error) {
-    const p = document.createElement("p");
-    p.className = "ev-note";
-    p.textContent = detections.error;
-    box.appendChild(p);
-  }
+  text.append(make("strong", "", title), meta);
+  b.append(thumb, text, icon("chevron", "ico chev"));
+  b.addEventListener("click", () => openEvent(ev));
+  li.appendChild(b);
+  thumbs.draw(ev.id, canvas).then((ok) => { if (ok) canvas.hidden = false; });
+  return li;
+}
+
+function renderEvents() {
+  view._tab = "events";
+  stopPlayers();
+  view.replaceChildren();
+  maybeRefreshDetections();
+  if (detections.error && detections.error !== "absent") view.appendChild(make("p", "group-note error", detections.error));
+  if (detections.status?.paused) view.appendChild(make("p", "group-note", "Détection suspendue : le serveur est surchargé."));
   if (!detections.list.length) {
-    const p = document.createElement("p");
-    p.className = "empty";
-    p.textContent = detections.loaded ? "Aucun événement ces 7 derniers jours." : "Chargement…";
-    box.appendChild(p);
+    if (!detections.loaded) { view.appendChild(make("p", "empty", "Chargement…")); return; }
+    const empty = make("div", "empty-state");
+    empty.append(make("strong", "", "Aucun événement"), make("p", "", "Ces 7 derniers jours."));
+    view.appendChild(empty);
     return;
   }
   thumbs.newRender();
-  const ul = document.createElement("ul");
-  ul.className = "ev-list";
-  for (const ev of detections.list) {
-    const li = document.createElement("li");
-    const b = document.createElement("button");
+  const ul = make("ul", "list ev-list");
+  for (const ev of detections.list.slice(0, detections.shown)) ul.appendChild(eventRow(ev));
+  if (detections.list.length > detections.shown) {
+    const more = make("li");
+    const b = make("button", "ev-more", "Afficher plus");
     b.type = "button";
-    b.className = "ev";
-    b.dataset.event = ev.id;
-    // La capture, ou à défaut le pictogramme de la classe, sur un fond sombre.
-    const thumb = make("span", "thumb");
-    thumb.setAttribute("aria-hidden", "true");
-    const pic = make("span", "ico");
-    pic.innerHTML = eventIcon(ev.classes);
-    thumb.appendChild(pic);
-    const canvas = document.createElement("canvas");
-    canvas.width = 160; canvas.height = 90;
-    canvas.hidden = true;
-    thumb.appendChild(canvas);
-    const text = make("span", "ev-text");
-    text.appendChild(make("strong", "", `${classesText(ev)} · ${ev.camera_name}${ev.in_progress ? " · en cours" : ""}`));
-    text.appendChild(make("span", "", whenText(ev.start)));
-    if (ev.description) text.appendChild(make("span", "ev-desc", descriptionText(ev)));
-    const level = niveauLabel(ev.niveau);
-    if (level) {
-      // Le niveau a toujours son mot et son icône : « normal », « suspect » (orange), « critique » (rouge).
-      const row = make("span", `ev-level niv-${ev.niveau}`);
-      row.append(icon(ev.niveau === 0 ? "okCircle" : ev.niveau === 1 ? "alert" : "errorX"), level);
-      text.appendChild(row);
-    }
-    b.append(thumb, text);
-    b.addEventListener("click", () => openEvent(ev));
-    li.appendChild(b);
-    ul.appendChild(li);
-    thumbs.draw(ev.id, canvas).then((ok) => { if (ok) canvas.hidden = false; });
+    b.addEventListener("click", () => { detections.shown += PAGE_SIZE; renderEvents(); });
+    more.appendChild(b);
+    ul.appendChild(more);
   }
-  box.appendChild(ul);
+  view.appendChild(ul);
 }
 
 let releaseClip = null;
@@ -1130,7 +1429,7 @@ function openEvent(ev) {
     const desc = document.createElement("p");
     desc.className = `ev-description${niveauLabel(ev.niveau) ? ` niv-${ev.niveau}` : ""}`;
     const niveau = niveauLabel(ev.niveau);
-    desc.textContent = niveau ? `${descriptionText(ev)} (menace : ${niveau})` : descriptionText(ev);
+    desc.textContent = niveau && ev.niveau > 0 ? `${descriptionText(ev)} (menace : ${niveau})` : descriptionText(ev);
     body.append(desc);
   }
   thumbs.draw(ev.id, shot).then((ok) => { if (!ok) shot.hidden = true; });
@@ -1143,6 +1442,7 @@ function openEvent(ev) {
     video.hidden = true;
     const load = document.createElement("button");
     load.type = "button";
+    load.className = "btn";
     load.textContent = "Lire le clip";
     load.addEventListener("click", async () => {
       load.disabled = true;
@@ -1166,81 +1466,75 @@ function openEvent(ev) {
   del.className = "btn danger-btn";
   del.textContent = "Supprimer l'événement";
   del.addEventListener("click", async () => {
-    if (!await askConfirm({ title: "Supprimer cet événement ?", text: "Sa capture et son clip seront supprimés aussi.", action: "Supprimer" })) return;
+    const text = `${classesText(ev)} · ${ev.camera_name}, ${whenText(ev.start)}. La capture et le clip sont effacés.`;
+    if (!await askConfirm({ title: "Supprimer l'événement ?", text, action: "Supprimer l'événement" })) return;
     try {
       await deleteEvent(ev.id);
       detections.list = detections.list.filter((x) => x.id !== ev.id);
       thumbs.forget(ev.id);
       closeSheet();
-      renderDetections();
+      if (tab === "cameras" && camPage === "events") renderEvents();
     } catch (error) {
-      del.textContent = error?.detail ? `Suppression impossible : ${error.detail}` : "Suppression impossible";
+      del.textContent = error?.detail ? `Suppression impossible : ${reasonOf(error)}` : "Suppression impossible";
     }
   });
   body.appendChild(del);
   showSheet();
 }
 
+// ---------------------------------------------------------------------------
+// Caméras : une vignette 16:9 pleine largeur par caméra, le nom et l'état (En direct, Surveillance, Arrêtée,
+// Ne répond plus) au pied ; un toucher l'ouvre en grand.
+// ---------------------------------------------------------------------------
 function renderCameras() {
   view._tab = "cameras";
   stopPlayers();
   view.replaceChildren();
-  if (!webCodecsSupported()) {
-    const b = document.createElement("p");
-    b.className = "banner";
-    b.textContent = "Ce navigateur ne sait pas décoder la vidéo (WebCodecs). Sur iPhone et iPad, il faut iOS 17 ou plus récent.";
-    view.appendChild(b);
-  }
-  detections.box = document.createElement("section");
-  detections.box.className = "events";
-  detections.box.setAttribute("aria-label", "Événements de détection");
   maybeRefreshDetections();
   if (!state.cameras.length) {
-    const p = document.createElement("p");
-    p.className = "empty";
-    p.textContent = state.loaded ? "Aucune caméra sur ce serveur." : "Chargement…";
-    view.appendChild(p);
-    view.appendChild(detections.box);
+    const empty = make("div", "empty-state");
+    empty.append(make("strong", "", "Aucune caméra"), make("p", "", "Ajoutez-en sur le Mac."));
+    view.appendChild(empty);
+    patchAlert();
     return;
   }
-  const grid = document.createElement("div");
-  grid.className = "cams";
+  const grid = make("div", "cams");
+  const canPlay = webCodecsSupported();
   for (const cam of state.cameras) {
-    const el = document.createElement("div");
-    el.className = "cam";
+    const el = make("div", "cam");
     el.dataset.camera = cam.id;
     const canvas = document.createElement("canvas");
-    const msg = document.createElement("div");
-    msg.className = "msg";
-    const cap = document.createElement("div");
-    cap.className = "cap";
-    const capName = document.createElement("strong");
-    capName.textContent = cam.name;
-    const capState = document.createElement("span");
-    capState.className = "cap-state";
-    cap.append(capName, capState);
+    const msg = make("div", "msg");
+    msg.hidden = true;
+    const cap = make("div", "cap");
+    cap.setAttribute("aria-hidden", "true");
+    const capState = make("span", "cap-state");
+    cap.append(make("strong", "", cam.name), capState);
     el.append(canvas, msg, cap);
     grid.appendChild(el);
-    // Éteinte dans le mode actuel : ni flux ni image fixe (le serveur les refuserait).
-    if (cameraOff(cam, state.mode)) { msg.textContent = offText(state.mode); continue; }
-    const online = cam.status?.state === "online";
-    if (!online) { msg.textContent = cam.status?.state === "unreachable" ? "Caméra injoignable" : "Vérification…"; continue; }
-    if (!webCodecsSupported()) { msg.textContent = "Vidéo non prise en charge"; continue; }
-    // Lisible : une icône « plein écran » en surimpression, et toute la vignette est cliquable.
-    const fs = document.createElement("button");
-    fs.type = "button";
-    fs.className = "cam-fs";
-    fs.setAttribute("aria-label", `${cam.name} : plein écran`);
-    fs.innerHTML = ICONS.fullscreenEnter;
-    el.appendChild(fs);
+    // Seule une caméra qui répond, dans un mode où elle est en service, et que ce navigateur sait lire, s'ouvre.
+    const playable = !cameraOff(cam, state.mode) && cam.status?.state === "online" && canPlay;
+    if (!playable) {
+      el.setAttribute("role", "group");
+      paintFoot(el, capState, cam, cameraFoot(cam, state.mode), null);
+      continue;
+    }
     el.classList.add("ok");
+    const open = make("button", "cam-open");
+    open.type = "button";
+    // « ‹ Caméras » : visible seulement en grand (retour aux vignettes).
+    const fs = make("button", "cam-fs");
+    fs.type = "button";
+    fs.setAttribute("aria-label", "Retour aux caméras");
+    fs.append(icon("chevronBack"), "Caméras");
+    el.append(open, fs);
     const thumb = Boolean(cam.has_sub_stream);
-    msg.textContent = thumb ? "En attente…" : "Touchez pour ouvrir";
-    camCards.push({ el, cam, canvas, msg, state: capState, fs, playable: true, thumb, player: null, snap: null, visible: false });
+    const c = { el, cam, canvas, msg, state: capState, open, fs, playable: true, thumb, problem: false, unsupported: false, player: null, snap: null, visible: false };
+    camCards.push(c);
+    idleCam(c);
   }
   view.appendChild(grid);
-  view.appendChild(detections.box);
-  renderDetections();
+  patchAlert();
   if (!camCards.length || !api.hasToken()) return;
 
   // Seules les vignettes à l'écran sont lues.
@@ -1298,11 +1592,9 @@ function enterFull(id) {
   fullCam = full;
   reconcileCams(); // les vignettes s'arrêtent, le flux principal prend la place
   card.el.classList.add("full");
-  card.fs.innerHTML = ICONS.fullscreenExit;
-  card.fs.setAttribute("aria-label", `${card.cam.name} : quitter le plein écran`);
   card.msg.hidden = false;
   card.msg.textContent = "Connexion…";
-  full.player = createPlayer(card.cam.id, "main", card.canvas, (s) => { card.msg.textContent = s.text; card.msg.hidden = s.kind === "live"; });
+  full.player = createPlayer(card.cam.id, "main", card.canvas, (s) => showCamState(card, s));
   if (pending) pending.catch(() => { if (fullCam === full) useCssFullscreen(full); });
   else useCssFullscreen(full);
   try { history.pushState({ fullCamera: id }, ""); full.pushed = true; } catch { /* sans historique : Échap et le bouton restent */ }
@@ -1319,17 +1611,14 @@ function exitFull() {
   card.el.classList.remove("full", "cssfull");
   setBackgroundInert(card.el, false);
   document.documentElement.classList.remove("noscroll");
-  card.fs.innerHTML = ICONS.fullscreenEnter;
-  card.fs.setAttribute("aria-label", `${card.cam.name} : plein écran`);
-  // Retour au flux réduit (ou au message d'attente pour une caméra sans flux réduit).
-  card.msg.hidden = false;
-  card.msg.textContent = card.thumb ? "En attente…" : "Touchez pour ouvrir";
+  // Retour au flux réduit (ou au pied seul pour une caméra sans flux réduit).
+  idleCam(card);
   if (full.pushed && history.state?.fullCamera !== undefined) history.back();
   if (camsDirty && tab === "cameras") {
     camsDirty = false;
     renderCameras();
     view._camSignature = camSignature();
-  } else if (document.contains(card.el)) { reconcileCams(); card.fs.focus({ preventScroll: true }); }
+  } else if (document.contains(card.el)) { reconcileCams(); card.open.focus({ preventScroll: true }); }
 }
 
 function onFullscreenChange() {
@@ -1345,37 +1634,52 @@ window.addEventListener("popstate", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Feuille de détail
+// Feuille générique : une carte posée en bas, à la hauteur de son contenu (plafonnée : au-delà, le
+// contenu défile dans la feuille). Poignée, titre, « Fermer ». Elle se ferme par « Fermer », par le
+// voile, par Échap, ou en la tirant vers le bas par la poignée ou la barre de titre. Le fond devient
+// inerte et le focus reste dans la feuille, puis revient à ce qui l'a ouverte. Contenus : la fiche d'un
+// appareil (LOT 3), un événement de caméra, le mode, Réglages et ses pages.
 // ---------------------------------------------------------------------------
 let sheetId = null;
 let sheetOpener = null;
+const sheetEl = $("#sheet");
 
-/** Affiche la feuille : le fond devient inerte (ni focus ni lecteur d'écran), le focus entre
- *  dans la feuille et reviendra à l'élément qui l'a ouverte à la fermeture. */
-function showSheet(size = "") {
-  if ($("#sheet").hidden) sheetOpener = document.activeElement;
-  $("#sheet").classList.toggle("half", size === "half"); // la feuille à demi ouverte (appareil touché sur le plan)
-  $("#sheet").classList.toggle("tall", size === "tall"); // Widgets et raccourcis, Notifications : presque tout l'écran
-  $("#sheet").scrollTop = 0;
-  $("#sheet").hidden = false;
+/** Affiche la feuille. `size` : « tall » pour les pages de Réglages (presque tout l'écran), sinon à la
+ *  hauteur du contenu. */
+function showSheet(size = "", kind = "") {
+  if (sheetEl.hidden) sheetOpener = document.activeElement;
+  sheetEl.classList.toggle("fiche", kind === "fiche"); // la fiche d'un appareil : barre de titre aux cotes de Mob-Fiche-*
+  sheetEl.classList.toggle("settings", settingsUi.open); // la poignée de Réglages est d'un point plus courte (maquettes)
+  sheetEl.classList.remove("settling");
+  sheetEl.style.removeProperty("transform");
+  $("#sheet-back").hidden = !settingsUi.open || settingsUi.page === "root";
+  $("#sheet-body").scrollTop = 0;
+  sheetEl.hidden = false;
   $("#sheet-backdrop").hidden = false;
   $("#app").inert = true;
-  $("#sheet").setAttribute("tabindex", "-1");
+  sheetEl.setAttribute("tabindex", "-1");
   $("#sheet-close").focus();
 }
+
 function closeSheet() {
   releaseClip?.();
   releaseClip = null;
-  const wasOpen = !$("#sheet").hidden;
-  $("#sheet").hidden = true;
+  const wasOpen = !sheetEl.hidden;
+  sheetEl.hidden = true;
   $("#sheet-backdrop").hidden = true;
   $("#app").inert = false;
+  delete $("#sheet-body").dataset.id;
   sheetId = null;
   pushUi.open = false;
   modeUi.open = false;
   connUi.open = false;
   extUi.open = false;
-  closeAgents();
+  energyUi.open = false;
+  widgetsUi.open = false;
+  extUi.page = null;
+  settingsUi.open = false;
+  settingsUi.page = "root";
+  settingsUi.rows = null;
   if (wasOpen) {
     const target = sheetOpener;
     sheetOpener = null;
@@ -1383,134 +1687,206 @@ function closeSheet() {
   }
 }
 
-function openDetail(id, size = "") {
+/** Tirer la feuille vers le bas : elle suit le doigt ; lâchée assez bas ou assez vite, elle se ferme,
+ *  sinon elle remonte. Seuls la poignée et la barre de titre tirent (le contenu garde son défilement). */
+function enableSheetDrag() {
+  let drag = null;
+  const settle = () => { sheetEl.classList.add("settling"); sheetEl.style.removeProperty("transform"); };
+  for (const handle of [$("#sheet-grab"), $("#sheet-bar")]) {
+    handle.addEventListener("pointerdown", (e) => {
+      if (e.button > 0 || e.target.closest("button")) return;
+      drag = { id: e.pointerId, y: e.clientY, at: e.timeStamp, dy: 0 };
+      handle.setPointerCapture?.(e.pointerId);
+      sheetEl.classList.remove("settling");
+    });
+    handle.addEventListener("pointermove", (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      drag.dy = Math.max(0, e.clientY - drag.y);
+      sheetEl.style.transform = `translateY(${drag.dy}px)`;
+    });
+    const end = (cancelled) => (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const { dy, at } = drag;
+      drag = null;
+      const speed = dy / Math.max(1, e.timeStamp - at); // px par ms
+      if (!cancelled && (dy > Math.min(140, sheetEl.offsetHeight / 3) || (dy > 24 && speed > 0.6))) closeSheet();
+      else settle();
+    };
+    handle.addEventListener("pointerup", end(false));
+    handle.addEventListener("pointercancel", end(true));
+  }
+}
+enableSheetDrag();
+
+function openDetail(id) {
   if (!state.devices.has(id)) return;
   sheetId = id;
+  techOpen = false;
   renderSheet(true);
-  showSheet(size);
+  showSheet("", "fiche");
 }
 
-function button(label, onClick, active) {
-  const b = document.createElement("button");
-  b.type = "button";
-  b.textContent = label;
-  if (active) b.classList.add("active");
-  b.addEventListener("click", onClick);
-  return b;
-}
+let techOpen = false; // « Informations techniques » dépliées dans la fiche ouverte
 
-/** Le texte de la fiche : la grande valeur, et sous elle la pièce et ce qui se passe. */
-function sheetTexts(dev, t) {
-  const err = t.small?.kind === "err";
-  const parts = [groupTitle(dev.id)];
-  if (dev.cover_motion === "opening") parts.push("Ouverture en cours");
-  else if (dev.cover_motion === "closing") parts.push("Fermeture en cours");
-  if (t.small && !err) parts.push(dev.info.caps.temperature && !t.lowBattery ? `Humidité ${t.small.text}` : t.small.text);
-  return {
-    value: err ? t.small.text : (t.value ?? ""),
-    warn: err || t.valueWarn,
-    lit: t.lit,
-    sub: parts.filter(Boolean).join(" · "),
+const chevronEnd = (name) => icon(name, "ico card-chev");
+
+/** La courbe 24 h d'un thermomètre (361 × 140) : le dessin seul, à la largeur réelle de la feuille (marqueur carré 8 × 8, sans mise à l'échelle). */
+function sparkElement(spark, label) {
+  const NS = "http://www.w3.org/2000/svg";
+  const at = (tag, attrs, text) => {
+    const n = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+    if (text !== undefined) n.textContent = text;
+    return n;
   };
+  const svg = at("svg", { class: "spark", viewBox: `0 0 ${spark.w} ${spark.h}`, role: "img", "aria-label": label });
+  for (const y of [spark.top, spark.bottom]) svg.appendChild(at("line", { class: "spark-grid", x1: 0, y1: y, x2: spark.w, y2: y }));
+  svg.append(
+    at("path", { class: "spark-line", d: spark.d }),
+    at("rect", { class: "spark-dot", x: spark.last.x - 4, y: spark.last.y - 4, width: 8, height: 8 }),
+    at("text", { class: "spark-text", x: spark.margin, y: spark.top - 7 }, `max ${temperatureText(spark.hi)}`),
+    at("text", { class: "spark-text", x: spark.margin, y: spark.bottom + 16 }, `min ${temperatureText(spark.lo)}`),
+    at("text", { class: "spark-text", x: spark.margin, y: spark.h - 5 }, "il y a 24 h"),
+    at("text", { class: "spark-text", x: spark.w - spark.margin, y: spark.h - 5, "text-anchor": "end" }, "maintenant"),
+  );
+  return svg;
 }
 
+/** La place de la courbe : réservée tout de suite (la feuille ne saute pas), dessinée dès que l'historique arrive. */
+function sparkSlot(dev) {
+  const slot = make("div", "spark-slot");
+  const id = dev.id;
+  const draw = (points) => {
+    const end = Math.floor(Date.now() / 1000);
+    const width = Math.round(slot.clientWidth) || 393; // la largeur réelle : le marqueur reste un carré de 8 × 8, rien ne se met à l'échelle
+    const spark = sparkline(points, end - 86400, end, { w: width });
+    if (!spark) { slot.appendChild(make("p", "spark-empty", "Pas encore d'historique.")); return; }
+    const label = `Courbe de la température sur 24 heures, de ${temperatureText(spark.lo).replace(/ /g, " ")} à ${temperatureText(spark.hi).replace(/ /g, " ")}, ${temperatureText(spark.now).replace(/ /g, " ")} à présent`;
+    slot.appendChild(sparkElement(spark, label));
+  };
+  loadHistory(id).then((points) => { if (slot.isConnected && sheetId === id) draw(points); })
+    .catch(() => { if (slot.isConnected) slot.appendChild(make("p", "spark-empty", "Historique indisponible.")); });
+  return slot;
+}
+
+/** « Vérifier maintenant » : demande au serveur de rejoindre l'appareil tout de suite. */
+async function recheck(dev, button) {
+  button.disabled = true;
+  button.textContent = "Vérification…";
+  try {
+    await api.request("POST", `/api/devices/${dev.id}/retry`);
+  } catch (error) {
+    if (error.code !== "unauthorized") toast(reasonOf(error, "Vérification non lancée."), { error: true });
+  }
+  setTimeout(() => {
+    if (!button.isConnected) return;
+    button.disabled = Boolean(state.lostAt);
+    button.textContent = "Vérifier maintenant";
+  }, 8000);
+}
+
+/** La fiche d'un appareil, en feuille à la hauteur de son contenu (maquettes Mob-Fiche-*). Elle n'est refaite
+ *  que si ce qu'elle dit a changé ; `rebuild` force. */
 function renderSheet(rebuild) {
   const dev = state.devices.get(sheetId);
   if (!dev) { closeSheet(); return; }
-  const t = tileOf(dev, null);
-  const texts = sheetTexts(dev, t);
-  $("#sheet-title").textContent = dev.info.name;
-  const body = $("#sheet-body");
-  if (!rebuild && body.dataset.id === dev.id) {
-    // Mise à jour en place : la valeur et l'état des boutons, sans refaire la feuille.
-    const v = body.querySelector(".sheet-value");
-    v.textContent = texts.value;
-    v.hidden = texts.value === "";
-    v.classList.toggle("warn", texts.warn);
-    v.classList.toggle("lit", texts.lit);
-    body.querySelector(".sheet-sub").textContent = texts.sub;
-    for (const b of body.querySelectorAll("[data-power]")) b.setAttribute("aria-pressed", String((t.lit || isOn(dev) === true) === (b.dataset.power === "on")));
-    return;
-  }
-  body.dataset.id = dev.id;
-  const frag = document.createDocumentFragment();
-  const value = document.createElement("div");
-  value.className = `sheet-value${texts.warn ? " warn" : ""}${texts.lit ? " lit" : ""}`;
-  value.textContent = texts.value;
-  value.hidden = texts.value === "";
-  const sub = document.createElement("div");
-  sub.className = "muted sheet-sub";
-  sub.textContent = texts.sub;
-  frag.append(value, sub);
-
-  const caps = dev.info.caps;
-  const controls = document.createElement("div");
-  controls.className = "controls";
-  controls.setAttribute("role", "group");
-  controls.setAttribute("aria-label", `Commandes de ${dev.info.name}`);
-  const stale = isStale(dev);
-  if (caps.on_off && !stale) {
-    const on = button("Allumer", () => sendCommand(dev, "on-off", "On", { on: true }));
-    const off = button("Éteindre", () => sendCommand(dev, "on-off", "Off", { on: false }));
-    on.dataset.power = "on";
-    off.dataset.power = "off";
-    for (const b of [on, off]) b.setAttribute("aria-pressed", String((isOn(dev) === true) === (b.dataset.power === "on")));
-    controls.append(on, off);
-  }
-  if (caps.cover && !stale) {
-    controls.append(button("Ouvrir", () => sendCommand(dev, "cover", "Open", coverExpect(dev, "opening"))));
-    // Un volet RTS (Somfy) ne s'arrête pas en route : ouvrir et fermer seulement.
-    if (!isAssumedCover(dev)) controls.append(button("Arrêter", () => sendCommand(dev, "cover", "Stop", { motion: "stopped" })));
-    controls.append(button("Fermer", () => sendCommand(dev, "cover", "Close", coverExpect(dev, "closing"))));
-  }
-  if (controls.children.length) frag.appendChild(controls);
-
-  if (caps.temperature) {
-    const plot = document.createElement("div");
-    frag.appendChild(plot);
-    const end = Math.floor(Date.now() / 1000);
-    const id = dev.id;
-    loadHistory(id).then((points) => {
-      if (sheetId !== id) return;
-      const series = [{ colorIndex: 1, points: points.map((p) => ({ at: p.at, value: p.value })) }];
-      const range = rangeOf(series);
-      if (range) {
-        const r = document.createElement("div");
-        r.className = "range muted";
-        r.textContent = `min ${formatTemperature(range.lo)} · max ${formatTemperature(range.hi)} · 24 h`;
-        plot.appendChild(r);
-      }
-      plot.appendChild(lineChart(series, end - 86400, end));
-    }).catch(() => { plot.className = "w-note"; plot.textContent = "Historique indisponible."; });
-  }
-
-  const details = document.createElement("details");
-  const summary = document.createElement("summary");
-  summary.textContent = "Informations techniques";
-  const dl = document.createElement("dl");
-  dl.className = "tech";
-  const rows = [
-    ["Pièce", groupTitle(dev.id)],
-    ["Type", (dev.info.device_types ?? []).join(", ") || null],
-    ["Fabricant", dev.info.vendor], ["Produit", dev.info.product],
-    ["Nœud", dev.id],
-    ["Liaison", dev.status?.state === "online" ? "joignable" : dev.status?.state === "connecting" ? "connexion…" : "injoignable"],
-    ["Dernière communication", dev.last_seen ? new Date(dev.last_seen * 1000).toLocaleString("fr-FR") : null],
-    ["Pile", dev.latest.battery ? `${Math.round(dev.latest.battery.value)} %${batteryLow(dev) ? " (faible)" : ""}` : batteryLow(dev) ? "faible" : null],
-    ["Puissance", dev.latest.power ? watts(dev.latest.power.value) : null],
-    ["Position", position(dev) != null ? `${Math.round(position(dev))} %` : null],
-  ];
-  for (const [k, v] of rows) {
-    if (v == null || v === "") continue;
-    const dt = document.createElement("dt"); dt.textContent = k;
-    const dd = document.createElement("dd"); dd.textContent = v;
-    dl.append(dt, dd);
-  }
-  details.append(summary, dl);
-  frag.appendChild(details);
   const via = dev.info.bridge && state.devices.get(dev.info.bridge.node_id);
-  if (via) frag.appendChild(make("p", "w-note", `Exposé par ${via.info.name}.`));
+  const m = sheetModel(dev, { room: groupTitle(dev.id), expect: liveExpect(dev.id), bridge: via?.info.name ?? null, whole: wholeOutage(state.devices) });
+  const lost = Boolean(state.lostAt);
+  const body = $("#sheet-body");
+  $("#sheet-title").textContent = dev.info.name;
+  const sig = JSON.stringify([m, lost, techOpen]);
+  if (!rebuild && body.dataset.id === dev.id && body._sig === sig) return;
+  const focus = body.contains(document.activeElement) ? document.activeElement.dataset.focus : null;
+  body.dataset.id = dev.id;
+  body._sig = sig;
+  const frag = document.createDocumentFragment();
+
+  // Groupe 1 : la grande valeur (34/700), avec à droite l'interrupteur (lampe) ou « Pile faible » (capteur), puis la ligne 2.
+  const group = make("div", "sheet-group");
+  const head = make("div", `sheet-head${m.switch ? " with-switch" : ""}`);
+  if (m.head.icon) head.appendChild(icon(m.head.icon, "ico head-icon"));
+  head.appendChild(make("p", `sheet-value${m.head.warn ? " warn" : ""}${m.head.lit ? " lit" : ""}`, m.head.text));
+  if (m.switch) {
+    const sw = make("label", "sw sw-fiche");
+    sw.append(...switchControl({ on: m.switch.on, tone: m.switch.tone, label: m.switch.label, disabled: lost, key: "switch", onWant: (want) => setPower(dev, want) }));
+    head.appendChild(sw);
+  }
+  if (m.pill) {
+    const pill = make("span", "sheet-pill");
+    pill.append(icon("rowBattery"), document.createTextNode(m.pill.text));
+    head.appendChild(pill);
+  }
+  group.appendChild(head);
+  if (m.sub) group.appendChild(make("p", "sheet-sub", m.sub));
+  frag.appendChild(group);
+
+  // Un appareil qui ne répond plus : la cause probable, puis l'action (bouton principal collé aux bords).
+  if (m.cause) frag.appendChild(make("p", "sheet-cause", m.cause));
+  if (m.button) {
+    const b = make("button", "primary sheet-primary", m.button.label);
+    b.type = "button";
+    b.disabled = lost;
+    b.dataset.focus = "recheck";
+    b.addEventListener("click", () => recheck(dev, b));
+    frag.appendChild(b);
+    if (lost) frag.appendChild(make("p", "why", "Modifiable quand la maison répond."));
+  }
+
+  if (m.buttons) {
+    const row = make("div", "sheet-actions");
+    row.setAttribute("role", "group");
+    row.setAttribute("aria-label", `Commandes de ${dev.info.name}`);
+    for (const a of m.buttons) {
+      const b = make("button", "sheet-btn");
+      b.type = "button";
+      b.disabled = lost;
+      b.dataset.focus = a.action;
+      b.append(icon(a.icon), document.createTextNode(a.label));
+      b.addEventListener("click", () => actOn(dev, a.action));
+      row.appendChild(b);
+    }
+    frag.appendChild(row);
+    if (m.note) frag.appendChild(make("p", "sheet-note", m.note));
+  }
+
+  if (m.card) {
+    // Toute la rangée est le `label` de l'interrupteur.
+    const row = make("label", "sheet-row top sw-row");
+    row.appendChild(make("span", "", m.card.label));
+    row.append(...switchControl({ on: m.card.on, tone: m.card.tone, label: m.card.ariaLabel, disabled: lost, key: "switch", onWant: (want) => setPower(dev, want) }));
+    frag.appendChild(row);
+  }
+
+  if (m.chart) frag.appendChild(sparkSlot(dev));
+
+  // Les rangées de fin : « Voir toutes les températures » (thermomètre), la bande d'aplat de 8, puis « Informations techniques ».
+  if (m.link) {
+    const link = make("a", "sheet-row top");
+    link.href = "#temperatures";
+    link.dataset.focus = "temps";
+    link.append(make("span", "", "Voir toutes les températures"), chevronEnd("chevRight"));
+    link.addEventListener("click", (e) => { e.preventDefault(); closeSheet(); selectTab("temps"); });
+    frag.appendChild(link);
+  }
+  const band = make("div", "sheet-band");
+  band.setAttribute("aria-hidden", "true");
+  frag.appendChild(band);
+  const tech = make("button", "sheet-row");
+  tech.type = "button";
+  tech.dataset.focus = "tech";
+  tech.setAttribute("aria-expanded", String(techOpen));
+  tech.append(make("span", "", "Informations techniques"), chevronEnd(techOpen ? "chevUp" : "chevDown"));
+  tech.addEventListener("click", () => { techOpen = !techOpen; renderSheet(true); });
+  frag.appendChild(tech);
+  if (techOpen) {
+    const dl = make("dl", "tech");
+    for (const [k, v] of m.tech) dl.append(make("dt", "", k), make("dd", "", v));
+    frag.appendChild(dl);
+  }
+  if (m.bridge) frag.appendChild(make("p", "sheet-note", `Exposé par ${m.bridge}.`));
   body.replaceChildren(frag);
+  if (focus) [...body.querySelectorAll("[data-focus]")].find((n) => n.dataset.focus === focus)?.focus({ preventScroll: true });
 }
 
 function groupTitle(id) {
@@ -1518,8 +1894,158 @@ function groupTitle(id) {
 }
 
 // ---------------------------------------------------------------------------
-// Notifications web push (ticket n° 17) : réglages dans une feuille
+// Réglages : une feuille en liste groupée derrière « ⋯ » (Maison), deux groupes sans titre, puis des
+// pages qui s'empilent DANS la même feuille (« ‹ Retour »). Chaque page a son identifiant
+// (`#sheet-body[data-id]`) et son drapeau `xUi.open` : une réponse qui arrive après qu'on a quitté la
+// page ne repeint jamais la page d'à côté.
 // ---------------------------------------------------------------------------
+const settingsUi = { open: false, page: "root", rows: null };
+const PAGE_TITLES = { notifications: "Notifications", widgets: "Raccourcis et widget", extensions: "Extensions", account: "Compte" };
+
+/** Une rangée de liste groupée (44 pt) : le texte, la valeur à droite, le chevron. Un `<button>` : elle
+ *  ouvre une page ou agit. */
+function listRow({ id, label, value = "", onClick, danger = false, chevron = true }) {
+  const row = make("button", `row${danger ? " danger" : ""}`);
+  row.type = "button";
+  if (id) row.id = id;
+  row.append(make("span", "row-text", label));
+  if (!danger) row.appendChild(make("span", "row-value", value));
+  if (chevron) row.appendChild(icon("chevron", "ico chev"));
+  row.addEventListener("click", onClick);
+  return row;
+}
+
+/** Une rangée « libellé + interrupteur » (51 × 31) : le vrai champ est transparent, dessus. */
+function switchRow(label, checked, onChange, { disabled = false } = {}) {
+  const row = make("label", "row");
+  const input = make("input");
+  input.type = "checkbox";
+  input.setAttribute("role", "switch");
+  input.checked = checked;
+  input.disabled = disabled;
+  input.addEventListener("change", () => onChange(input.checked, input));
+  const sw = make("span", "toggle");
+  sw.append(input, make("span", "track"));
+  row.append(make("span", "row-text", label), sw);
+  return row;
+}
+
+/** Une rangée « case + libellé » (24 pt). */
+function checkRow(label, checked, onChange, { disabled = false } = {}) {
+  const row = make("label", "row check");
+  const input = make("input");
+  input.type = "checkbox";
+  input.checked = checked;
+  input.disabled = disabled;
+  input.addEventListener("change", () => onChange(input.checked, input));
+  const box = make("span", "cb");
+  box.append(input, make("span", "box"));
+  row.append(box, make("span", "row-text", label));
+  return row;
+}
+
+function openSettings() {
+  closeSheet();
+  settingsUi.open = true;
+  settingsUi.page = "root";
+  renderSettings();
+  showSheet();
+  loadSettingsValues();
+}
+
+/** Les valeurs des rangées (Activées, Installés, 1 active, 2 connexions…) viennent de quatre routes ;
+ *  elles arrivent en tâche de fond et se posent sur place, sans refaire la liste. */
+function loadSettingsValues() {
+  loadPushState();
+  loadConnections();
+  loadExtensions();
+  refreshTokens();
+}
+
+function renderSettings() {
+  const page = settingsUi.page;
+  $("#sheet-back").hidden = page === "root";
+  $("#sheet-title").textContent = PAGE_TITLES[page] ?? "Réglages";
+  $("#sheet-body").scrollTop = 0;
+  if (page === "notifications") renderPush();
+  else if (page === "widgets") renderWidgets();
+  else if (page === "extensions") renderExtensions();
+  else if (page === "account") renderAccount();
+  else renderSettingsRoot();
+}
+
+function goPage(page) {
+  const from = settingsUi.page;
+  settingsUi.page = page;
+  pushUi.open = page === "notifications";
+  widgetsUi.open = page === "widgets";
+  extUi.open = page === "extensions";
+  connUi.open = page === "account";
+  extUi.page = null;
+  extUi.error = "";
+  widgetsUi.message = "";
+  widgetsUi.error = "";
+  renderSettings();
+  if (page === "root") ($(`#row-${from}`) ?? $("#sheet-close")).focus();
+  else $("#sheet-back").focus();
+  if (page === "notifications") { pushUi.message = ""; pushUi.error = ""; loadPushState(); }
+  else if (page === "widgets") refreshTokens();
+  else if (page === "extensions") loadExtensions();
+  else if (page === "account") loadConnections();
+}
+
+/** « ‹ Retour » : d'une page d'extension vers la liste, sinon vers Réglages. */
+function backPage() {
+  if (settingsUi.page === "extensions" && extUi.page) {
+    extUi.page = null;
+    extUi.error = "";
+    renderExtensions();
+    $("#sheet-back").focus();
+    return;
+  }
+  goPage("root");
+}
+
+function renderSettingsRoot() {
+  const body = $("#sheet-body");
+  body.dataset.id = "settings";
+  const rows = {};
+  settingsUi.rows = rows;
+  const first = make("div", "list");
+  const add = (list, key, label, onClick) => { rows[key] = listRow({ id: `row-${key}`, label, onClick }); list.appendChild(rows[key]); };
+  add(first, "notifications", "Notifications", () => goPage("notifications"));
+  add(first, "phone", "Mon téléphone", () => { closeSheet(); loadPhones().then(() => openPhonePick(false)); });
+  add(first, "widgets", "Raccourcis et widget", () => goPage("widgets"));
+  add(first, "extensions", "Extensions", () => goPage("extensions"));
+  const second = make("div", "list");
+  add(second, "account", "Compte", () => goPage("account"));
+  second.appendChild(listRow({ id: "row-logout", label: "Se déconnecter", danger: true, chevron: false, onClick: confirmLogout }));
+  const stack = make("div", "stack");
+  stack.append(first, second, make("p", "sheet-foot", "Agents d'IA, journal et plan : dans l'app de bureau."));
+  body.replaceChildren(stack);
+  refreshSettingsRoot();
+}
+
+function refreshSettingsRoot() {
+  const rows = settingsUi.rows;
+  if (!settingsUi.open || settingsUi.page !== "root" || !rows) return;
+  const set = (key, value) => { rows[key].querySelector(".row-value").textContent = value; };
+  set("notifications", push.notificationsValue(pushUi.status, Boolean(pushUi.mine)));
+  rows.phone.hidden = !state.phones?.linked; // sans box reliée, il n'y a rien à choisir
+  set("phone", presence.phoneValue(state.phones));
+  set("widgets", widgetsValue(state.tokens));
+  set("extensions", ext.activeValue(extUi.list));
+  rows.account.querySelector(".row-text").textContent = api.account() || "Compte";
+  set("account", countValue(connUi.list));
+}
+
+async function confirmLogout() {
+  if (!await askConfirm({ title: "Se déconnecter ?", text: "Il faudra saisir de nouveau l'identifiant et le mot de passe.", action: "Se déconnecter" })) return;
+  await api.logout();
+  showLogin();
+}
+
+// ---- Notifications (web push, ticket n° 17) ---------------------------------------------------------
 const pushUi = { open: false, registration: null, status: null, mine: null, message: "", busy: false, error: "" };
 
 function pushEnv() {
@@ -1535,7 +2061,7 @@ function pushEnv() {
 }
 
 /** Sans attente : la demande de permission doit rester la première attente du toucher
- *  (Safari). L'inscription du service worker est chargée à l'ouverture de la feuille. */
+ *  (Safari). L'inscription du service worker est chargée à l'ouverture de la page. */
 function pushDeps() {
   if (!pushUi.registration) throw new Error("Service worker indisponible : rechargez l'app et réessayez.");
   return {
@@ -1572,16 +2098,9 @@ async function syncPush() {
   } catch { /* serveur ancien ou injoignable : réessayé au prochain démarrage */ }
 }
 
-/** Ouvre la feuille : la clé du serveur et l'abonnement de cet appareil sont chargés d'abord
- *  (la demande de permission doit être la première attente du toucher « Activer »). */
-async function openNotifications() {
-  closeSheet();
-  pushUi.open = true;
-  $("#sheet-title").textContent = "Notifications";
-  pushUi.message = "";
-  pushUi.error = "";
-  renderPush();
-  showSheet("tall");
+/** La clé du serveur et l'abonnement de cet appareil, chargés avant tout toucher sur « Autoriser » (la
+ *  demande de permission doit être la première attente de ce toucher, exigence de Safari). */
+async function loadPushState() {
   try {
     pushUi.status = await api.request("GET", "/api/push");
     const support = push.pushSupport(pushEnv());
@@ -1590,443 +2109,12 @@ async function openNotifications() {
       ? await push.currentSubscription(pushDeps()).catch(() => null)
       : null;
     if (pushUi.mine) pushUi.status = await api.request("GET", "/api/push");
+    pushUi.error = "";
   } catch (error) {
-    pushUi.error = error?.status === 404 ? "Ce serveur ne gère pas encore les notifications : mettez-le à jour." : (error?.detail || "Réglages indisponibles pour l'instant.");
+    pushUi.error = error?.status === 404 ? "Ce serveur ne gère pas encore les notifications : mettez-le à jour." : reasonOf(error, "Réglages indisponibles pour l'instant.");
   }
   if (pushUi.open) renderPush();
-}
-
-// ---------------------------------------------------------------------------
-// Mes connexions : les téléphones et ordinateurs où le compte est ouvert (GET
-// /api/me/installations), avec « Couper ». La connexion de cet appareil n'a pas de bouton.
-// ---------------------------------------------------------------------------
-const connUi = { open: false, list: null, error: "", busy: false };
-
-async function openConnections() {
-  closeSheet();
-  connUi.open = true;
-  connUi.list = null;
-  connUi.error = "";
-  $("#sheet-title").textContent = "Mes connexions";
-  renderConnections();
-  showSheet("tall");
-  await loadConnections();
-}
-
-async function loadConnections() {
-  try {
-    connUi.list = (await api.request("GET", "/api/me/installations")).connections;
-    connUi.error = "";
-  } catch (error) {
-    connUi.error = error?.status === 404
-      ? "Ce serveur ne gère pas encore les connexions : mettez-le à jour."
-      : (error?.detail || "Liste indisponible pour l'instant.");
-  }
-  if (connUi.open) renderConnections();
-}
-
-const THIS_DEVICE = { iphone: "Cet iPhone", ipad: "Cet iPad", android: "Ce téléphone", computer: "Cet ordinateur" };
-
-async function cutConnection(c) {
-  const text = "Elle se ferme tout de suite, et les raccourcis et le widget installés depuis elle cessent de marcher. Ce téléphone ou cet ordinateur devra se reconnecter avec son identifiant et son mot de passe.";
-  if (!await askConfirm({ title: "Couper cette connexion ?", text, action: "Couper" })) return;
-  connUi.busy = true;
-  connUi.error = "";
-  renderConnections();
-  try {
-    await api.request("DELETE", `/api/me/installations/${encodeURIComponent(c.id)}`);
-  } catch (error) {
-    // Déjà coupée (404) : la liste relue le montre. Le reste est dit.
-    if (error?.status !== 404) connUi.error = error?.detail || "Échec, réessayez.";
-  } finally {
-    connUi.busy = false;
-  }
-  await loadConnections();
-}
-
-function renderConnections() {
-  const body = $("#sheet-body");
-  body.dataset.id = "connections";
-  body.replaceChildren();
-  const account = api.account();
-  if (account) body.appendChild(make("p", "conn-account", `Compte : ${account}`));
-  body.appendChild(make("p", "ev-note", "Les téléphones et ordinateurs où votre compte est ouvert. Couper une connexion la ferme tout de suite, et les raccourcis et le widget installés depuis elle cessent de marcher : ce téléphone ou cet ordinateur devra se reconnecter avec son identifiant et son mot de passe."));
-  if (connUi.error) body.appendChild(make("p", "error", connUi.error));
-  if (!connUi.list) { if (!connUi.error) body.appendChild(make("p", "w-note", "Chargement…")); return; }
-  body.appendChild(make("h3", "", "Ouvertes sur votre compte"));
-  if (!connUi.list.length) body.appendChild(make("p", "w-note", "Aucune connexion ouverte pour l'instant."));
-  const ul = make("ul", "conn-list");
-  for (const c of sortConnections(connUi.list)) {
-    const li = make("li", "conn");
-    const who = make("div", "who");
-    who.appendChild(make("strong", "", c.name));
-    who.appendChild(make("span", "", `${kindLabel(c)} · Dernier accès : ${lastSeenLabel(c.last_seen)}`));
-    who.appendChild(make("span", "", `Où : ${viaLabel(c.via)}`));
-    li.appendChild(who);
-    if (c.current) {
-      li.appendChild(make("span", "conn-here", `✓ ${THIS_DEVICE[c.device] ?? "Cet appareil"}`));
-    } else {
-      const cut = make("button", "btn", "Couper");
-      cut.type = "button";
-      cut.setAttribute("aria-label", `Couper ${c.name}`);
-      cut.disabled = connUi.busy;
-      cut.addEventListener("click", () => cutConnection(c));
-      li.appendChild(cut);
-    }
-    ul.appendChild(li);
-  }
-  body.appendChild(ul);
-}
-
-// ---------------------------------------------------------------------------
-// Extensions : fonctions facultatives du serveur, toutes éteintes par défaut (GET /api/extensions).
-// **En lecture seule** : elles s'activent et se règlent seulement dans Ostal Server, sur le Mac (le
-// serveur refuse tout réglage par l'API). La liste avec l'état de chaque extension, puis une page
-// par extension : ce qui sort, l'état en une phrase et la ligne qui renvoie au Mac. Tout est écrit
-// en `textContent`.
-// ---------------------------------------------------------------------------
-const extUi = { open: false, list: null, error: "", page: null };
-
-async function openExtensions() {
-  closeSheet();
-  extUi.open = true;
-  extUi.list = null;
-  extUi.error = "";
-  extUi.page = null;
-  renderExtensions();
-  showSheet("tall");
-  await loadExtensions();
-}
-
-async function loadExtensions() {
-  try {
-    extUi.list = (await api.request("GET", "/api/extensions")).extensions;
-    extUi.error = "";
-  } catch (error) {
-    extUi.error = ext.errorText(error);
-  }
-  if (extUi.open) renderExtensions();
-}
-
-function renderWeatherPage(body, view) {
-  body.appendChild(make("p", "", ext.weatherStatusText(view)));
-}
-
-function renderSomfyPage(body, view) {
-  const note = (text, cls = "w-note") => body.appendChild(make("p", cls, text));
-  body.appendChild(make("p", "", ext.somfyStatusText(view)));
-  const lastError = ext.somfyLastError(view);
-  if (lastError) note(`Dernier ordre non transmis : ${lastError}`, "error");
-  note("Les volets se pilotent depuis leurs tuiles et le plan : ouvrir et fermer seulement. Un volet RTS ne renvoie pas son état : Ostal affiche le dernier ordre qu'il lui a donné, pas l'état réel. Si vous bougez le volet à la télécommande, Ostal ne le sait pas.");
-}
-
-function renderBboxPage(body, view) {
-  body.appendChild(make("p", "", ext.bboxStatusText(view)));
-  body.appendChild(make("p", "w-note", "Ostal lit seulement la liste des appareils connectés à la box (leurs noms, jamais leurs adresses) : c'est ce qui dit quels téléphones sont à la maison. Il ne modifie rien sur la box. Chaque personne associe ensuite son téléphone dans « Mon téléphone »."));
-}
-
-function renderExtensions() {
-  const body = $("#sheet-body");
-  body.dataset.id = "extensions";
-  body.replaceChildren();
-  const note = (text, cls = "w-note") => body.appendChild(make("p", cls, text));
-  const page = extUi.page ? (extUi.list ?? []).find((e) => e.id === extUi.page) : null;
-  if (extUi.page && !page && extUi.list) extUi.page = null;
-  $("#sheet-title").textContent = page ? page.name : "Extensions";
-  if (extUi.error) note(extUi.error, "error");
-  if (!extUi.list) { if (!extUi.error) note("Chargement…"); return; }
-
-  if (!page) {
-    note(`Des fonctions en plus, intégrées à Ostal Server. Toutes sont inactives tant qu'on ne les active pas, et certaines sortent sur Internet : leur page le dit. ${ext.ON_THE_MAC}.`, "ev-note");
-    const ul = make("ul", "ext-list");
-    for (const view of extUi.list) {
-      const li = make("li", "ext-item");
-      const open = make("button", "ext-open");
-      open.type = "button";
-      open.id = `ext-${view.id}`;
-      open.append(make("strong", "", view.name), make("span", "w-note", view.description));
-      open.addEventListener("click", () => { extUi.page = view.id; extUi.error = ""; renderExtensions(); });
-      li.append(open, make("span", "w-note", ext.stateLabel(view)));
-      ul.appendChild(li);
-    }
-    body.appendChild(ul);
-    return;
-  }
-
-  const back = make("button", "ghost", "‹ Extensions");
-  back.type = "button";
-  back.addEventListener("click", () => { extUi.page = null; extUi.error = ""; renderExtensions(); });
-  body.appendChild(back);
-  const callout = make("div", "callout");
-  callout.appendChild(make("p", "", page.disclosure));
-  body.appendChild(callout);
-  const row = make("div", "switch-row");
-  row.append(make("span", "", page.name), make("strong", "", ext.stateLabel(page)));
-  body.appendChild(row);
-  if (page.id === "weather") renderWeatherPage(body, page);
-  if (page.id === "somfy") renderSomfyPage(body, page);
-  if (page.id === "bbox") renderBboxPage(body, page);
-  note(`${ext.ON_THE_MAC}.`, "ev-note");
-}
-
-// ---------------------------------------------------------------------------
-// Mes agents : les agents d'IA (Claude Code, Cursor…) de ce compte (GET/POST /api/agents,
-// DELETE /api/agents/{id}). Le jeton n'existe ici que le temps de l'afficher une fois : il n'est ni
-// gardé dans le navigateur ni relu, et tombe avec la feuille. Tout est écrit en `textContent`.
-// ---------------------------------------------------------------------------
-const agentUi = { open: false, data: null, error: "", busy: false, form: null, token: "", note: "", copied: "" };
-
-function closeAgents() {
-  agentUi.open = false;
-  agentUi.token = ""; // le jeton ne survit pas à la feuille
-  agentUi.form = null;
-  agentUi.copied = "";
-}
-
-async function openAgents() {
-  closeSheet();
-  agentUi.open = true;
-  agentUi.data = null;
-  agentUi.error = "";
-  agentUi.note = "";
-  $("#sheet-title").textContent = "Mes agents";
-  renderAgents();
-  showSheet("tall");
-  await loadAgents();
-}
-
-async function loadAgents() {
-  try {
-    agentUi.data = agents.agentState(await api.request("GET", "/api/agents"));
-    agentUi.error = "";
-  } catch (error) {
-    agentUi.error = agents.agentError(error);
-  }
-  if (agentUi.open) renderAgents();
-}
-
-async function createAgent() {
-  const { form, data } = agentUi;
-  const problem = agents.formError(form, data);
-  if (problem) { agentUi.error = problem; renderAgents(); return; }
-  agentUi.busy = true;
-  agentUi.error = "";
-  renderAgents();
-  try {
-    const answer = await api.request("POST", "/api/agents", agents.createBody(form));
-    agentUi.token = typeof answer?.token === "string" ? answer.token : "";
-    agentUi.form = null;
-    agentUi.note = `Agent « ${answer?.agent?.label ?? form.label.trim()} » créé.`;
-  } catch (error) {
-    // Le formulaire reste, avec sa phrase d'erreur (la liste relue l'effacerait).
-    agentUi.error = agents.agentError(error);
-    agentUi.busy = false;
-    renderAgents();
-    return;
-  }
-  agentUi.busy = false;
-  await loadAgents();
-}
-
-async function revokeAgent(agent) {
-  const text = "Il est coupé tout de suite : ses outils cessent de répondre et son jeton ne sert plus à rien. Cela ne se défait pas : il faudrait créer un nouvel agent.";
-  if (!await askConfirm({ title: `Révoquer « ${agent.label} » ?`, text, action: "Révoquer" })) return;
-  agentUi.busy = true;
-  agentUi.error = "";
-  renderAgents();
-  try {
-    await api.request("DELETE", `/api/agents/${encodeURIComponent(agent.id)}`);
-    agentUi.note = `Agent « ${agent.label} » révoqué.`;
-  } catch (error) {
-    // Déjà révoqué (404) : la liste relue le montre. Le reste est dit.
-    if (error?.status !== 404) {
-      agentUi.error = agents.agentError(error);
-      agentUi.busy = false;
-      renderAgents();
-      return;
-    }
-  }
-  agentUi.busy = false;
-  await loadAgents();
-}
-
-async function copyAgentText(key, text) {
-  const result = await copyText(text, clipboardDeps());
-  agentUi.copied = result === "copied" ? key : "";
-  if (agentUi.open) renderAgents();
-}
-
-/** Un bloc à copier : un titre, le texte (en lecture seule, sélectionnable) et « Copier ». */
-function snippetBlock(key, title, text, rows) {
-  const box = make("div", "agent-snippet");
-  box.appendChild(make("strong", "", title));
-  const area = document.createElement("textarea");
-  area.className = "widgets-script agent-code";
-  area.readOnly = true;
-  area.rows = rows;
-  area.spellcheck = false;
-  area.value = text;
-  area.addEventListener("focus", () => area.select());
-  const copy = make("button", "btn", agentUi.copied === key ? "Copié" : "Copier");
-  copy.type = "button";
-  copy.addEventListener("click", () => copyAgentText(key, text));
-  box.append(area, copy);
-  return box;
-}
-
-function agentForm(data) {
-  const form = agentUi.form;
-  const box = make("form", "agent-form");
-  box.noValidate = true;
-  box.addEventListener("submit", (e) => { e.preventDefault(); createAgent(); });
-  const nameRow = make("label", "agent-field");
-  nameRow.appendChild(make("span", "", "Nom de l'agent"));
-  const name = document.createElement("input");
-  name.type = "text";
-  name.maxLength = 48;
-  name.placeholder = "Claude Code sur le portable";
-  name.autocomplete = "off";
-  name.spellcheck = false;
-  name.value = form.label;
-  name.addEventListener("input", () => { form.label = name.value; });
-  nameRow.appendChild(name);
-  const lengthRow = make("label", "agent-field");
-  lengthRow.appendChild(make("span", "", "Durée"));
-  const select = document.createElement("select");
-  for (const d of agents.DURATIONS.filter((x) => x.days <= data.maxDays)) {
-    const option = document.createElement("option");
-    option.value = String(d.days);
-    option.textContent = d.days === data.defaultDays ? `${d.label} (conseillé)` : d.label;
-    option.selected = d.days === form.days;
-    select.appendChild(option);
-  }
-  select.addEventListener("change", () => { form.days = Number(select.value); });
-  lengthRow.appendChild(select);
-  box.append(nameRow, lengthRow);
-  box.appendChild(make("p", "agent-fixed", "✓ Lire la maison : appareils, pièces, historique, automatisations et caméras (jamais une image)."));
-  for (const choice of agents.SCOPE_CHOICES) {
-    const allowed = choice.key === "control" ? data.canControl : choice.key === "mode" ? data.canMode : true;
-    const row = checkbox(choice.label, Boolean(form[choice.key]) || (choice.key === "occupation" && form.mode), (on) => {
-      form[choice.key] = on;
-      if (choice.key === "occupation" && !on) form.mode = false;
-      renderAgents();
-    });
-    const input = row.querySelector("input");
-    input.disabled = !allowed || (choice.key === "occupation" && form.mode);
-    box.appendChild(row);
-    box.appendChild(make("p", "w-note agent-note", allowed ? choice.note : "Votre compte n'a pas ce droit."));
-  }
-  if (form.control) {
-    const { choices, hidden } = agents.deviceChoices(state.devices.values(), data.never, data.sensitive);
-    box.appendChild(make("h3", "", `Appareils permis (${form.devices.size} sur ${data.maxDevices} au plus)`));
-    if (!choices.length) box.appendChild(make("p", "w-note", "Aucune prise, lampe ou volet à proposer."));
-    for (const c of choices) {
-      const row = checkbox(`${c.name} (${c.kind})`, form.devices.has(c.id), (on, input) => {
-        if (on && form.devices.size >= data.maxDevices) { input.checked = false; return; }
-        if (on) form.devices.add(c.id); else form.devices.delete(c.id);
-        renderAgents();
-      });
-      box.appendChild(row);
-      if (c.sensitive) box.appendChild(make("p", "w-note agent-note", "Sensible : chaque commande de cet appareil attend votre accord."));
-    }
-    if (hidden) box.appendChild(make("p", "w-note", `${hidden} appareil${hidden > 1 ? "s sont exclus" : " est exclu"} par Ostal Server (liste « jamais »).`));
-  }
-  const actions = make("div", "agent-actions");
-  const create = make("button", "primary", "Créer l'agent");
-  create.type = "submit";
-  create.disabled = agentUi.busy;
-  const cancel = make("button", "btn", "Annuler");
-  cancel.type = "button";
-  cancel.addEventListener("click", () => { agentUi.form = null; agentUi.error = ""; renderAgents(); });
-  actions.append(create, cancel);
-  box.appendChild(actions);
-  return box;
-}
-
-function renderAgents() {
-  const body = $("#sheet-body");
-  body.dataset.id = "agents";
-  body.replaceChildren();
-  const note = (text, cls = "w-note") => { const p = make("p", cls, text); body.appendChild(p); return p; };
-  note("Un agent d'IA (Claude Code, Cursor…) peut lire la maison et, si vous le décidez, la commander. Ce qu'il lit part chez son fournisseur. Vous le coupez quand vous voulez.", "ev-note");
-  if (agentUi.error) { const p = note(agentUi.error, "error"); p.setAttribute("role", "alert"); }
-  const data = agentUi.data;
-
-  // Le jeton, une seule fois.
-  if (agentUi.token) {
-    const box = make("div", "callout agent-secret");
-    const inner = make("div", "agent-secret-body");
-    inner.appendChild(make("strong", "", "Voici le jeton de cet agent. Il ne s'affichera plus."));
-    inner.appendChild(make("p", "", "Copiez-le maintenant et rangez-le dans le Trousseau du Mac, pas dans un fichier de configuration."));
-    inner.appendChild(snippetBlock("token", "Jeton", agentUi.token, 2));
-    box.appendChild(inner);
-    body.appendChild(box);
-    const snippets = agents.connectionSnippets(location.origin);
-    body.appendChild(make("h3", "", "Brancher l'agent"));
-    note("Trois lignes pour un agent qui tourne sur un autre ordinateur ; adaptez l'adresse si vous passez par Tailscale. Aucune ne contient le jeton.");
-    body.appendChild(snippetBlock("keychain", "1. Ranger le jeton dans le Trousseau (la commande le demande, collez-le)", snippets.keychain, 2));
-    body.appendChild(snippetBlock("env", "2. Le mettre dans la variable d'environnement, dans votre profil de terminal", snippets.env, 2));
-    body.appendChild(snippetBlock("claude", "3. Claude Code : fichier .mcp.json du projet", snippets.claudeCode, 9));
-    body.appendChild(snippetBlock("cursor", "Cursor : fichier .cursor/mcp.json", snippets.cursor, 9));
-    note("Détails, Tailscale et certificat : docs/agents-ia.md.");
-    const done = make("button", "primary", "J'ai rangé le jeton");
-    done.type = "button";
-    done.addEventListener("click", () => { agentUi.token = ""; agentUi.copied = ""; renderAgents(); });
-    body.appendChild(done);
-    return;
-  }
-
-  if (!data) { if (!agentUi.error) note("Chargement…"); return; }
-  if (agentUi.note) note(agentUi.note, "w-status");
-  if (!data.enabled) {
-    note("L'accès des agents est éteint sur ce serveur : aucun agent ne peut se connecter. Il s'allume depuis le Mac du serveur, dans Ostal Server › Réglages › Agents IA.", "callout");
-  }
-  note("Prévoyez l'agent sur un autre ordinateur que le Mac du serveur : avec un terminal sur ce Mac, il pourrait contourner ces protections.");
-
-  body.appendChild(make("h3", "", "Vos agents"));
-  if (!data.agents.length) note("Aucun agent pour l'instant.");
-  const ul = make("ul", "conn-list");
-  const now = Date.now() / 1000;
-  for (const a of data.agents) {
-    const li = make("li", "conn");
-    const who = make("div", "who");
-    who.appendChild(make("strong", "", a.label));
-    who.appendChild(make("span", "", `Droits : ${agents.scopeWords(a.scopes)}${a.devices.length ? ` · ${a.devices.length} appareil${a.devices.length > 1 ? "s" : ""} permis` : ""}`));
-    who.appendChild(make("span", "", a.expired ? "Expiré : il ne se connecte plus" : agents.expiryText(a.expires, now)));
-    who.appendChild(make("span", "", agents.usageText(a, now)));
-    li.appendChild(who);
-    const cut = make("button", "btn", "Révoquer");
-    cut.type = "button";
-    cut.setAttribute("aria-label", `Révoquer ${a.label}`);
-    cut.disabled = agentUi.busy;
-    cut.addEventListener("click", () => revokeAgent(a));
-    li.appendChild(cut);
-    ul.appendChild(li);
-  }
-  body.appendChild(ul);
-
-  if (agentUi.form) {
-    body.appendChild(make("h3", "", "Nouvel agent"));
-    body.appendChild(agentForm(data));
-  } else {
-    const add = make("button", "primary", "Ajouter un agent");
-    add.type = "button";
-    add.disabled = agentUi.busy || data.agents.length >= 16;
-    add.addEventListener("click", () => { agentUi.form = agents.emptyForm(data.defaultDays); agentUi.error = ""; agentUi.note = ""; renderAgents(); });
-    body.appendChild(add);
-    if (data.agents.length >= 16) note("16 agents au plus : révoquez-en un pour en ajouter.");
-  }
-}
-
-function checkbox(label, checked, onChange) {
-  const row = document.createElement("label");
-  row.className = "push-check";
-  const input = document.createElement("input");
-  input.type = "checkbox";
-  input.checked = checked;
-  input.addEventListener("change", () => onChange(input.checked, input));
-  row.append(input, document.createTextNode(label));
-  return row;
+  refreshSettingsRoot();
 }
 
 async function pushAction(work) {
@@ -2039,166 +2127,309 @@ async function pushAction(work) {
     await work();
     pushUi.status = await api.request("GET", "/api/push");
   } catch (error) {
-    pushUi.error = error?.detail || error?.message || "Échec, réessayez.";
+    pushUi.error = error?.status === 0 ? reasonOf(error) : (error?.detail || error?.message || "Échec, réessayez.");
   } finally {
     pushUi.busy = false;
     if (pushUi.open) renderPush();
+    refreshSettingsRoot();
   }
 }
 
+/** Réglages › Notifications : « Autoriser » est l'abonnement de CET appareil ; quatre cases (cinq avec
+ *  les automatismes) disent pour quoi ; « Envoyer un essai ». L'interrupteur du serveur (il coupe tout,
+ *  pour tous les appareils) et la liste des appareils abonnés restent en dessous. */
 function renderPush() {
   const body = $("#sheet-body");
   body.dataset.id = "notifications";
-  body.replaceChildren();
-  const note = (text, cls = "w-note") => { const p = make("p", cls, text); body.appendChild(p); return p; };
-  note("Recevez les alertes de la maison sur cet appareil même quand l'app est fermée. Le message part chiffré par le service de notifications d'Apple (ou de votre navigateur) : lui ne peut pas le lire.", "ev-note");
-  if (pushUi.error) note(pushUi.error, "error");
-  if (pushUi.message) note(pushUi.message);
+  const stack = make("div", "stack");
+  const note = (parent, text, cls = "group-note") => { const p = make("p", cls, text); parent.appendChild(p); return p; };
   const st = pushUi.status;
-  if (!st) { if (!pushUi.error) note("Chargement…"); return; }
-
-  // L'interrupteur du serveur : coupé, rien n'est envoyé, à aucun appareil.
-  const serverRow = make("div", "switch-row");
-  const label = make("span", "", "Notifications activées sur le serveur");
-  label.id = "notif-serveur";
-  const toggle = make("button", "switch");
-  toggle.type = "button";
-  toggle.setAttribute("role", "switch");
-  toggle.setAttribute("aria-checked", String(st.enabled));
-  toggle.setAttribute("aria-labelledby", "notif-serveur");
-  toggle.disabled = pushUi.busy;
-  toggle.addEventListener("click", () => pushAction(() => api.request("PUT", "/api/push", { enabled: !st.enabled })));
-  serverRow.append(label, toggle);
-  body.appendChild(serverRow);
-  if (pushUi.busy) note("Un instant : une action est en cours.");
-  if (!st.enabled) note("Coupées : rien n'est envoyé, à aucun appareil.");
-
-  body.appendChild(make("h3", "", "Cet appareil"));
+  if (!st) {
+    if (pushUi.error) note(stack, pushUi.error, "group-note error").setAttribute("role", "alert");
+    else note(stack, "Chargement…");
+    body.replaceChildren(stack);
+    return;
+  }
   const support = push.pushSupport(pushEnv());
   const mine = pushUi.mine && st.subscriptions.find((s) => s.id === pushUi.mine.id);
-  if (!support.ok && !mine) {
+  if (pushUi.error) note(stack, pushUi.error, "group-note error").setAttribute("role", "alert");
+
+  // Cet appareil.
+  const device = make("div", "group");
+  const authorize = make("div", "list");
+  const blocked = !mine && (!support.ok || !st.public_key);
+  authorize.appendChild(switchRow("Autoriser", Boolean(mine), (on) => {
+    // La permission est la première chose demandée au toucher (exigence de Safari).
+    if (on) {
+      pushAction(async () => {
+        const result = await push.subscribe(pushDeps());
+        if (result.status === "denied") throw new Error("Notifications refusées : réautorisez-les dans Réglages › Notifications › Ostal.");
+        pushUi.mine = result.view;
+      });
+    } else {
+      pushAction(async () => {
+        await push.unsubscribe(pushDeps(), mine.id);
+        pushUi.mine = null;
+      });
+    }
+  }, { disabled: pushUi.busy || blocked }));
+  device.appendChild(authorize);
+  if (!mine && !support.ok) {
     if (support.steps) {
       // Dans Safari : d'abord ajouter Ostal à l'écran d'accueil.
       const callout = make("div", "callout");
       const steps = make("ol", "steps");
       support.steps.forEach((text, i) => {
         const li = make("li");
-        const text_ = make("div", "step-body");
-        text_.appendChild(make("p", "", text));
-        li.append(make("span", "step-n now", String(i + 1)), text_);
+        const inner = make("div", "step-body");
+        inner.appendChild(make("p", "", text));
+        li.append(make("span", "step-n now", String(i + 1)), inner);
         steps.appendChild(li);
       });
       const inner = make("div", "step-body");
       inner.append(make("strong", "", "Ajouter Ostal à l'écran d'accueil"), make("p", "", support.text), steps);
       callout.appendChild(inner);
-      body.appendChild(callout);
-      // Les conditions au-dessus du bouton, grisé tant qu'Ostal n'est pas ouvert depuis l'écran d'accueil.
-      note("iOS 16.4 ou plus, et Ostal ajouté à l'écran d'accueil.");
-      // La raison du grisé à côté du bouton ; à 390 px, la ligne est trop étroite pour les deux : elle passe dessous.
-      const inactive = make("button", "primary", "Activer les notifications sur cet appareil");
-      inactive.type = "button";
-      inactive.disabled = true;
-      const why = make("p", "w-note", "Inactif dans Safari : ouvrez Ostal depuis l'icône de l'écran d'accueil pour l'activer.");
-      why.id = "notif-inactif";
-      inactive.setAttribute("aria-describedby", why.id);
-      const line = make("div", "btn-why");
-      line.append(inactive, why);
-      body.appendChild(line);
-    } else note(support.text, support.reason === "ios-too-old" ? "error" : "w-note");
-  } else if (!mine) {
-    note("iOS 16.4 ou plus, et Ostal ajouté à l'écran d'accueil.");
-    const b = make("button", "primary", "Activer les notifications sur cet appareil");
-    b.type = "button";
-    b.disabled = pushUi.busy || !st.public_key;
-    // La permission est la première chose demandée au toucher (exigence de Safari).
-    b.addEventListener("click", () => pushAction(async () => {
-      const result = await push.subscribe(pushDeps());
-      if (result.status === "denied") throw new Error("Notifications refusées : réautorisez-les dans Réglages › Notifications › Ostal.");
-      pushUi.mine = result.view;
-      pushUi.message = "Cet appareil est abonné.";
-    }));
-    body.appendChild(b);
-    // Un bouton grisé dit toujours pourquoi.
-    if (b.disabled) note(st.public_key ? "Un instant : une action est en cours." : "Le serveur n'a pas encore de clé de notification : redémarrez-le et rouvrez cette feuille.");
-  } else {
+      device.appendChild(callout);
+    } else note(device, support.text, support.reason === "ios-too-old" ? "group-note error" : "group-note");
+  } else if (!mine && !st.public_key) {
+    note(device, "Le serveur n'a pas encore de clé de notification : redémarrez-le et rouvrez cette page.");
+  }
+  stack.appendChild(device);
+
+  if (mine) {
+    const what = make("div", "group");
+    what.appendChild(make("h3", "group-title", "Me prévenir pour"));
+    const list = make("div", "list");
     for (const c of push.CATEGORIES) {
-      body.appendChild(checkbox(c.label, mine.categories[c.id] !== false, (on) => pushAction(() => api.request("PUT", `/api/push/subscriptions/${mine.id}`, { categories: { ...mine.categories, [c.id]: on } }))));
+      list.appendChild(checkRow(c.label, mine.categories[c.id] !== false, (on) => pushAction(() => api.request("PUT", `/api/push/subscriptions/${mine.id}`, { categories: { ...mine.categories, [c.id]: on } })), { disabled: pushUi.busy }));
     }
-    const row = make("div", "push-actions");
-    const test = make("button", "btn", "Envoyer un essai");
+    what.appendChild(list);
+    stack.appendChild(what);
+    const test = make("button", "secondary", "Envoyer un essai");
     test.type = "button";
     test.disabled = pushUi.busy || !st.enabled;
     test.addEventListener("click", () => pushAction(async () => {
       await api.request("POST", `/api/push/subscriptions/${mine.id}/test`);
       pushUi.message = "Essai envoyé : il arrive dans quelques secondes.";
     }));
-    const off = make("button", "btn danger-btn", "Désactiver sur cet appareil");
-    off.type = "button";
-    off.disabled = pushUi.busy;
-    off.addEventListener("click", () => pushAction(async () => {
-      await push.unsubscribe(pushDeps(), mine.id);
-      pushUi.mine = null;
-      pushUi.message = "Cet appareil ne recevra plus rien.";
-    }));
-    row.append(test, off);
-    body.appendChild(row);
-    if (test.disabled) note(st.enabled ? "Un instant : une action est en cours." : "Rallumez les notifications du serveur pour envoyer un essai.");
+    stack.appendChild(test);
+    if (pushUi.message) note(stack, pushUi.message, "group-note center");
+    else if (!st.enabled) note(stack, "Rallumez les notifications de la maison pour envoyer un essai.", "group-note center");
   }
 
-  body.appendChild(make("h3", "", "Appareils abonnés"));
-  if (!st.subscriptions.length) note("Aucun.");
-  const ul = make("ul", "push-list");
-  for (const s of st.subscriptions) {
-    const li = make("li");
-    const who = make("div", "who");
-    who.appendChild(make("strong", "", s.label + (pushUi.mine?.id === s.id ? " (cet appareil)" : "")));
-    const parts = [s.service, `depuis le ${push.dateText(s.created_at)}`].filter(Boolean);
-    if (s.last_error) parts.push(`dernier envoi : ${s.last_error}`);
-    who.appendChild(make("span", "", parts.join(" · ")));
-    const revoke = make("button", "btn danger-btn", "Révoquer");
-    revoke.type = "button";
-    revoke.setAttribute("aria-label", `Révoquer ${s.label}`);
-    revoke.disabled = pushUi.busy;
-    revoke.addEventListener("click", async () => {
-      if (!await askConfirm({ title: `Révoquer « ${s.label} » ?`, text: "Il ne recevra plus de notifications.", action: "Révoquer" })) return;
-      pushAction(async () => {
-        await api.request("DELETE", `/api/push/subscriptions/${s.id}`);
-        if (pushUi.mine?.id === s.id) pushUi.mine = null;
+  // Pour toute la maison : l'interrupteur du serveur. Coupé, rien n'est envoyé, à aucun appareil.
+  const house = make("div", "group");
+  const houseList = make("div", "list");
+  houseList.appendChild(switchRow("Notifications de la maison", st.enabled, () => pushAction(() => api.request("PUT", "/api/push", { enabled: !st.enabled })), { disabled: pushUi.busy }));
+  house.appendChild(houseList);
+  if (!st.enabled) note(house, "Coupées : rien n'est envoyé, à aucun appareil.");
+  stack.appendChild(house);
+
+  if (st.subscriptions.length) {
+    const subs = make("div", "group");
+    subs.appendChild(make("h3", "group-title", "Appareils abonnés"));
+    const list = make("div", "list");
+    for (const s of st.subscriptions) {
+      const row = make("div", "row has-action");
+      const text = make("span", "row-text");
+      text.appendChild(make("span", "", s.label + (pushUi.mine?.id === s.id ? " (cet appareil)" : "")));
+      const parts = [s.service, `depuis le ${push.dateText(s.created_at)}`].filter(Boolean);
+      if (s.last_error) parts.push(`dernier envoi : ${s.last_error}`);
+      text.appendChild(make("span", "row-sub", parts.join(" · ")));
+      const revoke = make("button", "row-action", "Retirer l'accès");
+      revoke.type = "button";
+      revoke.setAttribute("aria-label", `Retirer l'accès de ${s.label}`);
+      revoke.disabled = pushUi.busy;
+      revoke.addEventListener("click", async () => {
+        if (!await askConfirm({ title: `Retirer l'accès de « ${s.label} » ?`, text: "Il ne recevra plus de notifications.", action: "Retirer l'accès" })) return;
+        pushAction(async () => {
+          await api.request("DELETE", `/api/push/subscriptions/${s.id}`);
+          if (pushUi.mine?.id === s.id) pushUi.mine = null;
+        });
       });
-    });
-    li.append(who, revoke);
-    ul.appendChild(li);
+      row.append(text, revoke);
+      list.appendChild(row);
+    }
+    subs.appendChild(list);
+    stack.appendChild(subs);
   }
-  body.appendChild(ul);
+  body.replaceChildren(stack);
 }
 
-// ---------------------------------------------------------------------------
-// Widgets et raccourcis : les raccourcis de la personne (« Je pars », « Je rentre », Nuit, Vacances)
-// et son widget Scriptable, préparés par le serveur avec l'adresse et un jeton à elle (rien à taper
-// sur l'iPhone). Chacun ne voit, n'installe et ne révoque que les siens.
-// ---------------------------------------------------------------------------
-const widgetsUi = { tokens: null, links: null, busy: "", message: "", error: "" };
+// ---- Compte : les connexions ouvertes (GET /api/me/installations), « Retirer l'accès » -----------------
+// La connexion de cet appareil n'a pas de bouton : on s'en va par « Se déconnecter ».
+const connUi = { open: false, list: null, error: "", busy: false };
 
-async function openWidgets() {
-  closeSheet();
-  Object.assign(widgetsUi, { tokens: null, links: null, busy: "", message: "", error: "" });
-  $("#sheet-title").textContent = "Widgets et raccourcis";
-  renderWidgets();
-  showSheet("tall");
-  await refreshTokens();
+async function loadConnections() {
+  try {
+    connUi.list = (await api.request("GET", "/api/me/installations")).connections;
+    connUi.error = "";
+  } catch (error) {
+    connUi.error = error?.status === 404
+      ? "Ce serveur ne gère pas encore les connexions : mettez-le à jour."
+      : reasonOf(error, "Liste indisponible pour l'instant.");
+  }
+  if (connUi.open) renderAccount();
+  refreshSettingsRoot();
 }
+
+const THIS_DEVICE = { iphone: "Cet iPhone", ipad: "Cet iPad", android: "Ce téléphone", computer: "Cet ordinateur" };
+
+async function cutConnection(c) {
+  const text = `« ${c.name} » est déconnecté tout de suite, et les raccourcis et le widget installés depuis cette connexion cessent de marcher.`;
+  if (!await askConfirm({ title: `Retirer l'accès de « ${c.name} » ?`, text, action: "Retirer l'accès" })) return;
+  connUi.busy = true;
+  connUi.error = "";
+  renderAccount();
+  try {
+    await api.request("DELETE", `/api/me/installations/${encodeURIComponent(c.id)}`);
+  } catch (error) {
+    // Déjà coupée (404) : la liste relue le montre. Le reste est dit.
+    if (error?.status !== 404) connUi.error = reasonOf(error, "Échec, réessayez.");
+  } finally {
+    connUi.busy = false;
+  }
+  await loadConnections();
+}
+
+function renderAccount() {
+  const body = $("#sheet-body");
+  body.dataset.id = "account";
+  const stack = make("div", "stack");
+  if (connUi.error) stack.appendChild(make("p", "group-note error", connUi.error)).setAttribute("role", "alert");
+  if (!connUi.list) {
+    if (!connUi.error) stack.appendChild(make("p", "group-note", "Chargement…"));
+    body.replaceChildren(stack);
+    return;
+  }
+  const group = make("div", "group");
+  group.appendChild(make("h3", "group-title", "Connexions ouvertes"));
+  const list = make("div", "list");
+  for (const c of sortConnections(connUi.list)) {
+    const row = make("div", `row${c.current ? "" : " has-action"}`);
+    const text = make("span", "row-text");
+    text.appendChild(make("span", "", c.current ? (THIS_DEVICE[c.device] ?? "Cet appareil") : c.name));
+    text.appendChild(make("span", "row-sub", `${viaShort(c.via)} · ${lastSeenShort(c.last_seen)}`));
+    row.appendChild(text);
+    if (c.current) {
+      const here = make("span", "ok-here");
+      here.append(icon("check"), "Cette connexion");
+      row.appendChild(here);
+    } else {
+      const cut = make("button", "row-action", "Retirer l'accès");
+      cut.type = "button";
+      cut.setAttribute("aria-label", `Retirer l'accès de ${c.name}`);
+      cut.disabled = connUi.busy;
+      cut.addEventListener("click", () => cutConnection(c));
+      row.appendChild(cut);
+    }
+    list.appendChild(row);
+  }
+  group.appendChild(list);
+  stack.appendChild(group);
+  body.replaceChildren(stack);
+}
+
+// ---- Extensions : fonctions facultatives du serveur (GET /api/extensions) ------------------------------
+// **En lecture seule** : elles s'activent et se règlent seulement dans Ostal Server, sur le Mac (le
+// serveur refuse tout réglage par l'API). La liste avec l'état de chaque extension, puis une page par
+// extension : ce qui sort, l'état en une phrase et la ligne qui renvoie au Mac. `textContent` partout.
+const extUi = { open: false, list: null, error: "", page: null };
+
+async function loadExtensions() {
+  try {
+    extUi.list = (await api.request("GET", "/api/extensions")).extensions;
+    extUi.error = "";
+  } catch (error) {
+    extUi.error = ext.errorText(error);
+  }
+  if (extUi.open) renderExtensions();
+  refreshSettingsRoot();
+}
+
+function renderWeatherPage(parent, view) {
+  parent.appendChild(make("p", "group-note", ext.weatherStatusText(view)));
+}
+
+function renderSomfyPage(parent, view) {
+  parent.appendChild(make("p", "group-note", ext.somfyStatusText(view)));
+  const lastError = ext.somfyLastError(view);
+  if (lastError) parent.appendChild(make("p", "group-note error", `Dernier ordre non transmis : ${lastError}`));
+  parent.appendChild(make("p", "group-note", "Les volets se pilotent depuis leurs tuiles et le plan : ouvrir et fermer seulement. Un volet RTS ne renvoie pas son état : Ostal affiche le dernier ordre qu'il lui a donné, pas l'état réel. Si vous bougez le volet à la télécommande, Ostal ne le sait pas."));
+}
+
+function renderLinkyPage(parent, view) {
+  parent.appendChild(make("p", "group-note", en.linkyStatusText(view)));
+  parent.appendChild(make("p", "group-note", "La consommation de la veille, jour par jour et à la demi-heure, se voit dans la section « Électricité » de Maison. Le numéro de compteur et le jeton restent sur le Mac : ils ne sont jamais montrés ici."));
+}
+
+function renderGazparPage(parent, view) {
+  parent.appendChild(make("p", "group-note", en.gazparStatusText(view)));
+  parent.appendChild(make("p", "group-note", "La consommation de gaz, jour par jour en kWh et en m³, se voit en fin de Maison et dans la page Consommation. GRDF publie les relevés avec 1 à 2 jours de retard. L'identifiant, le mot de passe et le PCE restent sur le Mac : ils ne sont jamais montrés ici."));
+}
+
+function renderBboxPage(parent, view) {
+  parent.appendChild(make("p", "group-note", ext.bboxStatusText(view)));
+  parent.appendChild(make("p", "group-note", "Ostal lit seulement la liste des appareils connectés à la box (leurs noms, jamais leurs adresses) : c'est ce qui dit quels téléphones sont à la maison. Il ne modifie rien sur la box. Chaque personne associe ensuite son téléphone dans « Mon téléphone »."));
+}
+
+function renderExtensions() {
+  const body = $("#sheet-body");
+  body.dataset.id = "extensions";
+  const stack = make("div", "stack");
+  const page = extUi.page ? (extUi.list ?? []).find((e) => e.id === extUi.page) : null;
+  if (extUi.page && !page && extUi.list) extUi.page = null;
+  $("#sheet-title").textContent = page ? page.name : PAGE_TITLES.extensions;
+  if (extUi.error) stack.appendChild(make("p", "group-note error", extUi.error)).setAttribute("role", "alert");
+  if (!extUi.list) {
+    if (!extUi.error) stack.appendChild(make("p", "group-note", "Chargement…"));
+    body.replaceChildren(stack);
+    return;
+  }
+  if (!page) {
+    const list = make("div", "list");
+    for (const view of extUi.list) {
+      const row = listRow({ id: `ext-${view.id}`, label: view.name, value: ext.stateLabel(view), onClick: () => { extUi.page = view.id; extUi.error = ""; renderExtensions(); $("#sheet-back").focus(); } });
+      list.appendChild(row);
+    }
+    stack.append(list, make("p", "group-note center", `${ext.ON_THE_MAC}.`));
+    body.replaceChildren(stack);
+    return;
+  }
+  // Ce que fait l'extension, avant tout : certaines sortent sur Internet.
+  const callout = make("div", "callout");
+  callout.appendChild(make("p", "", page.disclosure));
+  const state_ = make("div", "list");
+  const row = make("div", "row");
+  row.append(make("span", "row-text", "État"), make("span", "row-value", ext.stateLabel(page)));
+  state_.appendChild(row);
+  const detail = make("div", "group");
+  if (page.id === "weather") renderWeatherPage(detail, page);
+  if (page.id === "somfy") renderSomfyPage(detail, page);
+  if (page.id === "bbox") renderBboxPage(detail, page);
+  if (page.id === "linky") renderLinkyPage(detail, page);
+  if (page.id === "gazpar") renderGazparPage(detail, page);
+  stack.append(callout, state_, detail, make("p", "group-note center", `${ext.ON_THE_MAC}.`));
+  body.replaceChildren(stack);
+}
+
+// ---- Raccourcis et widget -------------------------------------------------------------------------
+// Les raccourcis de la personne (« Je pars », « Je rentre », Nuit, Vacances) et son widget Scriptable,
+// préparés par le serveur avec l'adresse et un accès à elle (rien à taper sur l'iPhone). Chacun ne
+// voit, n'installe et ne retire que les siens.
+const widgetsUi = { open: false, tokens: null, links: null, busy: "", message: "", error: "", copied: false };
 
 async function refreshTokens() {
   try {
     widgetsUi.tokens = await api.request("GET", "/api/tokens");
-    state.tokens = widgetsUi.tokens; // la carte « Installer sur l'iPhone » suit les jetons
+    state.tokens = widgetsUi.tokens; // la valeur de « Raccourcis et widget » suit les accès
     api.rememberPublicOrigin(widgetsUi.tokens?.public_origin);
-    scheduleRender(false);
   } catch (error) {
     widgetsUi.tokens = null;
-    if (error?.status !== 401) widgetsUi.error = error?.message || "État des jetons indisponible.";
+    if (widgetsUi.open && error?.status !== 401) widgetsUi.error = error?.message || "État des accès indisponible.";
   }
-  if ($("#sheet-body").dataset.id === "widgets") renderWidgets();
+  if (widgetsUi.open) renderWidgets();
+  refreshSettingsRoot();
 }
 
 /** Repli du presse-papiers (`navigator.clipboard` absent ou refusé) : copie d'une zone cachée. */
@@ -2242,15 +2473,16 @@ async function installShortcuts() {
 }
 
 async function installWidget() {
+  // Safari : la copie doit partir pendant le geste, avant toute attente (rien d'`await` avant cette ligne).
   widgetsUi.busy = "widget";
   widgetsUi.error = "";
   widgetsUi.message = "";
-  // La copie est confiée au presse-papiers pendant le geste, avant la réponse du serveur.
   const pending = prepareWidget(api.request, location.origin);
   renderWidgets();
   let manual = "";
   try {
     const { result, text } = await copyLater(pending, clipboardDeps());
+    widgetsUi.copied = true;
     if (result === "copied") widgetsUi.message = "Widget copié : collez-le dans Scriptable.";
     else {
       widgetsUi.message = "Copie impossible ici : copiez le texte ci-dessous à la main.";
@@ -2261,24 +2493,25 @@ async function installWidget() {
   }
   widgetsUi.busy = "";
   await refreshTokens();
-  if (manual) renderWidgets(manual);
+  if (manual && widgetsUi.open) renderWidgets(manual);
 }
 
-/** Révoque un de mes jetons (`/api/tokens/{id}`) : les autres, les miens comme ceux des autres
+/** Retire l'accès d'un des miens (`/api/tokens/{id}`) : les autres, les miens comme ceux des autres
  *  personnes, ne bougent pas. */
 async function revokeToken(token) {
   const shortcuts = token.kind === "mode";
   const ok = await askConfirm(shortcuts
-    ? { title: "Révoquer ces raccourcis ?", text: "Les raccourcis et les automatisations de ce téléphone qui l'utilisent ne marcheront plus.", action: "Révoquer" }
-    : { title: "Révoquer ce widget ?", text: "Le widget affichera « Jeton révoqué » jusqu'à ce qu'il soit recopié.", action: "Révoquer" });
+    ? { title: "Retirer l'accès des raccourcis ?", text: "Les raccourcis et les automatismes de ce téléphone qui l'utilisent ne marcheront plus.", action: "Retirer l'accès" }
+    : { title: "Retirer l'accès du widget ?", text: "Le widget cessera de marcher jusqu'à ce qu'il soit réinstallé.", action: "Retirer l'accès" });
   if (!ok) return;
   try {
     await api.request("DELETE", `/api/tokens/${encodeURIComponent(token.id)}`);
     if (shortcuts) widgetsUi.links = null;
+    else widgetsUi.copied = false;
     widgetsUi.error = "";
-    widgetsUi.message = shortcuts ? "Raccourcis révoqués." : "Widget révoqué.";
+    widgetsUi.message = shortcuts ? "Accès des raccourcis retiré." : "Accès du widget retiré.";
   } catch (error) {
-    widgetsUi.error = error?.message || "Révocation impossible.";
+    widgetsUi.error = error?.message || "Retrait impossible.";
   }
   await refreshTokens();
 }
@@ -2289,130 +2522,113 @@ const SCRIPTABLE_URL = "https://apps.apple.com/app/scriptable/id1405459188";
 function renderWidgets(manualText = "") {
   const body = $("#sheet-body");
   body.dataset.id = "widgets";
-  body.replaceChildren();
-  const note = (text, cls = "w-note") => { const p = make("p", cls, text); body.appendChild(p); return p; };
-  const act = (label, cls, onClick, disabled = false) => {
-    const b = make("button", cls, label);
-    b.type = "button";
-    b.disabled = disabled;
-    b.addEventListener("click", onClick);
-    return b;
-  };
-  // Une étape numérotée : `state` « now » (à faire), « done » (faite) ou rien (grisée).
-  const step = (n, state_, content) => {
-    const li = make("li");
-    const badge = make("span", `step-n${state_ ? ` ${state_}` : ""}`, state_ === "done" ? "✓" : String(n));
-    badge.setAttribute("aria-hidden", "true");
-    const inner = make("div", "step-body");
-    inner.append(...content);
-    li.append(badge, inner);
-    return li;
-  };
-  const status = (parent, text) => {
-    const p = make("p", "w-status");
-    p.append(icon("okCircle"), make("span", "", text));
-    parent.appendChild(p);
-  };
-
-  if (widgetsUi.error) note(widgetsUi.error, "error");
-  if (widgetsUi.message) note(widgetsUi.message, "ev-note");
+  const stack = make("div", "stack");
+  const note = (parent, text, cls = "group-note") => { const p = make("p", cls, text); parent.appendChild(p); return p; };
+  if (widgetsUi.error) note(stack, widgetsUi.error, "group-note error").setAttribute("role", "alert");
+  if (widgetsUi.message) note(stack, widgetsUi.message);
   // Android : ni Raccourcis ni Scriptable ; la présence par le Wi-Fi les remplace.
   if (isAndroid(navigator.userAgent)) {
-    note(ANDROID_NOTE, "ev-note");
+    note(stack, ANDROID_NOTE);
+    body.replaceChildren(stack);
     return;
   }
   const info = originInfo(location, widgetsUi.tokens?.public_origin);
   const busy = widgetsUi.busy !== "";
+  const loaded = Boolean(widgetsUi.tokens);
 
-  // Les révocations : un seul jeton, un seul bouton ; plusieurs téléphones, une ligne chacun.
-  const revokes = (parent, kind, one) => {
+  // « Retirer l'accès » : seulement pour ce qui est installé (rien de grisé) ; plusieurs téléphones, une ligne chacun.
+  const removeRows = (list, kind) => {
     const mine = myTokens(widgetsUi.tokens, kind);
     if (mine.length === 1) {
-      parent.appendChild(act(one, "btn danger-btn", () => revokeToken(mine[0]), busy));
+      list.appendChild(listRow({ label: "Retirer l'accès", danger: true, chevron: false, onClick: () => revokeToken(mine[0]) }));
     } else if (mine.length > 1) {
-      const list = make("ul", "w-tokens");
       for (const token of mine) {
         const here = token === tokenHere(widgetsUi.tokens, kind);
-        const li = make("li", "w-token");
-        li.appendChild(make("span", "", `${token.label}${here ? " (ce téléphone)" : ""} ${sinceText(token.created)}`.trim()));
-        const b = act("Révoquer", "btn danger-btn", () => revokeToken(token), busy);
-        b.setAttribute("aria-label", `Révoquer ${token.label}`);
-        li.appendChild(b);
-        list.appendChild(li);
+        const row = make("div", "row has-action");
+        row.appendChild(make("span", "row-text", `${token.label}${here ? " (ce téléphone)" : ""} ${sinceText(token.created)}`.trim()));
+        const cut = make("button", "row-action", "Retirer l'accès");
+        cut.type = "button";
+        cut.setAttribute("aria-label", `Retirer l'accès de ${token.label}`);
+        cut.disabled = busy;
+        cut.addEventListener("click", () => revokeToken(token));
+        row.appendChild(cut);
+        list.appendChild(row);
       }
-      parent.appendChild(list);
     }
   };
 
-  // 1. Vos raccourcis : « Je pars » et « Je rentre » disent où vous êtes ; Nuit et Vacances, à la main.
-  const modes = make("section", "w-section");
-  modes.setAttribute("aria-labelledby", "titre-raccourcis");
-  const h3 = make("h3", "", "Vos raccourcis");
-  h3.id = "titre-raccourcis";
-  modes.appendChild(h3);
-  modes.appendChild(make("p", "w-note", "Installés sur cet iPhone, pour vous seul."));
-  modes.appendChild(make("p", "w-note", "« Je pars » et « Je rentre » disent où vous êtes et changent le mode de la maison : Absent au départ, Présent au retour (Nuit et Vacances sont respectés). Si l'administrateur a allumé « Changer le mode de la maison selon la présence », la maison ne passe en Absent que quand le dernier est parti."));
-  const here = tokenHere(widgetsUi.tokens, "mode");
-  if (here) status(modes, `Installés ${sinceText(here.created)}`.trim() + ".");
-  modes.appendChild(act(widgetsUi.busy === "shortcuts" ? "Préparation…" : "Installer mes raccourcis", "primary", installShortcuts, busy || !info.usable));
-  // Hors adresse .ts.net ou publique : le bouton est grisé et la raison est dite juste à côté.
-  if (!info.usable) modes.appendChild(make("p", "w-note", info.warning));
-  modes.appendChild(make("p", "w-note", "Réinstaller ne touche que vos raccourcis, jamais ceux des autres."));
-  const list = make("ol", "steps");
-  const link = (name) => {
-    const found = widgetsUi.links?.shortcuts.find((x) => x.name === name);
-    if (!found) return null;
-    const a = make("a", "widgets-link", name);
-    a.href = found.url;
-    return a;
-  };
-  const [leaving, arriving, ...manual] = SHORTCUT_NAMES;
-  list.appendChild(step(1, widgetsUi.links ? "now" : "", [make("p", "", `Touchez « ${leaving} », puis « Ajouter le raccourci ».`), link(leaving)].filter(Boolean)));
-  list.appendChild(step(2, widgetsUi.links ? "now" : "", [make("p", "", `Même chose pour « ${arriving} ».`), link(arriving)].filter(Boolean)));
-  list.appendChild(step(3, widgetsUi.links ? "now" : "", [
-    make("p", "", "Pour la maison entière, à la main :"),
-    ...manual.map(link).filter(Boolean),
-    make("p", "w-note", "Ces deux-là changent le mode de toute la maison."),
-  ]));
-  modes.appendChild(list);
-  modes.appendChild(make("p", "w-note", "« Mode absent » et « Mode présent » marchent encore. Vous pouvez les retirer."));
-  if (widgetsUi.links) {
-    modes.appendChild(make("p", "w-note", `Liens valables ${Math.round(widgetsUi.links.expiresInS / 60)} minutes. Si rien ne se passe, ouvrez cette page dans Safari : le téléchargement peut échouer dans l'app installée sur l'écran d'accueil.`));
-  }
-  revokes(modes, "mode", "Révoquer mes raccourcis");
-  body.appendChild(modes);
-  body.appendChild(document.createElement("hr"));
+  // Raccourcis : « Je pars » et « Je rentre » disent où vous êtes et changent le mode de la maison.
+  const shortcuts = make("div", "group");
+  shortcuts.appendChild(make("h3", "group-title", "Raccourcis"));
+  const shortcutList = make("div", "list");
+  shortcutList.appendChild(listRow({
+    id: "row-install-shortcuts", label: "Mes raccourcis",
+    value: widgetsUi.busy === "shortcuts" ? "Préparation…" : (loaded ? installedValue(widgetsUi.tokens, "mode") : ""),
+    onClick: () => { if (!busy && info.usable) installShortcuts(); },
+  }));
+  removeRows(shortcutList, "mode");
+  if (busy || !info.usable) shortcutList.firstChild.setAttribute("aria-disabled", "true");
+  shortcuts.appendChild(shortcutList);
+  stack.appendChild(shortcuts);
+  if (!info.usable) note(stack, info.warning);
 
-  // 2. Votre widget Scriptable.
-  const widget = make("section", "w-section");
-  widget.setAttribute("aria-labelledby", "titre-widget");
-  const h3w = make("h3", "", "Votre widget");
-  h3w.id = "titre-widget";
-  widget.appendChild(h3w);
-  widget.appendChild(make("p", "w-note", "Relié à votre compte."));
-  const store = make("a", "link-button", "Installer Scriptable (App Store, gratuit)");
+  if (widgetsUi.links) {
+    const add = make("div", "group");
+    add.appendChild(make("h3", "group-title", "Touchez un raccourci, puis « Ajouter le raccourci »"));
+    const list = make("div", "list");
+    for (const name of SHORTCUT_NAMES) {
+      const found = widgetsUi.links.shortcuts.find((x) => x.name === name);
+      if (!found) continue;
+      const a = make("a", "row");
+      a.href = found.url;
+      a.append(make("span", "row-text", name), icon("chevron", "ico chev"));
+      list.appendChild(a);
+    }
+    add.appendChild(list);
+    note(add, `Liens valables ${Math.round(widgetsUi.links.expiresInS / 60)} minutes. Si rien ne se passe, ouvrez cette page dans Safari : le téléchargement peut échouer dans l'app installée sur l'écran d'accueil.`);
+    stack.appendChild(add);
+  }
+
+  // Widget Scriptable.
+  const widget = make("div", "group");
+  widget.appendChild(make("h3", "group-title", "Widget"));
+  const widgetList = make("div", "list");
+  widgetList.appendChild(listRow({
+    id: "row-install-widget", label: "Mon widget",
+    value: widgetsUi.busy === "widget" ? "Préparation…" : (loaded ? installedValue(widgetsUi.tokens, "read") : ""),
+    onClick: () => { if (!busy && info.usable) installWidget(); },
+  }));
+  if (busy || !info.usable) widgetList.firstChild.setAttribute("aria-disabled", "true");
+  removeRows(widgetList, "read");
+  const store = make("a", "row");
   store.href = SCRIPTABLE_URL;
   store.target = "_blank";
   store.rel = "noopener noreferrer";
-  widget.appendChild(store);
-  widget.appendChild(act(widgetsUi.busy === "widget" ? "Préparation…" : "Installer le widget", "primary", installWidget, busy || !info.usable));
-  if (!info.usable) widget.appendChild(make("p", "w-note", info.warning));
-  const wlist = make("ol", "steps");
-  ["Dans Scriptable, touchez « + ».", "Collez le script copié.", "Nommez le script « Ostal ».", "Ajoutez le widget Scriptable à l'écran d'accueil et choisissez le script Ostal."]
-    .forEach((text, i) => wlist.appendChild(step(i + 1, i === 0 ? "now" : "", [make("p", "", text)])));
-  widget.appendChild(wlist);
-  widget.appendChild(make("p", "w-note", "Le widget montre le mode de la maison. Absent et Présent changent tout seuls."));
-  revokes(widget, "read", "Révoquer le widget");
-  body.appendChild(widget);
+  store.append(make("span", "row-text", "Installer Scriptable (App Store, gratuit)"), icon("chevron", "ico chev"));
+  widgetList.appendChild(store);
+  widget.appendChild(widgetList);
+  stack.appendChild(widget);
+  if (widgetsUi.copied) {
+    const steps = make("div", "group");
+    steps.appendChild(make("h3", "group-title", "Dans Scriptable"));
+    const list = make("div", "list");
+    ["Touchez « + ».", "Collez le script copié.", "Nommez le script « Ostal ».", "Ajoutez le widget Scriptable à l'écran d'accueil et choisissez le script Ostal."]
+      .forEach((text, i) => list.appendChild(make("div", "row", `${i + 1}. ${text}`)));
+    steps.appendChild(list);
+    stack.appendChild(steps);
+  }
   if (manualText) {
     const area = make("textarea", "widgets-script");
     area.value = manualText;
     area.readOnly = true;
     area.setAttribute("aria-label", "Script Ostal à copier");
-    body.appendChild(area);
+    stack.appendChild(area);
+    body.replaceChildren(stack);
     area.focus();
     area.select();
+    return;
   }
+  body.replaceChildren(stack);
 }
 
 /** Le toucher d'une notification :`#evenement=<id>` ouvre la fiche de l'événement. */
@@ -2425,30 +2641,29 @@ async function openFromUrl(url) {
     const ev = await api.request("GET", `/api/events/${encodeURIComponent(id)}`);
     if (ev) openEvent(ev);
   } catch {
-    toast("Cet événement n'existe plus.");
+    toast("Cet événement n'existe plus.", { error: true });
   }
 }
 
 // ---------------------------------------------------------------------------
 // Navigation, connexion, démarrage
 // ---------------------------------------------------------------------------
-const TITLES = { devices: "Appareils", plan: "Plan", temps: "Températures", cameras: "Caméras" };
+/** Revient sur l'onglet Caméras là où il en était : les vignettes, ou la page des événements. */
+const renderCameraTab = () => (camPage === "events" ? renderEvents() : renderCameras());
+const TITLES = { devices: "Maison", temps: "Températures", cameras: "Caméras", plan: "Plan" };
 
 // ---------------------------------------------------------------------------
-// Le mode de la maison : la pastille en haut et l'entrée « Mode » de la barre du bas ouvrent la
-// même feuille, avec les quatre choix et ce que chacun fait des caméras
+// Le mode de la maison : la pastille de la rangée de titre (sur les quatre vues) ouvre une feuille avec la
+// présence en une ligne et les quatre modes ; elle se ferme au choix.
 // ---------------------------------------------------------------------------
 const modeChip = $("#mode-chip");
-const modeTab = $("#tab-mode");
 /** Le mode que cette app vient de demander (pas de notification pour lui). */
 let modeRequested = null;
 const modeUi = { open: false, pending: null };
 
 function renderModeChip() {
   const shown = state.loaded && state.hasMode;
-  modeChip.hidden = !shown;
-  modeTab.hidden = !shown;
-  const label = modeLabel(state.mode);
+  modeChip.hidden = !shown || (roomEdit.active && tab === "devices");
   const lost = Boolean(state.lostAt);
   const auto = Boolean(state.presence?.auto_mode);
   const key = JSON.stringify([shown, state.mode, lost, auto]);
@@ -2456,25 +2671,15 @@ function renderModeChip() {
   modeChip._key = key;
   const present = state.mode === "present";
   const named = presence.modeChipLabel(state.mode, auto);
-  const aria = lost ? `${named}. Modifiable quand la maison répond.` : `${named}. Changer de mode`;
-  // La pastille : « Mode : Présent » ; les autres modes ont en plus leur pictogramme.
-  const pill = make("span", "pill");
-  if (!present) { const pic = make("span", "ico"); pic.innerHTML = modeIcon(state.mode); pill.appendChild(pic); }
-  pill.append(`Mode : ${label}`);
+  const pill = make("span", "mode-pill");
+  pill.append(modeLabel(state.mode), icon("chevronDown"));
   modeChip.replaceChildren(pill);
   modeChip.className = `mode-chip${present ? " present" : ""}${lost ? " lost" : ""}`;
-  modeChip.setAttribute("aria-label", aria);
-  modeChip.setAttribute("aria-disabled", String(lost));
-  // L'entrée de la barre du bas : le mode actuel, avec l'icône de ce mode.
-  $("#tab-mode-icon").innerHTML = modeIcon(state.mode);
-  $("#tab-mode-label").textContent = label;
-  modeTab.className = `tab-mode${present ? " present" : ""}${lost ? " lost" : ""}`;
-  modeTab.setAttribute("aria-label", aria);
-  modeTab.setAttribute("aria-disabled", String(lost));
+  modeChip.setAttribute("aria-label", lost ? `${named}. ${LOST_MODE_NOTE}` : `${named}. Changer de mode`);
 }
 
 function openModeSheet() {
-  if (!state.loaded || !state.hasMode || state.lostAt) return;
+  if (!state.loaded || !state.hasMode) return;
   closeSheet();
   modeUi.open = true;
   modeUi.pending = null;
@@ -2485,72 +2690,171 @@ function openModeSheet() {
 
 function renderModeSheet() {
   const body = $("#sheet-body");
+  const lost = Boolean(state.lostAt);
+  // Qui est là, en une ligne ; la liaison perdue et le mode automatique s'expliquent en dessous.
+  const people = presence.presenceLine(state.presence);
+  const card = presence.presenceCard(state.presence, state.mode);
+  const lines = [people, card?.note, state.presence?.auto_mode ? "Le mode suit la présence des téléphones." : "", lost ? LOST_MODE_NOTE : ""].filter(Boolean);
+  // Appelée à chaque changement de la maison : on ne refait la feuille que si elle change (le focus reste en place).
+  const key = JSON.stringify([state.mode, lost, modeUi.pending, lines]);
+  if (body.dataset.id === "mode" && body._modeKey === key) return;
+  body._modeKey = key;
   body.dataset.id = "mode";
-  const list = make("div", "modes");
+  const stack = make("div");
+  if (lines.length) stack.appendChild(make("p", "mode-presence", lines.join(" · ")));
+  const list = make("div", "list mode-list");
   list.setAttribute("role", "group");
   list.setAttribute("aria-label", "Mode de la maison");
   for (const m of MODES) {
     const active = m.id === state.mode;
-    const row = make("button", `mode-row ${m.id === "present" ? "present" : "away"}`);
+    const row = make("button", `row ${m.id === "present" ? "present" : "away"}`);
     row.type = "button";
     row.dataset.mode = m.id;
     row.setAttribute("aria-pressed", String(active));
-    row.disabled = modeUi.pending !== null;
+    row.disabled = lost || modeUi.pending !== null;
     const pic = make("span", "ico");
     pic.innerHTML = modeIcon(m.id);
-    const text = make("span", "mode-text");
-    text.append(make("span", "mode-name", m.label), make("span", "mode-effect", effect(m.id)));
+    const text = make("span", "row-text");
+    text.appendChild(make("span", "", m.label));
+    // L'effet sur les caméras, sous le mode choisi seulement (phrase jumelle de `HomeMode::effect`, mode.js).
+    if (active) text.appendChild(make("span", "mode-effect", effect(m.id)));
     row.append(pic, text);
-    // Le choix ne s'affiche qu'une fois le serveur confirmé : en attendant, « Envoi… » ; ensuite « Actif ».
-    if (modeUi.pending === m.id) row.appendChild(make("span", "mode-state", "Envoi…"));
-    else if (active) {
-      const mark = make("span", "mode-state");
-      if (m.id !== "present") mark.appendChild(icon("check"));
-      mark.append("Actif");
-      row.appendChild(mark);
-    }
+    if (modeUi.pending === m.id) { const spin = make("span", "spin"); spin.setAttribute("aria-hidden", "true"); row.appendChild(spin); }
+    else if (active) row.appendChild(icon("check", "ico check"));
     row.addEventListener("click", () => chooseMode(m.id));
     list.appendChild(row);
   }
-  body.replaceChildren(list);
+  stack.appendChild(list);
+  body.replaceChildren(stack);
 }
 
-/** Demande le changement au serveur. La feuille suit sa réponse (et l'événement `mode_changed`
- *  qu'il diffuse à tous) : rien n'est affiché avant sa confirmation. */
+/** Demande le changement au serveur. La rangée choisie porte un indicateur le temps de la réponse ; la
+ *  feuille se ferme dès que le serveur a confirmé (2 touchers, pas 3). */
 async function chooseMode(id) {
-  if (modeUi.pending || id === state.mode) return;
+  if (modeUi.pending || state.lostAt) return;
+  if (id === state.mode) { closeSheet(); return; }
   modeRequested = id;
   modeUi.pending = id;
   renderModeSheet();
   try {
     const result = await api.request("PUT", "/api/mode", { mode: id, source: { kind: "web" } });
     if (isMode(result?.mode)) { state.mode = result.mode; scheduleRender(true); }
+    modeUi.pending = null;
+    if (modeUi.open) closeSheet();
+    return;
   } catch (error) {
     modeRequested = null;
-    toast(error.detail || "Le mode n'a pas pu être changé.");
+    const text = error?.status === 0 ? "Mode non changé : plus de connexion à la maison." : reasonOf(error, "Le mode n'a pas pu être changé.");
+    toast(text, { error: true, retry: () => chooseMode(id) });
   }
   modeUi.pending = null;
   if (modeUi.open) renderModeSheet();
 }
 
 modeChip.addEventListener("click", openModeSheet);
-modeTab.addEventListener("click", openModeSheet);
+$("#settings-open").addEventListener("click", openSettings);
 
-/** « La maison ne répond pas » : le bandeau, sous l'en-tête, sur tous les onglets. Les dernières
- *  valeurs restent à l'écran (atténuées sur Appareils). */
-function renderLost() {
+// ---- La ligne d'alerte (44 pt), sous la rangée de titre -------------------------------------------------
+
+/** Une seule ligne, jamais deux : « Plus de connexion à la maison · Réessayer » (liaison perdue après un
+ *  premier état, sur toutes les vues), sinon, sur Maison, « Garage ne répond plus · Voir › » ou
+ *  « 2 appareils ne répondent plus ». Tout va bien : rien. */
+function patchAlert() {
+  const slot = $("#alert-slot");
   const lost = state.loaded && Boolean(state.lostAt);
-  $("#lost").hidden = !lost;
+  const alert = lost || !state.loaded ? null
+    : tab === "devices" ? (roomEdit.active ? null : alertLine(state.devices, state.plan))
+      : tab === "cameras" && camPage === "list" ? cameraAlertNow() : null;
   const retrying = lost && state.connection === "connecting";
-  const retry = $("#retry");
-  retry.textContent = retrying ? "Nouvelle tentative…" : "Réessayer";
-  retry.disabled = retrying;
+  const key = JSON.stringify([lost, retrying, alert?.text ?? null, alert?.ids[0] ?? null, alert ? tab : null]);
+  slot.hidden = !lost && !alert;
+  if (slot._key === key) return;
+  slot._key = key;
+  if (lost) {
+    const line = make("div", "alert-line");
+    line.setAttribute("role", "status");
+    const retry = make("button", "alert-action", retrying ? "Nouvelle tentative…" : "Réessayer");
+    retry.type = "button";
+    retry.disabled = retrying;
+    retry.addEventListener("click", retryConnection);
+    line.append(make("span", "alert-text", api.LOST_TITLE), retry);
+    slot.replaceChildren(line);
+  } else if (alert?.info) {
+    // Une information, sans suite à donner : « Vidéo non prise en charge · iOS 17 requis ».
+    const line = make("div", "alert-line");
+    line.setAttribute("role", "status");
+    line.append(icon("alert"), make("span", "alert-text", alert.text));
+    slot.replaceChildren(line);
+  } else if (alert) {
+    const line = make("button", "alert-line");
+    line.type = "button";
+    line.setAttribute("aria-label", `${alert.text}. Voir`);
+    line.append(icon("alert"), make("span", "alert-text", alert.text), make("span", "alert-action", "Voir ›"));
+    line.addEventListener("click", () => {
+      if (alert.onActivate) alert.onActivate();
+      else if (alert.ids.length === 1) openDetail(alert.ids[0]);
+      else document.querySelector(".room.alert")?.scrollIntoView({ block: "center", behavior: "smooth" });
+    });
+    slot.replaceChildren(line);
+  } else slot.replaceChildren();
+}
+
+function retryConnection() {
+  state.connection = "connecting";
+  patchAlert();
+  events?.restart();
+}
+
+// ---- Avant le premier état : squelettes pendant 3 s, puis « Plus de connexion à la maison » ------------
+
+let coldTimer = null;
+
+/** Le même rendu pour les quatre vues (Températures, Caméras et Plan n'écrivent plus « Chargement… »). */
+function renderUnloaded() {
+  const phase = api.coldStartPhase(state.loaded, state.startedAt);
+  const key = `unloaded:${phase}`;
+  if (view._tab === key) return;
+  stopTemps();
+  stopPlan();
+  stopPlayers();
+  view._tab = key;
+  view.replaceChildren();
+  view.setAttribute("aria-busy", String(phase === "skeleton"));
+  if (phase === "skeleton") {
+    view.setAttribute("aria-label", "Chargement de la maison");
+    // Quatre bandes pleine largeur de 89 (planche Mob-Liaison-perdue : un titre de 44 et une rangée de 45), deux barres carrées, sans animation.
+    for (const rows of [1, 1, 1, 1]) {
+      const skel = make("div", "skel");
+      skel.setAttribute("aria-hidden", "true");
+      const band = make("div", "skel-band");
+      band.appendChild(make("i"));
+      skel.appendChild(band);
+      for (let r = 0; r < rows; r++) {
+        const row = make("div", "skel-row");
+        row.appendChild(make("i"));
+        skel.appendChild(row);
+      }
+      view.appendChild(skel);
+    }
+    return;
+  }
+  view.removeAttribute("aria-label");
+  const cold = make("div", "cold");
+  cold.setAttribute("role", "status");
+  const retry = make("button", "primary", "Réessayer");
+  retry.type = "button";
+  retry.addEventListener("click", retryConnection);
+  cold.append(make("h2", "", api.LOST_TITLE), make("p", "", api.LOST_HINT), retry);
+  view.appendChild(cold);
 }
 
 function render() {
   renderModeChip();
-  renderLost();
+  patchAlert();
   if (modeUi.open && !modeUi.pending) renderModeSheet();
+  if (!state.loaded) { renderUnloaded(); return; }
+  view.removeAttribute("aria-busy");
+  view.removeAttribute("aria-label");
   if (tab === "devices") renderDevices();
   else if (tab === "plan") {
     structureDirty = false;
@@ -2558,6 +2862,9 @@ function render() {
   } else if (tab === "temps") {
     structureDirty = false;
     renderTemps();
+  } else if (tab === "cameras" && camPage === "events") {
+    structureDirty = false;
+    if (view._tab !== "events") renderEvents();
   } else if (tab === "cameras") {
     const signature = camSignature();
     if (fullCam && structureDirty && view._camSignature !== signature) {
@@ -2572,20 +2879,46 @@ function render() {
   }
 }
 
+// ---- Les onglets : chacun garde son défilement ; un second toucher sur l'actif remonte en haut -----------
+
+const scrollOf = new Map();
+const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+
+/** Le grand titre se replie en titre de 17 pt au défilement. La rangée garde sa hauteur : rien ne bouge
+ *  quand le titre change ; deux seuils (24 et 8 pt) évitent tout clignotement au bord. */
+function updateTitleFold() {
+  const bar = $("#topbar");
+  if (bar.classList.contains("sub")) return; // une page à retour (Événements) garde son grand titre
+  const folded = bar.classList.contains("collapsed");
+  if (!folded && window.scrollY > 24) bar.classList.add("collapsed");
+  else if (folded && window.scrollY < 8) bar.classList.remove("collapsed");
+}
+window.addEventListener("scroll", updateTitleFold, { passive: true });
+
 function selectTab(name) {
-  if (tab === name && view._tab === name) return;
+  if (tab === name && view._tab === name) {
+    window.scrollTo({ top: 0, behavior: reducedMotion() ? "auto" : "smooth" });
+    return;
+  }
+  if (tab !== name) scrollOf.set(tab, window.scrollY);
+  if (name !== "devices" && roomEdit.active) { roomEdit.active = false; roomEdit.drag = null; }
   tab = name;
   if (name !== "cameras") { exitFull(); stopPlayers(); }
   if (name !== "temps") stopTemps();
   if (name !== "plan") stopPlan();
-  $("#title").textContent = TITLES[name];
-  document.querySelectorAll("#tabs [data-tab]").forEach((b) => {
-    if (b.dataset.tab === name) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+  camPage = "list";
+  syncHeader();
+  syncHeaderButtons();
+  document.querySelectorAll("#tabs [data-tab]").forEach((a) => {
+    if (a.dataset.tab === name) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   });
   view._tab = null;
   structureDirty = true;
   window.scrollTo(0, 0);
   render();
+  const back = scrollOf.get(name);
+  if (back) window.scrollTo(0, back);
+  updateTitleFold();
 }
 
 /** Le message d'erreur sous le mot de passe (avec son icône), ou rien. */
@@ -2599,31 +2932,38 @@ function setLoginError(text) {
 function showLogin(message, info = false) {
   events?.close();
   events = null;
+  clearTimeout(coldTimer);
   confirmDone?.(false);
   closeSheet();
   exitFull();
   stopPlayers();
   stopTemps();
   stopPlan();
+  document.querySelector(".toast")?.remove();
   $("#login").hidden = false;
   $("#app").hidden = true;
   $("#topbar").hidden = true;
   $("#tabs").hidden = true;
+  $("#alert-slot").hidden = true;
+  $("#alert-slot")._key = null;
   $("#login-info").hidden = !(info && message);
   $("#login-info-text").textContent = info ? (message ?? "") : "";
-  $("#login-intro").hidden = Boolean(info && message);
   setLoginError(info ? "" : message);
   state.devices.clear();
   state.loaded = false;
   state.updatedAt = null;
   state.lostAt = null;
+  state.startedAt = null;
   state.tokens = null;
-  state.notice = "";
   stopPresence();
   stopRequests();
   pick.asked = false;
   pushUi.mine = null;
-  $("#lost").hidden = true;
+  pushUi.status = null;
+  connUi.list = null;
+  extUi.list = null;
+  Object.assign(widgetsUi, { tokens: null, links: null, busy: "", message: "", error: "", copied: false });
+  modeChip._key = null;
   historyCache.clear();
 }
 
@@ -2633,13 +2973,16 @@ function start() {
   $("#topbar").hidden = false;
   $("#tabs").hidden = false;
   mountIcons();
+  state.startedAt = Date.now();
+  clearTimeout(coldTimer);
+  coldTimer = setTimeout(() => scheduleRender(false), api.COLD_START_MS + 50); // 3 s sans premier état : « Plus de connexion à la maison »
   selectTab(tab);
   events = api.connectEvents({
     onSnapshot: applySnapshot,
     onEvent: applyEvent,
     onStatus: (s) => {
       state.connection = s;
-      // La liaison perdue après avoir été établie : le bandeau reste, sans clignoter à chaque nouvel essai.
+      // La liaison perdue après avoir été établie : la ligne d'alerte reste, sans clignoter à chaque nouvel essai.
       if (s === "connected") state.lostAt = null;
       else if (s === "lost" && state.loaded && !state.lostAt) state.lostAt = Date.now();
       scheduleRender(false);
@@ -2654,8 +2997,8 @@ function start() {
   syncPush();
 }
 
-/** Les jetons (mode et lecture) : l'état de la carte « Installer sur l'iPhone ». Un serveur plus
- *  ancien ou injoignable : pas de carte. */
+/** Les accès (raccourcis et widget) : la valeur de la rangée « Raccourcis et widget » de Réglages. Un
+ *  serveur plus ancien ou injoignable : pas de valeur. */
 async function loadTokens() {
   try {
     state.tokens = await api.request("GET", "/api/tokens");
@@ -2669,7 +3012,7 @@ function loginMessage(error) {
     case "invalid_credentials": return "Identifiant ou mot de passe incorrect.";
     case "too_many_attempts": return `Trop d'essais. Réessayez dans ${error.retryAfter ?? 30} s.`;
     case "version_incompatible": return "Le serveur et l'app ne parlent pas la même version. Mettez le serveur à jour.";
-    case "network": return `${api.HOUSE_SILENT} ${api.houseHint()}`;
+    case "network": return `${api.LOST_TITLE}. ${api.LOST_HINT}`;
     default: return "Connexion impossible.";
   }
 }
@@ -2681,10 +3024,9 @@ $("#login-form").addEventListener("submit", async (event) => {
   const submit = formEl.querySelector("button[type=submit]");
   if (submit.disabled) return; // pas de double envoi
   submit.disabled = true;
-  // Dès la première tentative, « Session expirée » s'efface : la phrase d'accueil revient, et c'est
-  // le résultat de cette tentative (ou rien) qui s'affiche, jamais les deux messages ensemble.
+  // Dès la première tentative, « Session expirée » s'efface : c'est le résultat de cette tentative (ou
+  // rien) qui s'affiche, jamais les deux messages ensemble.
   $("#login-info").hidden = true;
-  $("#login-intro").hidden = false;
   setLoginError("");
   try {
     await api.login(String(form.get("username")), String(form.get("password")));
@@ -2704,13 +3046,13 @@ $("#login-form").addEventListener("submit", async (event) => {
 api.onUnauthorized(() => showLogin("Session expirée : reconnectez-vous.", true));
 
 $("#tabs").addEventListener("click", (event) => {
-  const b = event.target.closest("[data-tab]");
-  if (b) selectTab(b.dataset.tab);
+  const a = event.target.closest("[data-tab]");
+  if (!a) return;
+  event.preventDefault();
+  selectTab(a.dataset.tab);
 });
-$("#lost-title-text").textContent = api.HOUSE_SILENT;
-$("#lost-hint").textContent = api.houseHint();
-$("#retry").addEventListener("click", () => { state.connection = "connecting"; renderLost(); events?.restart(); });
 $("#sheet-close").addEventListener("click", closeSheet);
+$("#sheet-back").addEventListener("click", backPage);
 $("#pick-confirm").addEventListener("click", confirmPhonePick);
 $("#pick-cancel").addEventListener("click", closePhonePick);
 $("#sheet-backdrop").addEventListener("click", closeSheet);
@@ -2738,44 +3080,18 @@ document.addEventListener("keydown", (e) => {
   else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
 });
 
-// Tap : commande directe (lumière, volet) ou détail ; appui long : toujours le détail.
-let pressTimer = null;
-let longPressed = false;
-view.addEventListener("pointerdown", (e) => {
-  const tile = e.target.closest(".tile");
-  if (!tile) return;
-  longPressed = false;
-  clearTimeout(pressTimer);
-  pressTimer = setTimeout(() => { longPressed = true; navigator.vibrate?.(10); openDetail(tile.dataset.id); }, 500);
-});
-for (const type of ["pointerup", "pointercancel", "pointerleave", "pointermove"]) {
-  view.addEventListener(type, (e) => { if (type !== "pointermove" || Math.abs(e.movementX) + Math.abs(e.movementY) > 6) clearTimeout(pressTimer); });
-}
-view.addEventListener("contextmenu", (e) => {
-  const tile = e.target.closest(".tile");
-  if (!tile) return;
-  e.preventDefault();
-  clearTimeout(pressTimer);
-  openDetail(tile.dataset.id);
-});
+// Maison : toucher une rangée ou une pastille de capteur ouvre la fiche ; les contrôles à droite (interrupteur,
+// flèche du volet) commandent, chacun par son propre écouteur (voir `rowElement`). Plus d'appui long.
 view.addEventListener("click", (e) => {
-  if (e.target.closest("#logout")) { api.logout().then(() => showLogin()); return; }
-  if (e.target.closest("#notifications")) { openNotifications(); return; }
-  if (e.target.closest("#connections")) { openConnections(); return; }
-  if (e.target.closest("#agents")) { openAgents(); return; }
-  if (e.target.closest("#my-phone")) { loadPhones().then(() => openPhonePick(false)); return; }
-  if (e.target.closest("#widgets")) { openWidgets(); return; }
-  if (e.target.closest("#extensions")) { openExtensions(); return; }
   const cam = e.target.closest(".cam");
   if (cam) {
     if (fullCam) { if (e.target.closest(".cam-fs")) exitFull(); } else if (cam.classList.contains("ok")) enterFull(cam.dataset.camera);
     return;
   }
-  const tile = e.target.closest(".tile");
-  if (!tile) return;
-  if (longPressed) { longPressed = false; return; }
-  const dev = state.devices.get(tile.dataset.id);
-  if (dev) actOn(dev, tile.dataset.action);
+  const open = e.target.closest("[data-open]");
+  if (open) { e.preventDefault(); openDetail(open.dataset.open); return; }
+  const goto = e.target.closest("[data-goto]");
+  if (goto) { e.preventDefault(); selectTab(goto.dataset.goto); }
 });
 
 // Réveil de l'appareil : après plus de 15 s cachée, la connexion est probablement morte sans
@@ -2788,7 +3104,7 @@ function wake() {
   loadPresence();
   loadWeather();
   loadRequests();
-  if (tab === "cameras") renderCameras();
+  if (tab === "cameras") renderCameraTab();
 }
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
@@ -2802,7 +3118,7 @@ document.addEventListener("visibilitychange", () => {
     else {
       events?.reconnectNow();
       loadRequests();
-      if (tab === "cameras") renderCameras();
+      if (tab === "cameras") renderCameraTab();
     }
   }
 });

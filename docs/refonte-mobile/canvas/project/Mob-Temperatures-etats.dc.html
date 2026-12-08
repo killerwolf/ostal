@@ -1,0 +1,474 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Mob Températures états</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#5fb6de}a:hover{color:#8fd0ee}
+</style>
+</helmet>
+<div style="width: 2205px; height: 960px; box-sizing: border-box; position: relative; display: flex; align-items: flex-start; gap: 40px; padding: 40px; overflow: hidden; background: #060d11; font-family: -apple-system, 'SF Pro Text', system-ui, sans-serif;">
+
+  <!-- 1. Curseur au toucher : bande de valeurs de 72 SUPERPOSÉE (elle recouvre le segment et le bas de l'en-tête, bord bas collé au graphique), valeur extérieure comprise ; graphique et liste restent à leur place (52 + 44 + 300 + 195 = 591 sur 715) -->
+  <div style="flex: none; display: flex; flex-direction: column; gap: 10px;">
+    <div style="height: 18px; font-size: 13px; line-height: 18px; color: #9aacb5;">Curseur au toucher</div>
+    <div style="width: 393px; height: 852px; box-sizing: border-box; position: relative; display: flex; flex-direction: column; overflow: hidden; border-radius: 40px; background: #0b151b; color: #e8eef1; font-size: 17px; line-height: 22px;">
+
+      <div style="flex: none; height: 54px;"></div>
+
+      <header style="flex: none; height: 52px; box-sizing: border-box; display: flex; align-items: center; gap: 0; padding: 0 0 0 16px;">
+        <h1 style="flex: 1; min-width: 0; margin: 0; font-size: 34px; line-height: 41px; font-weight: 700;">Températures</h1>
+        <a href="Mob-Mode.dc.html" aria-label="Mode de la maison : Présent" style="flex: none; height: 44px; box-sizing: border-box; padding: 0 16px 0 0; display: inline-flex; align-items: center; text-decoration: none;">
+          <span style="height: 32px; box-sizing: border-box; padding: 0 8px; display: inline-flex; align-items: center; gap: 4px; background: #ffc35a; color: #10232d; font-size: 15px; line-height: 20px; font-weight: 600;">Présent
+            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"></path></svg>
+          </span>
+        </a>
+      </header>
+
+      <main style="flex: 1; min-height: 0; box-sizing: border-box; display: flex; flex-direction: column; gap: 0; padding: 0; overflow: hidden;">
+
+        <div role="group" aria-label="Période" style="flex: none; height: 44px; box-sizing: border-box; display: grid; grid-template-columns: repeat(3, 1fr); gap: 0; padding: 0;">
+          <button type="button" aria-pressed="false" style="height: 44px; margin: 0; padding: 0; display: flex; align-items: center; border: 0; background: transparent; color: #9aacb5; font: inherit;"><span style="flex: 1; height: 36px; box-sizing: border-box; display: flex; align-items: center; justify-content: center; border-top: 1px solid #6a8190; border-bottom: 1px solid #6a8190;">1 h</span></button>
+          <button type="button" aria-pressed="true" style="height: 44px; margin: 0; padding: 0; display: flex; align-items: center; border: 0; background: transparent; color: #5fb6de; font: inherit; font-weight: 600;"><span style="flex: 1; height: 36px; box-sizing: border-box; display: flex; align-items: center; justify-content: center; border-top: 1px solid #6a8190; border-bottom: 1px solid #6a8190; border-left: 1px solid #6a8190; border-right: 1px solid #6a8190; background: #12303d;">24 h</span></button>
+          <button type="button" aria-pressed="false" style="height: 44px; margin: 0; padding: 0; display: flex; align-items: center; border: 0; background: transparent; color: #9aacb5; font: inherit;"><span style="flex: 1; height: 36px; box-sizing: border-box; display: flex; align-items: center; justify-content: center; border-top: 1px solid #6a8190; border-bottom: 1px solid #6a8190;">7 j</span></button>
+        </div>
+
+        <svg role="img" aria-label="Températures sur 24 heures, curseur à 0 h. À l'extérieur : 3,9 °C. Salon : 18,3 °C. Chambre : 16,4 °C." width="393" height="300" viewBox="0 0 393 300" style="flex: none; display: block;">
+          <rect x="44" y="0" width="349" height="284" fill="#12202a"></rect>
+          <path d="M44 12H393M44 56H393M44 100H393M44 144H393M44 188H393M44 232H393M44 276H393M127.25 0V284M210.5 0V284M293.75 0V284M377 0V284" stroke="#2a3c47" stroke-width="1" fill="none"></path>
+          <g fill="#9aacb5" font-size="12" text-anchor="start">
+            <text x="16" y="16">24</text>
+            <text x="16" y="60">20</text>
+            <text x="16" y="104">16</text>
+            <text x="16" y="148">12</text>
+            <text x="16" y="192">8</text>
+            <text x="16" y="236">4</text>
+            <text x="16" y="280">0</text>
+          </g>
+          <g fill="#9aacb5" font-size="12" text-anchor="middle">
+            <text x="127.25" y="298">18 h</text>
+            <text x="210.5" y="298">0 h</text>
+            <text x="293.75" y="298">6 h</text>
+            <text x="377" y="298">12 h</text>
+          </g>
+          <path d="M44 177 L71.75 170.4 L99.5 179.2 L127.25 199 L155 214.4 L182.75 225.4 L210.5 233.1 L238.25 238.6 L266 241.9 L293.75 239.7 L321.5 218.8 L349.25 194.6 L377 183.6" stroke="#9aacb5" stroke-width="2.5" stroke-dasharray="6 4" fill="none" stroke-linejoin="round" stroke-linecap="butt"></path>
+          <path d="M44 30.7 L71.75 21.9 L99.5 31.8 L127.25 45 L155 58.2 L182.75 68.1 L210.5 74.7 L238.25 75.8 L266 67 L293.75 53.8 L321.5 41.7 L349.25 36.2 L377 36.2" stroke="#e65a32" stroke-width="2.5" fill="none" stroke-linejoin="round" stroke-linecap="butt"></path>
+          <path d="M44 58.2 L71.75 51.6 L99.5 57.1 L127.25 67 L155 76.9 L182.75 89 L210.5 95.6 L238.25 98.9 L266 90.1 L293.75 78 L321.5 67 L349.25 63.7 L377 63.7" stroke="#3c8cdc" stroke-width="2.5" fill="none" stroke-linejoin="round" stroke-linecap="butt"></path>
+          <path d="M210.5 0V284" stroke="#9aacb5" stroke-width="1.5" fill="none"></path>
+          <rect x="206.5" y="229.1" width="8" height="8" fill="#9aacb5"></rect>
+          <rect x="206.5" y="70.7" width="8" height="8" fill="#e65a32"></rect>
+          <rect x="206.5" y="91.6" width="8" height="8" fill="#3c8cdc"></rect>
+          <rect x="373" y="179.6" width="8" height="8" fill="#9aacb5"></rect>
+          <rect x="373" y="32.2" width="8" height="8" fill="#e65a32"></rect>
+          <rect x="373" y="59.7" width="8" height="8" fill="#3c8cdc"></rect>
+        </svg>
+
+        <div style="flex: none; display: flex; flex-direction: column;">
+          <label for="case-exterieur-1" style="position: relative; height: 65px; box-sizing: border-box; display: grid; grid-template-columns: 22px 1fr auto; grid-template-rows: 44px 20px; column-gap: 16px; padding: 0 0 0 16px; border-top: 1px solid #2a3c47; color: #e8eef1;">
+            <input id="case-exterieur-1" type="checkbox" checked="checked" aria-label="Courbe À l'extérieur, 8,4 degrés, minimum 3,1, maximum 9,6 : afficher" style="position: absolute; left: 5px; top: 0; width: 44px; height: 44px; margin: 0; opacity: 0;" />
+            <span aria-hidden="true" style="grid-column: 1; grid-row: 1; align-self: center; width: 22px; height: 22px; box-sizing: border-box; display: flex; align-items: center; justify-content: center; background: #9aacb5; border: 2px solid #9aacb5;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0b151b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"></path></svg></span>
+            <span style="grid-column: 2; grid-row: 1; align-self: center; font-weight: 600;">À l'extérieur</span>
+            <span style="grid-column: 3; grid-row: 1; min-width: 104px; height: 44px; box-sizing: border-box; padding: 0 16px; display: flex; align-items: center; justify-content: flex-end; background: rgba(59,127,196,0.28); font-size: 20px; line-height: 25px; font-weight: 600;">8,4&#160;°C</span>
+            <span style="grid-column: 2 / 4; grid-row: 2; font-size: 15px; line-height: 20px; color: #9aacb5;">min 3,1&#160;°C · max 9,6&#160;°C</span>
+          </label>
+          <label for="case-salon-1" style="position: relative; height: 65px; box-sizing: border-box; display: grid; grid-template-columns: 22px 1fr auto; grid-template-rows: 44px 20px; column-gap: 16px; padding: 0 0 0 16px; border-top: 1px solid #2a3c47; color: #e8eef1;">
+            <input id="case-salon-1" type="checkbox" checked="checked" aria-label="Courbe Salon, 21,8 degrés, minimum 18,2, maximum 23,1, humidité 46 pour cent : afficher" style="position: absolute; left: 5px; top: 0; width: 44px; height: 44px; margin: 0; opacity: 0;" />
+            <span aria-hidden="true" style="grid-column: 1; grid-row: 1; align-self: center; width: 22px; height: 22px; box-sizing: border-box; display: flex; align-items: center; justify-content: center; background: #e65a32; border: 2px solid #e65a32;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0b151b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"></path></svg></span>
+            <span style="grid-column: 2; grid-row: 1; align-self: center; font-weight: 600;">Salon</span>
+            <span style="grid-column: 3; grid-row: 1; min-width: 104px; height: 44px; box-sizing: border-box; padding: 0 16px; display: flex; align-items: center; justify-content: flex-end; background: rgba(224,112,58,0.28); font-size: 20px; line-height: 25px; font-weight: 600;">21,8&#160;°C</span>
+            <span style="grid-column: 2 / 4; grid-row: 2; font-size: 15px; line-height: 20px; color: #9aacb5;">min 18,2&#160;°C · max 23,1&#160;°C · 46&#160;%</span>
+          </label>
+          <label for="case-chambre-1" style="position: relative; height: 65px; box-sizing: border-box; display: grid; grid-template-columns: 22px 1fr auto; grid-template-rows: 44px 20px; column-gap: 16px; padding: 0 0 0 16px; border-top: 1px solid #2a3c47; color: #e8eef1;">
+            <input id="case-chambre-1" type="checkbox" checked="checked" aria-label="Courbe Chambre, 19,3 degrés, minimum 16,1, maximum 20,4 : afficher" style="position: absolute; left: 5px; top: 0; width: 44px; height: 44px; margin: 0; opacity: 0;" />
+            <span aria-hidden="true" style="grid-column: 1; grid-row: 1; align-self: center; width: 22px; height: 22px; box-sizing: border-box; display: flex; align-items: center; justify-content: center; background: #3c8cdc; border: 2px solid #3c8cdc;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0b151b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"></path></svg></span>
+            <span style="grid-column: 2; grid-row: 1; align-self: center; font-weight: 600;">Chambre</span>
+            <span style="grid-column: 3; grid-row: 1; min-width: 104px; height: 44px; box-sizing: border-box; padding: 0 16px; display: flex; align-items: center; justify-content: flex-end; background: rgba(201,169,74,0.28); font-size: 20px; line-height: 25px; font-weight: 600;">19,3&#160;°C</span>
+            <span style="grid-column: 2 / 4; grid-row: 2; font-size: 15px; line-height: 20px; color: #9aacb5;">min 16,1&#160;°C · max 20,4&#160;°C</span>
+          </label>
+        </div>
+
+      </main>
+
+      <nav aria-label="Vues" style="flex: none; height: 83px; box-sizing: border-box; display: flex; padding-bottom: 34px; background: #12202a; border-top: 1px solid #2a3c47;">
+        <a href="Mob-Maison.dc.html" style="flex: 1; height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #9aacb5; text-decoration: none;">
+          <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"></path><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg>
+          <span style="font-size: 10px; line-height: 12px;">Maison</span>
+        </a>
+        <a href="Mob-Temperatures.dc.html" aria-current="page" style="flex: 1; height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #5fb6de; text-decoration: none;">
+          <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4v10.5a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z"></path></svg>
+          <span style="font-size: 10px; line-height: 12px; font-weight: 600;">Températures</span>
+        </a>
+        <a href="Mob-Cameras.dc.html" style="flex: 1; height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #9aacb5; text-decoration: none;">
+          <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"></path><rect x="2" y="6" width="14" height="12" rx="2"></rect></svg>
+          <span style="font-size: 10px; line-height: 12px;">Caméras</span>
+        </a>
+        <a href="Mob-Plan.dc.html" style="flex: 1; height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #9aacb5; text-decoration: none;">
+          <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14.106 5.553a2 2 0 0 0 1.788 0l3.659-1.83A1 1 0 0 1 21 4.619v12.764a1 1 0 0 1-.553.894l-4.553 2.277a2 2 0 0 1-1.788 0l-4.212-2.106a2 2 0 0 0-1.788 0l-3.659 1.83A1 1 0 0 1 3 19.381V6.618a1 1 0 0 1 .553-.894l4.553-2.277a2 2 0 0 1 1.788 0z"></path><path d="M15 5.764v15"></path><path d="M9 3.236v15"></path></svg>
+          <span style="font-size: 10px; line-height: 12px;">Plan</span>
+        </a>
+      </nav>
+
+      <!-- Bande de lecture : superposée (position absolute, fond opaque, trait bas), elle recouvre le segment de période et le bas de l'en-tête ; son bord bas touche le bord haut du graphique. Rien ne bouge dessous. -->
+      <div role="status" style="position: absolute; left: 0; right: 0; top: 78px; z-index: 2; height: 72px; box-sizing: border-box; padding: 8px 16px; display: flex; flex-direction: column; background: #12202a; border-bottom: 1px solid #2a3c47;">
+        <span style="font-size: 13px; line-height: 18px; color: #9aacb5;">0 h</span>
+        <div style="display: flex; align-items: flex-start; gap: 16px;">
+          <span style="display: flex; flex-direction: column;">
+            <span style="display: flex; align-items: center; gap: 4px; font-size: 13px; line-height: 18px; color: #9aacb5;"><span aria-hidden="true" style="width: 8px; height: 8px; background: #9aacb5;"></span>À l'extérieur</span>
+            <span style="font-size: 15px; line-height: 20px; font-weight: 600;">3,9&#160;°C</span>
+          </span>
+          <span style="display: flex; flex-direction: column;">
+            <span style="display: flex; align-items: center; gap: 4px; font-size: 13px; line-height: 18px; color: #9aacb5;"><span aria-hidden="true" style="width: 8px; height: 8px; background: #e65a32;"></span>Salon</span>
+            <span style="font-size: 15px; line-height: 20px; font-weight: 600;">18,3&#160;°C</span>
+          </span>
+          <span style="display: flex; flex-direction: column;">
+            <span style="display: flex; align-items: center; gap: 4px; font-size: 13px; line-height: 18px; color: #9aacb5;"><span aria-hidden="true" style="width: 8px; height: 8px; background: #3c8cdc;"></span>Chambre</span>
+            <span style="font-size: 15px; line-height: 20px; font-weight: 600;">16,4&#160;°C</span>
+          </span>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- 2. Période 7 j : axe en jours, extérieur compris (0 à 24 par pas de 4), minimum et maximum de la semaine (52 + 44 + 300 + 195 = 591) -->
+  <div style="flex: none; display: flex; flex-direction: column; gap: 10px;">
+    <div style="height: 18px; font-size: 13px; line-height: 18px; color: #9aacb5;">Période 7 j</div>
+    <div style="width: 393px; height: 852px; box-sizing: border-box; position: relative; display: flex; flex-direction: column; overflow: hidden; border-radius: 40px; background: #0b151b; color: #e8eef1; font-size: 17px; line-height: 22px;">
+
+      <div style="flex: none; height: 54px;"></div>
+
+      <header style="flex: none; height: 52px; box-sizing: border-box; display: flex; align-items: center; gap: 0; padding: 0 0 0 16px;">
+        <h1 style="flex: 1; min-width: 0; margin: 0; font-size: 34px; line-height: 41px; font-weight: 700;">Températures</h1>
+        <a href="Mob-Mode.dc.html" aria-label="Mode de la maison : Présent" style="flex: none; height: 44px; box-sizing: border-box; padding: 0 16px 0 0; display: inline-flex; align-items: center; text-decoration: none;">
+          <span style="height: 32px; box-sizing: border-box; padding: 0 8px; display: inline-flex; align-items: center; gap: 4px; background: #ffc35a; color: #10232d; font-size: 15px; line-height: 20px; font-weight: 600;">Présent
+            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"></path></svg>
+          </span>
+        </a>
+      </header>
+
+      <main style="flex: 1; min-height: 0; box-sizing: border-box; display: flex; flex-direction: column; gap: 0; padding: 0; overflow: hidden;">
+
+        <div role="group" aria-label="Période" style="flex: none; height: 44px; box-sizing: border-box; display: grid; grid-template-columns: repeat(3, 1fr); gap: 0; padding: 0;">
+          <button type="button" aria-pressed="false" style="height: 44px; margin: 0; padding: 0; display: flex; align-items: center; border: 0; background: transparent; color: #9aacb5; font: inherit;"><span style="flex: 1; height: 36px; box-sizing: border-box; display: flex; align-items: center; justify-content: center; border-top: 1px solid #6a8190; border-bottom: 1px solid #6a8190;">1 h</span></button>
+          <button type="button" aria-pressed="false" style="height: 44px; margin: 0; padding: 0; display: flex; align-items: center; border: 0; background: transparent; color: #9aacb5; font: inherit;"><span style="flex: 1; height: 36px; box-sizing: border-box; display: flex; align-items: center; justify-content: center; border-top: 1px solid #6a8190; border-bottom: 1px solid #6a8190;">24 h</span></button>
+          <button type="button" aria-pressed="true" style="height: 44px; margin: 0; padding: 0; display: flex; align-items: center; border: 0; background: transparent; color: #5fb6de; font: inherit; font-weight: 600;"><span style="flex: 1; height: 36px; box-sizing: border-box; display: flex; align-items: center; justify-content: center; border-top: 1px solid #6a8190; border-bottom: 1px solid #6a8190; border-left: 1px solid #6a8190; border-right: 1px solid #6a8190; background: #12303d;">7 j</span></button>
+        </div>
+
+        <!-- y = 276 - 11 t ; x : 14 relevés (haut et bas de chaque jour) de 44 à 377 ; 7 colonnes de 47,57 -->
+        <svg role="img" aria-label="Températures sur 7 jours. À l'extérieur : de 1,8 à 10,7 °C. Salon : de 18,9 à 23,4 °C. Chambre : de 16,5 à 20,6 °C." width="393" height="300" viewBox="0 0 393 300" style="flex: none; display: block;">
+          <rect x="44" y="0" width="349" height="284" fill="#12202a"></rect>
+          <path d="M44 12H393M44 56H393M44 100H393M44 144H393M44 188H393M44 232H393M44 276H393M91.57 0V284M139.14 0V284M186.71 0V284M234.29 0V284M281.86 0V284M329.43 0V284" stroke="#2a3c47" stroke-width="1" fill="none"></path>
+          <g fill="#9aacb5" font-size="12" text-anchor="start">
+            <text x="16" y="16">24</text>
+            <text x="16" y="60">20</text>
+            <text x="16" y="104">16</text>
+            <text x="16" y="148">12</text>
+            <text x="16" y="192">8</text>
+            <text x="16" y="236">4</text>
+            <text x="16" y="280">0</text>
+          </g>
+          <g fill="#9aacb5" font-size="12" text-anchor="middle">
+            <text x="67.79" y="298">mar.</text>
+            <text x="115.36" y="298">mer.</text>
+            <text x="162.93" y="298">jeu.</text>
+            <text x="210.5" y="298">ven.</text>
+            <text x="258.07" y="298">sam.</text>
+            <text x="305.64" y="298">dim.</text>
+            <text x="353.21" y="298">lun.</text>
+          </g>
+          <path d="M44 238.6 L69.62 185.8 L95.23 247.4 L120.85 172.6 L146.46 256.2 L172.08 192.4 L197.69 243 L223.31 158.3 L248.92 229.8 L274.54 179.2 L300.15 249.6 L325.77 167.1 L351.38 233.1 L377 183.6" stroke="#9aacb5" stroke-width="2.5" stroke-dasharray="6 4" fill="none" stroke-linejoin="round" stroke-linecap="butt"></path>
+          <path d="M44 51.6 L69.62 28.5 L95.23 47.2 L120.85 18.6 L146.46 57.1 L172.08 31.8 L197.69 68.1 L223.31 36.2 L248.92 53.8 L274.54 26.3 L300.15 46.1 L325.77 23 L351.38 60.4 L377 36.2" stroke="#e65a32" stroke-width="2.5" fill="none" stroke-linejoin="round" stroke-linecap="butt"></path>
+          <path d="M44 79.1 L69.62 58.2 L95.23 74.7 L120.85 49.4 L146.46 86.8 L172.08 61.5 L197.69 94.5 L223.31 57.1 L248.92 82.4 L274.54 54.9 L300.15 80.2 L325.77 52.7 L351.38 89 L377 63.7" stroke="#3c8cdc" stroke-width="2.5" fill="none" stroke-linejoin="round" stroke-linecap="butt"></path>
+          <rect x="373" y="179.6" width="8" height="8" fill="#9aacb5"></rect>
+          <rect x="373" y="32.2" width="8" height="8" fill="#e65a32"></rect>
+          <rect x="373" y="59.7" width="8" height="8" fill="#3c8cdc"></rect>
+        </svg>
+
+        <div style="flex: none; display: flex; flex-direction: column;">
+          <label for="case-exterieur-2" style="position: relative; height: 65px; box-sizing: border-box; display: grid; grid-template-columns: 22px 1fr auto; grid-template-rows: 44px 20px; column-gap: 16px; padding: 0 0 0 16px; border-top: 1px solid #2a3c47; color: #e8eef1;">
+            <input id="case-exterieur-2" type="checkbox" checked="checked" aria-label="Courbe À l'extérieur, 8,4 degrés, minimum 1,8, maximum 10,7 : afficher" style="position: absolute; left: 5px; top: 0; width: 44px; height: 44px; margin: 0; opacity: 0;" />
+            <span aria-hidden="true" style="grid-column: 1; grid-row: 1; align-self: center; width: 22px; height: 22px; box-sizing: border-box; display: flex; align-items: center; justify-content: center; background: #9aacb5; border: 2px solid #9aacb5;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0b151b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"></path></svg></span>
+            <span style="grid-column: 2; grid-row: 1; align-self: center; font-weight: 600;">À l'extérieur</span>
+            <span style="grid-column: 3; grid-row: 1; min-width: 104px; height: 44px; box-sizing: border-box; padding: 0 16px; display: flex; align-items: center; justify-content: flex-end; background: rgba(59,127,196,0.28); font-size: 20px; line-height: 25px; font-weight: 600;">8,4&#160;°C</span>
+            <span style="grid-column: 2 / 4; grid-row: 2; font-size: 15px; line-height: 20px; color: #9aacb5;">min 1,8&#160;°C · max 10,7&#160;°C</span>
+          </label>
+          <label for="case-salon-2" style="position: relative; height: 65px; box-sizing: border-box; display: grid; grid-template-columns: 22px 1fr auto; grid-template-rows: 44px 20px; column-gap: 16px; padding: 0 0 0 16px; border-top: 1px solid #2a3c47; color: #e8eef1;">
+            <input id="case-salon-2" type="checkbox" checked="checked" aria-label="Courbe Salon, 21,8 degrés, minimum 18,9, maximum 23,4, humidité 46 pour cent : afficher" style="position: absolute; left: 5px; top: 0; width: 44px; height: 44px; margin: 0; opacity: 0;" />
+            <span aria-hidden="true" style="grid-column: 1; grid-row: 1; align-self: center; width: 22px; height: 22px; box-sizing: border-box; display: flex; align-items: center; justify-content: center; background: #e65a32; border: 2px solid #e65a32;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0b151b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"></path></svg></span>
+            <span style="grid-column: 2; grid-row: 1; align-self: center; font-weight: 600;">Salon</span>
+            <span style="grid-column: 3; grid-row: 1; min-width: 104px; height: 44px; box-sizing: border-box; padding: 0 16px; display: flex; align-items: center; justify-content: flex-end; background: rgba(224,112,58,0.28); font-size: 20px; line-height: 25px; font-weight: 600;">21,8&#160;°C</span>
+            <span style="grid-column: 2 / 4; grid-row: 2; font-size: 15px; line-height: 20px; color: #9aacb5;">min 18,9&#160;°C · max 23,4&#160;°C · 46&#160;%</span>
+          </label>
+          <label for="case-chambre-2" style="position: relative; height: 65px; box-sizing: border-box; display: grid; grid-template-columns: 22px 1fr auto; grid-template-rows: 44px 20px; column-gap: 16px; padding: 0 0 0 16px; border-top: 1px solid #2a3c47; color: #e8eef1;">
+            <input id="case-chambre-2" type="checkbox" checked="checked" aria-label="Courbe Chambre, 19,3 degrés, minimum 16,5, maximum 20,6 : afficher" style="position: absolute; left: 5px; top: 0; width: 44px; height: 44px; margin: 0; opacity: 0;" />
+            <span aria-hidden="true" style="grid-column: 1; grid-row: 1; align-self: center; width: 22px; height: 22px; box-sizing: border-box; display: flex; align-items: center; justify-content: center; background: #3c8cdc; border: 2px solid #3c8cdc;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0b151b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"></path></svg></span>
+            <span style="grid-column: 2; grid-row: 1; align-self: center; font-weight: 600;">Chambre</span>
+            <span style="grid-column: 3; grid-row: 1; min-width: 104px; height: 44px; box-sizing: border-box; padding: 0 16px; display: flex; align-items: center; justify-content: flex-end; background: rgba(201,169,74,0.28); font-size: 20px; line-height: 25px; font-weight: 600;">19,3&#160;°C</span>
+            <span style="grid-column: 2 / 4; grid-row: 2; font-size: 15px; line-height: 20px; color: #9aacb5;">min 16,5&#160;°C · max 20,6&#160;°C</span>
+          </label>
+        </div>
+
+      </main>
+
+      <nav aria-label="Vues" style="flex: none; height: 83px; box-sizing: border-box; display: flex; padding-bottom: 34px; background: #12202a; border-top: 1px solid #2a3c47;">
+        <a href="Mob-Maison.dc.html" style="flex: 1; height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #9aacb5; text-decoration: none;">
+          <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"></path><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg>
+          <span style="font-size: 10px; line-height: 12px;">Maison</span>
+        </a>
+        <a href="Mob-Temperatures.dc.html" aria-current="page" style="flex: 1; height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #5fb6de; text-decoration: none;">
+          <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4v10.5a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z"></path></svg>
+          <span style="font-size: 10px; line-height: 12px; font-weight: 600;">Températures</span>
+        </a>
+        <a href="Mob-Cameras.dc.html" style="flex: 1; height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #9aacb5; text-decoration: none;">
+          <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"></path><rect x="2" y="6" width="14" height="12" rx="2"></rect></svg>
+          <span style="font-size: 10px; line-height: 12px;">Caméras</span>
+        </a>
+        <a href="Mob-Plan.dc.html" style="flex: 1; height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #9aacb5; text-decoration: none;">
+          <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14.106 5.553a2 2 0 0 0 1.788 0l3.659-1.83A1 1 0 0 1 21 4.619v12.764a1 1 0 0 1-.553.894l-4.553 2.277a2 2 0 0 1-1.788 0l-4.212-2.106a2 2 0 0 0-1.788 0l-3.659 1.83A1 1 0 0 1 3 19.381V6.618a1 1 0 0 1 .553-.894l4.553-2.277a2 2 0 0 1 1.788 0z"></path><path d="M15 5.764v15"></path><path d="M9 3.236v15"></path></svg>
+          <span style="font-size: 10px; line-height: 12px;">Plan</span>
+        </a>
+      </nav>
+
+    </div>
+  </div>
+
+  <!-- 3. « À l'extérieur » décoché : case vide, plus de courbe en tirets, axe resserré sur les pièces (16 à 24 par pas de 2, 32 px par °C) : 52 + 44 + 300 + 195 = 591 -->
+  <div style="flex: none; display: flex; flex-direction: column; gap: 10px;">
+    <div style="height: 18px; font-size: 13px; line-height: 18px; color: #9aacb5;">« À l'extérieur » décoché</div>
+    <div style="width: 393px; height: 852px; box-sizing: border-box; position: relative; display: flex; flex-direction: column; overflow: hidden; border-radius: 40px; background: #0b151b; color: #e8eef1; font-size: 17px; line-height: 22px;">
+
+      <div style="flex: none; height: 54px;"></div>
+
+      <header style="flex: none; height: 52px; box-sizing: border-box; display: flex; align-items: center; gap: 0; padding: 0 0 0 16px;">
+        <h1 style="flex: 1; min-width: 0; margin: 0; font-size: 34px; line-height: 41px; font-weight: 700;">Températures</h1>
+        <a href="Mob-Mode.dc.html" aria-label="Mode de la maison : Présent" style="flex: none; height: 44px; box-sizing: border-box; padding: 0 16px 0 0; display: inline-flex; align-items: center; text-decoration: none;">
+          <span style="height: 32px; box-sizing: border-box; padding: 0 8px; display: inline-flex; align-items: center; gap: 4px; background: #ffc35a; color: #10232d; font-size: 15px; line-height: 20px; font-weight: 600;">Présent
+            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"></path></svg>
+          </span>
+        </a>
+      </header>
+
+      <main style="flex: 1; min-height: 0; box-sizing: border-box; display: flex; flex-direction: column; gap: 0; padding: 0; overflow: hidden;">
+
+        <div role="group" aria-label="Période" style="flex: none; height: 44px; box-sizing: border-box; display: grid; grid-template-columns: repeat(3, 1fr); gap: 0; padding: 0;">
+          <button type="button" aria-pressed="false" style="height: 44px; margin: 0; padding: 0; display: flex; align-items: center; border: 0; background: transparent; color: #9aacb5; font: inherit;"><span style="flex: 1; height: 36px; box-sizing: border-box; display: flex; align-items: center; justify-content: center; border-top: 1px solid #6a8190; border-bottom: 1px solid #6a8190;">1 h</span></button>
+          <button type="button" aria-pressed="true" style="height: 44px; margin: 0; padding: 0; display: flex; align-items: center; border: 0; background: transparent; color: #5fb6de; font: inherit; font-weight: 600;"><span style="flex: 1; height: 36px; box-sizing: border-box; display: flex; align-items: center; justify-content: center; border-top: 1px solid #6a8190; border-bottom: 1px solid #6a8190; border-left: 1px solid #6a8190; border-right: 1px solid #6a8190; background: #12303d;">24 h</span></button>
+          <button type="button" aria-pressed="false" style="height: 44px; margin: 0; padding: 0; display: flex; align-items: center; border: 0; background: transparent; color: #9aacb5; font: inherit;"><span style="flex: 1; height: 36px; box-sizing: border-box; display: flex; align-items: center; justify-content: center; border-top: 1px solid #6a8190; border-bottom: 1px solid #6a8190;">7 j</span></button>
+        </div>
+
+        <!-- y = 780 - 32 t (24 : 12, 16 : 268) -->
+        <svg role="img" aria-label="Températures sur 24 heures. Salon : de 18,2 à 23,1 °C. Chambre : de 16,1 à 20,4 °C. La courbe À l'extérieur est masquée." width="393" height="300" viewBox="0 0 393 300" style="flex: none; display: block;">
+          <rect x="44" y="0" width="349" height="284" fill="#12202a"></rect>
+          <path d="M44 12H393M44 76H393M44 140H393M44 204H393M44 268H393M127.25 0V284M210.5 0V284M293.75 0V284M377 0V284" stroke="#2a3c47" stroke-width="1" fill="none"></path>
+          <g fill="#9aacb5" font-size="12" text-anchor="start">
+            <text x="16" y="16">24</text>
+            <text x="16" y="80">22</text>
+            <text x="16" y="144">20</text>
+            <text x="16" y="208">18</text>
+            <text x="16" y="272">16</text>
+          </g>
+          <g fill="#9aacb5" font-size="12" text-anchor="middle">
+            <text x="127.25" y="298">18 h</text>
+            <text x="210.5" y="298">0 h</text>
+            <text x="293.75" y="298">6 h</text>
+            <text x="377" y="298">12 h</text>
+          </g>
+          <path d="M44 66.4 L71.75 40.8 L99.5 69.6 L127.25 108 L155 146.4 L182.75 175.2 L210.5 194.4 L238.25 197.6 L266 172 L293.75 133.6 L321.5 98.4 L349.25 82.4 L377 82.4" stroke="#e65a32" stroke-width="2.5" fill="none" stroke-linejoin="round" stroke-linecap="butt"></path>
+          <path d="M44 146.4 L71.75 127.2 L99.5 143.2 L127.25 172 L155 200.8 L182.75 236 L210.5 255.2 L238.25 264.8 L266 239.2 L293.75 204 L321.5 172 L349.25 162.4 L377 162.4" stroke="#3c8cdc" stroke-width="2.5" fill="none" stroke-linejoin="round" stroke-linecap="butt"></path>
+          <rect x="373" y="78.4" width="8" height="8" fill="#e65a32"></rect>
+          <rect x="373" y="158.4" width="8" height="8" fill="#3c8cdc"></rect>
+        </svg>
+
+        <div style="flex: none; display: flex; flex-direction: column;">
+          <label for="case-exterieur-3" style="position: relative; height: 65px; box-sizing: border-box; display: grid; grid-template-columns: 22px 1fr auto; grid-template-rows: 44px 20px; column-gap: 16px; padding: 0 0 0 16px; border-top: 1px solid #2a3c47; color: #9aacb5;">
+            <input id="case-exterieur-3" type="checkbox" aria-label="Courbe À l'extérieur, 8,4 degrés, minimum 3,1, maximum 9,6 : afficher" style="position: absolute; left: 5px; top: 0; width: 44px; height: 44px; margin: 0; opacity: 0;" />
+            <span aria-hidden="true" style="grid-column: 1; grid-row: 1; align-self: center; width: 22px; height: 22px; box-sizing: border-box; border: 2px solid #9aacb5;"></span>
+            <span style="grid-column: 2; grid-row: 1; align-self: center; font-weight: 600;">À l'extérieur</span>
+            <span style="grid-column: 3; grid-row: 1; min-width: 104px; height: 44px; box-sizing: border-box; padding: 0 16px; display: flex; align-items: center; justify-content: flex-end; font-size: 20px; line-height: 25px; font-weight: 600;">8,4&#160;°C</span>
+            <span style="grid-column: 2 / 4; grid-row: 2; font-size: 15px; line-height: 20px; color: #9aacb5;">min 3,1&#160;°C · max 9,6&#160;°C</span>
+          </label>
+          <label for="case-salon-3" style="position: relative; height: 65px; box-sizing: border-box; display: grid; grid-template-columns: 22px 1fr auto; grid-template-rows: 44px 20px; column-gap: 16px; padding: 0 0 0 16px; border-top: 1px solid #2a3c47; color: #e8eef1;">
+            <input id="case-salon-3" type="checkbox" checked="checked" aria-label="Courbe Salon, 21,8 degrés, minimum 18,2, maximum 23,1, humidité 46 pour cent : afficher" style="position: absolute; left: 5px; top: 0; width: 44px; height: 44px; margin: 0; opacity: 0;" />
+            <span aria-hidden="true" style="grid-column: 1; grid-row: 1; align-self: center; width: 22px; height: 22px; box-sizing: border-box; display: flex; align-items: center; justify-content: center; background: #e65a32; border: 2px solid #e65a32;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0b151b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"></path></svg></span>
+            <span style="grid-column: 2; grid-row: 1; align-self: center; font-weight: 600;">Salon</span>
+            <span style="grid-column: 3; grid-row: 1; min-width: 104px; height: 44px; box-sizing: border-box; padding: 0 16px; display: flex; align-items: center; justify-content: flex-end; background: rgba(224,112,58,0.28); font-size: 20px; line-height: 25px; font-weight: 600;">21,8&#160;°C</span>
+            <span style="grid-column: 2 / 4; grid-row: 2; font-size: 15px; line-height: 20px; color: #9aacb5;">min 18,2&#160;°C · max 23,1&#160;°C · 46&#160;%</span>
+          </label>
+          <label for="case-chambre-3" style="position: relative; height: 65px; box-sizing: border-box; display: grid; grid-template-columns: 22px 1fr auto; grid-template-rows: 44px 20px; column-gap: 16px; padding: 0 0 0 16px; border-top: 1px solid #2a3c47; color: #e8eef1;">
+            <input id="case-chambre-3" type="checkbox" checked="checked" aria-label="Courbe Chambre, 19,3 degrés, minimum 16,1, maximum 20,4 : afficher" style="position: absolute; left: 5px; top: 0; width: 44px; height: 44px; margin: 0; opacity: 0;" />
+            <span aria-hidden="true" style="grid-column: 1; grid-row: 1; align-self: center; width: 22px; height: 22px; box-sizing: border-box; display: flex; align-items: center; justify-content: center; background: #3c8cdc; border: 2px solid #3c8cdc;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0b151b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"></path></svg></span>
+            <span style="grid-column: 2; grid-row: 1; align-self: center; font-weight: 600;">Chambre</span>
+            <span style="grid-column: 3; grid-row: 1; min-width: 104px; height: 44px; box-sizing: border-box; padding: 0 16px; display: flex; align-items: center; justify-content: flex-end; background: rgba(201,169,74,0.28); font-size: 20px; line-height: 25px; font-weight: 600;">19,3&#160;°C</span>
+            <span style="grid-column: 2 / 4; grid-row: 2; font-size: 15px; line-height: 20px; color: #9aacb5;">min 16,1&#160;°C · max 20,4&#160;°C</span>
+          </label>
+        </div>
+
+      </main>
+
+      <nav aria-label="Vues" style="flex: none; height: 83px; box-sizing: border-box; display: flex; padding-bottom: 34px; background: #12202a; border-top: 1px solid #2a3c47;">
+        <a href="Mob-Maison.dc.html" style="flex: 1; height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #9aacb5; text-decoration: none;">
+          <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"></path><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg>
+          <span style="font-size: 10px; line-height: 12px;">Maison</span>
+        </a>
+        <a href="Mob-Temperatures.dc.html" aria-current="page" style="flex: 1; height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #5fb6de; text-decoration: none;">
+          <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4v10.5a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z"></path></svg>
+          <span style="font-size: 10px; line-height: 12px; font-weight: 600;">Températures</span>
+        </a>
+        <a href="Mob-Cameras.dc.html" style="flex: 1; height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #9aacb5; text-decoration: none;">
+          <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"></path><rect x="2" y="6" width="14" height="12" rx="2"></rect></svg>
+          <span style="font-size: 10px; line-height: 12px;">Caméras</span>
+        </a>
+        <a href="Mob-Plan.dc.html" style="flex: 1; height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #9aacb5; text-decoration: none;">
+          <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14.106 5.553a2 2 0 0 0 1.788 0l3.659-1.83A1 1 0 0 1 21 4.619v12.764a1 1 0 0 1-.553.894l-4.553 2.277a2 2 0 0 1-1.788 0l-4.212-2.106a2 2 0 0 0-1.788 0l-3.659 1.83A1 1 0 0 1 3 19.381V6.618a1 1 0 0 1 .553-.894l4.553-2.277a2 2 0 0 1 1.788 0z"></path><path d="M15 5.764v15"></path><path d="M9 3.236v15"></path></svg>
+          <span style="font-size: 10px; line-height: 12px;">Plan</span>
+        </a>
+      </nav>
+
+    </div>
+  </div>
+
+  <!-- 4. Sans Météo : aucune rangée « À l'extérieur », aucune courbe, deux rangées (52 + 44 + 300 + 130 = 526) ; axe 16 à 24 comme avant -->
+  <div style="flex: none; display: flex; flex-direction: column; gap: 10px;">
+    <div style="height: 18px; font-size: 13px; line-height: 18px; color: #9aacb5;">Sans Météo</div>
+    <div style="width: 393px; height: 852px; box-sizing: border-box; position: relative; display: flex; flex-direction: column; overflow: hidden; border-radius: 40px; background: #0b151b; color: #e8eef1; font-size: 17px; line-height: 22px;">
+
+      <div style="flex: none; height: 54px;"></div>
+
+      <header style="flex: none; height: 52px; box-sizing: border-box; display: flex; align-items: center; gap: 0; padding: 0 0 0 16px;">
+        <h1 style="flex: 1; min-width: 0; margin: 0; font-size: 34px; line-height: 41px; font-weight: 700;">Températures</h1>
+        <a href="Mob-Mode.dc.html" aria-label="Mode de la maison : Présent" style="flex: none; height: 44px; box-sizing: border-box; padding: 0 16px 0 0; display: inline-flex; align-items: center; text-decoration: none;">
+          <span style="height: 32px; box-sizing: border-box; padding: 0 8px; display: inline-flex; align-items: center; gap: 4px; background: #ffc35a; color: #10232d; font-size: 15px; line-height: 20px; font-weight: 600;">Présent
+            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"></path></svg>
+          </span>
+        </a>
+      </header>
+
+      <main style="flex: 1; min-height: 0; box-sizing: border-box; display: flex; flex-direction: column; gap: 0; padding: 0; overflow: hidden;">
+
+        <div role="group" aria-label="Période" style="flex: none; height: 44px; box-sizing: border-box; display: grid; grid-template-columns: repeat(3, 1fr); gap: 0; padding: 0;">
+          <button type="button" aria-pressed="false" style="height: 44px; margin: 0; padding: 0; display: flex; align-items: center; border: 0; background: transparent; color: #9aacb5; font: inherit;"><span style="flex: 1; height: 36px; box-sizing: border-box; display: flex; align-items: center; justify-content: center; border-top: 1px solid #6a8190; border-bottom: 1px solid #6a8190;">1 h</span></button>
+          <button type="button" aria-pressed="true" style="height: 44px; margin: 0; padding: 0; display: flex; align-items: center; border: 0; background: transparent; color: #5fb6de; font: inherit; font-weight: 600;"><span style="flex: 1; height: 36px; box-sizing: border-box; display: flex; align-items: center; justify-content: center; border-top: 1px solid #6a8190; border-bottom: 1px solid #6a8190; border-left: 1px solid #6a8190; border-right: 1px solid #6a8190; background: #12303d;">24 h</span></button>
+          <button type="button" aria-pressed="false" style="height: 44px; margin: 0; padding: 0; display: flex; align-items: center; border: 0; background: transparent; color: #9aacb5; font: inherit;"><span style="flex: 1; height: 36px; box-sizing: border-box; display: flex; align-items: center; justify-content: center; border-top: 1px solid #6a8190; border-bottom: 1px solid #6a8190;">7 j</span></button>
+        </div>
+
+        <svg role="img" aria-label="Températures sur 24 heures. Salon : de 18,2 à 23,1 °C. Chambre : de 16,1 à 20,4 °C." width="393" height="300" viewBox="0 0 393 300" style="flex: none; display: block;">
+          <rect x="44" y="0" width="349" height="284" fill="#12202a"></rect>
+          <path d="M44 12H393M44 76H393M44 140H393M44 204H393M44 268H393M127.25 0V284M210.5 0V284M293.75 0V284M377 0V284" stroke="#2a3c47" stroke-width="1" fill="none"></path>
+          <g fill="#9aacb5" font-size="12" text-anchor="start">
+            <text x="16" y="16">24</text>
+            <text x="16" y="80">22</text>
+            <text x="16" y="144">20</text>
+            <text x="16" y="208">18</text>
+            <text x="16" y="272">16</text>
+          </g>
+          <g fill="#9aacb5" font-size="12" text-anchor="middle">
+            <text x="127.25" y="298">18 h</text>
+            <text x="210.5" y="298">0 h</text>
+            <text x="293.75" y="298">6 h</text>
+            <text x="377" y="298">12 h</text>
+          </g>
+          <path d="M44 66.4 L71.75 40.8 L99.5 69.6 L127.25 108 L155 146.4 L182.75 175.2 L210.5 194.4 L238.25 197.6 L266 172 L293.75 133.6 L321.5 98.4 L349.25 82.4 L377 82.4" stroke="#e65a32" stroke-width="2.5" fill="none" stroke-linejoin="round" stroke-linecap="butt"></path>
+          <path d="M44 146.4 L71.75 127.2 L99.5 143.2 L127.25 172 L155 200.8 L182.75 236 L210.5 255.2 L238.25 264.8 L266 239.2 L293.75 204 L321.5 172 L349.25 162.4 L377 162.4" stroke="#3c8cdc" stroke-width="2.5" fill="none" stroke-linejoin="round" stroke-linecap="butt"></path>
+          <rect x="373" y="78.4" width="8" height="8" fill="#e65a32"></rect>
+          <rect x="373" y="158.4" width="8" height="8" fill="#3c8cdc"></rect>
+        </svg>
+
+        <div style="flex: none; display: flex; flex-direction: column;">
+          <label for="case-salon-4" style="position: relative; height: 65px; box-sizing: border-box; display: grid; grid-template-columns: 22px 1fr auto; grid-template-rows: 44px 20px; column-gap: 16px; padding: 0 0 0 16px; border-top: 1px solid #2a3c47; color: #e8eef1;">
+            <input id="case-salon-4" type="checkbox" checked="checked" aria-label="Courbe Salon, 21,8 degrés, minimum 18,2, maximum 23,1, humidité 46 pour cent : afficher" style="position: absolute; left: 5px; top: 0; width: 44px; height: 44px; margin: 0; opacity: 0;" />
+            <span aria-hidden="true" style="grid-column: 1; grid-row: 1; align-self: center; width: 22px; height: 22px; box-sizing: border-box; display: flex; align-items: center; justify-content: center; background: #e65a32; border: 2px solid #e65a32;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0b151b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"></path></svg></span>
+            <span style="grid-column: 2; grid-row: 1; align-self: center; font-weight: 600;">Salon</span>
+            <span style="grid-column: 3; grid-row: 1; min-width: 104px; height: 44px; box-sizing: border-box; padding: 0 16px; display: flex; align-items: center; justify-content: flex-end; background: rgba(224,112,58,0.28); font-size: 20px; line-height: 25px; font-weight: 600;">21,8&#160;°C</span>
+            <span style="grid-column: 2 / 4; grid-row: 2; font-size: 15px; line-height: 20px; color: #9aacb5;">min 18,2&#160;°C · max 23,1&#160;°C · 46&#160;%</span>
+          </label>
+          <label for="case-chambre-4" style="position: relative; height: 65px; box-sizing: border-box; display: grid; grid-template-columns: 22px 1fr auto; grid-template-rows: 44px 20px; column-gap: 16px; padding: 0 0 0 16px; border-top: 1px solid #2a3c47; color: #e8eef1;">
+            <input id="case-chambre-4" type="checkbox" checked="checked" aria-label="Courbe Chambre, 19,3 degrés, minimum 16,1, maximum 20,4 : afficher" style="position: absolute; left: 5px; top: 0; width: 44px; height: 44px; margin: 0; opacity: 0;" />
+            <span aria-hidden="true" style="grid-column: 1; grid-row: 1; align-self: center; width: 22px; height: 22px; box-sizing: border-box; display: flex; align-items: center; justify-content: center; background: #3c8cdc; border: 2px solid #3c8cdc;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0b151b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"></path></svg></span>
+            <span style="grid-column: 2; grid-row: 1; align-self: center; font-weight: 600;">Chambre</span>
+            <span style="grid-column: 3; grid-row: 1; min-width: 104px; height: 44px; box-sizing: border-box; padding: 0 16px; display: flex; align-items: center; justify-content: flex-end; background: rgba(201,169,74,0.28); font-size: 20px; line-height: 25px; font-weight: 600;">19,3&#160;°C</span>
+            <span style="grid-column: 2 / 4; grid-row: 2; font-size: 15px; line-height: 20px; color: #9aacb5;">min 16,1&#160;°C · max 20,4&#160;°C</span>
+          </label>
+        </div>
+
+      </main>
+
+      <nav aria-label="Vues" style="flex: none; height: 83px; box-sizing: border-box; display: flex; padding-bottom: 34px; background: #12202a; border-top: 1px solid #2a3c47;">
+        <a href="Mob-Maison.dc.html" style="flex: 1; height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #9aacb5; text-decoration: none;">
+          <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"></path><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg>
+          <span style="font-size: 10px; line-height: 12px;">Maison</span>
+        </a>
+        <a href="Mob-Temperatures.dc.html" aria-current="page" style="flex: 1; height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #5fb6de; text-decoration: none;">
+          <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4v10.5a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z"></path></svg>
+          <span style="font-size: 10px; line-height: 12px; font-weight: 600;">Températures</span>
+        </a>
+        <a href="Mob-Cameras.dc.html" style="flex: 1; height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #9aacb5; text-decoration: none;">
+          <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"></path><rect x="2" y="6" width="14" height="12" rx="2"></rect></svg>
+          <span style="font-size: 10px; line-height: 12px;">Caméras</span>
+        </a>
+        <a href="Mob-Plan.dc.html" style="flex: 1; height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #9aacb5; text-decoration: none;">
+          <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14.106 5.553a2 2 0 0 0 1.788 0l3.659-1.83A1 1 0 0 1 21 4.619v12.764a1 1 0 0 1-.553.894l-4.553 2.277a2 2 0 0 1-1.788 0l-4.212-2.106a2 2 0 0 0-1.788 0l-3.659 1.83A1 1 0 0 1 3 19.381V6.618a1 1 0 0 1 .553-.894l4.553-2.277a2 2 0 0 1 1.788 0z"></path><path d="M15 5.764v15"></path><path d="M9 3.236v15"></path></svg>
+          <span style="font-size: 10px; line-height: 12px;">Plan</span>
+        </a>
+      </nav>
+
+    </div>
+  </div>
+
+  <!-- 5. Aucun capteur : ni segment, ni graphique, ni liste -->
+  <div style="flex: none; display: flex; flex-direction: column; gap: 10px;">
+    <div style="height: 18px; font-size: 13px; line-height: 18px; color: #9aacb5;">Aucun thermomètre</div>
+    <div style="width: 393px; height: 852px; box-sizing: border-box; position: relative; display: flex; flex-direction: column; overflow: hidden; border-radius: 40px; background: #0b151b; color: #e8eef1; font-size: 17px; line-height: 22px;">
+
+      <div style="flex: none; height: 54px;"></div>
+
+      <header style="flex: none; height: 52px; box-sizing: border-box; display: flex; align-items: center; gap: 0; padding: 0 0 0 16px;">
+        <h1 style="flex: 1; min-width: 0; margin: 0; font-size: 34px; line-height: 41px; font-weight: 700;">Températures</h1>
+        <a href="Mob-Mode.dc.html" aria-label="Mode de la maison : Présent" style="flex: none; height: 44px; box-sizing: border-box; padding: 0 16px 0 0; display: inline-flex; align-items: center; text-decoration: none;">
+          <span style="height: 32px; box-sizing: border-box; padding: 0 8px; display: inline-flex; align-items: center; gap: 4px; background: #ffc35a; color: #10232d; font-size: 15px; line-height: 20px; font-weight: 600;">Présent
+            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"></path></svg>
+          </span>
+        </a>
+      </header>
+
+      <main style="flex: 1; min-height: 0; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 0 16px; overflow: hidden; text-align: center;">
+        <h2 style="margin: 0; font-size: 17px; line-height: 22px; font-weight: 600;">Aucun thermomètre</h2>
+        <p style="margin: 0; font-size: 15px; line-height: 20px; color: #9aacb5;">Ajoutez-en sur le Mac.</p>
+      </main>
+
+      <nav aria-label="Vues" style="flex: none; height: 83px; box-sizing: border-box; display: flex; padding-bottom: 34px; background: #12202a; border-top: 1px solid #2a3c47;">
+        <a href="Mob-Maison.dc.html" style="flex: 1; height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #9aacb5; text-decoration: none;">
+          <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"></path><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg>
+          <span style="font-size: 10px; line-height: 12px;">Maison</span>
+        </a>
+        <a href="Mob-Temperatures.dc.html" aria-current="page" style="flex: 1; height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #5fb6de; text-decoration: none;">
+          <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4v10.5a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z"></path></svg>
+          <span style="font-size: 10px; line-height: 12px; font-weight: 600;">Températures</span>
+        </a>
+        <a href="Mob-Cameras.dc.html" style="flex: 1; height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #9aacb5; text-decoration: none;">
+          <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"></path><rect x="2" y="6" width="14" height="12" rx="2"></rect></svg>
+          <span style="font-size: 10px; line-height: 12px;">Caméras</span>
+        </a>
+        <a href="Mob-Plan.dc.html" style="flex: 1; height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: #9aacb5; text-decoration: none;">
+          <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14.106 5.553a2 2 0 0 0 1.788 0l3.659-1.83A1 1 0 0 1 21 4.619v12.764a1 1 0 0 1-.553.894l-4.553 2.277a2 2 0 0 1-1.788 0l-4.212-2.106a2 2 0 0 0-1.788 0l-3.659 1.83A1 1 0 0 1 3 19.381V6.618a1 1 0 0 1 .553-.894l4.553-2.277a2 2 0 0 1 1.788 0z"></path><path d="M15 5.764v15"></path><path d="M9 3.236v15"></path></svg>
+          <span style="font-size: 10px; line-height: 12px;">Plan</span>
+        </a>
+      </nav>
+
+    </div>
+  </div>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":2205,"height":960}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

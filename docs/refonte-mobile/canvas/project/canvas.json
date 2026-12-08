@@ -1,0 +1,1171 @@
+{
+ "v": 3,
+ "createdOnFiles": {
+  "v": 1,
+  "at": "2026-11-28T15:00:00Z"
+ },
+ "title": "Refonte d'Ostal : serveur et app",
+ "launch": {
+  "view": "canvas",
+  "page": "app-carte"
+ },
+ "pages": [
+  {
+   "id": "carte",
+   "name": "Serveur · Carte et synthèse"
+  },
+  {
+   "id": "menu",
+   "name": "Serveur · Menu et alertes"
+  },
+  {
+   "id": "maison",
+   "name": "Serveur · Maison"
+  },
+  {
+   "id": "acces",
+   "name": "Serveur · Accès"
+  },
+  {
+   "id": "foyer",
+   "name": "Serveur · Foyer"
+  },
+  {
+   "id": "installation",
+   "name": "Serveur · Ce Mac et installation"
+  },
+  {
+   "id": "app-carte",
+   "name": "App · Carte et décisions"
+  },
+  {
+   "id": "app-quotidien",
+   "name": "App · Quotidien"
+  },
+  {
+   "id": "app-rare",
+   "name": "App · Fenêtres et feuilles"
+  },
+  {
+   "id": "app-connexion",
+   "name": "App · Connexion"
+  },
+  {
+   "id": "app-menus",
+   "name": "App · Menus et alertes"
+  },
+  {
+   "id": "mobile-carte",
+   "name": "Mobile · Carte et décisions"
+  },
+  {
+   "id": "mobile-quotidien",
+   "name": "Mobile · Quotidien"
+  },
+  {
+   "id": "mobile-reglages",
+   "name": "Mobile · Réglages, connexion et alertes"
+  }
+ ],
+ "boards": {
+  "Main.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 3936,
+   "h": 3096,
+   "title": "Carte des enchaînements",
+   "page": "carte",
+   "is_interactive": true
+  },
+  "Synthese-audit.dc.html": {
+   "x": 0,
+   "y": 3276,
+   "w": 1440,
+   "h": 4400,
+   "title": "Pourquoi une refonte",
+   "page": "carte"
+  },
+  "Correspondance.dc.html": {
+   "x": 1520,
+   "y": 3276,
+   "w": 1440,
+   "h": 4800,
+   "title": "Ancien écran, nouvel emplacement",
+   "page": "carte",
+   "is_interactive": true
+  },
+  "M-va-bien.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 720,
+   "h": 430,
+   "title": "M Menu : la maison va bien",
+   "page": "menu",
+   "is_interactive": true
+  },
+  "M-un-point.dc.html": {
+   "x": 800,
+   "y": 0,
+   "w": 440,
+   "h": 520,
+   "title": "M Menu : un point à regarder",
+   "page": "menu",
+   "is_interactive": true
+  },
+  "M-arret.dc.html": {
+   "x": 1320,
+   "y": 0,
+   "w": 440,
+   "h": 340,
+   "title": "M Menu : serveur à l'arrêt",
+   "page": "menu",
+   "is_interactive": true
+  },
+  "M-mode.dc.html": {
+   "x": 1840,
+   "y": 0,
+   "w": 760,
+   "h": 500,
+   "title": "M Menu : sous-menu Mode",
+   "page": "menu",
+   "is_interactive": true
+  },
+  "A-alertes.dc.html": {
+   "x": 0,
+   "y": 700,
+   "w": 1400,
+   "h": 900,
+   "title": "A Alertes natives (A01 à A18)",
+   "page": "menu",
+   "is_interactive": true
+  },
+  "P1-va-bien.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 780,
+   "h": 640,
+   "title": "P1 Vue d'ensemble, tout va bien",
+   "page": "maison",
+   "is_interactive": true
+  },
+  "P1-un-point.dc.html": {
+   "x": 860,
+   "y": 0,
+   "w": 780,
+   "h": 640,
+   "title": "P1 Vue d'ensemble : un point",
+   "page": "maison",
+   "is_interactive": true
+  },
+  "P1-plusieurs-points.dc.html": {
+   "x": 1720,
+   "y": 0,
+   "w": 780,
+   "h": 672,
+   "title": "P1 Vue d'ensemble : plusieurs points",
+   "page": "maison",
+   "is_interactive": true
+  },
+  "P1-arret.dc.html": {
+   "x": 2580,
+   "y": 0,
+   "w": 780,
+   "h": 640,
+   "title": "P1 Pourquoi, et quoi faire : serveur à l'arrêt",
+   "page": "maison",
+   "is_interactive": true
+  },
+  "P2-appareils.dc.html": {
+   "x": 0,
+   "y": 852,
+   "w": 780,
+   "h": 640,
+   "title": "P2 Appareils",
+   "page": "maison",
+   "is_interactive": true
+  },
+  "P2-injoignable.dc.html": {
+   "x": 860,
+   "y": 852,
+   "w": 780,
+   "h": 700,
+   "title": "P2 Appareil injoignable",
+   "page": "maison",
+   "is_interactive": true
+  },
+  "F1-ajouter-appareil.dc.html": {
+   "x": 1720,
+   "y": 852,
+   "w": 780,
+   "h": 640,
+   "title": "F1 Ajouter un appareil",
+   "page": "maison",
+   "is_interactive": true
+  },
+  "P3-cameras.dc.html": {
+   "x": 0,
+   "y": 1732,
+   "w": 780,
+   "h": 680,
+   "title": "P3 Caméras",
+   "page": "maison",
+   "is_interactive": true
+  },
+  "P3-1-fiche-camera.dc.html": {
+   "x": 860,
+   "y": 1732,
+   "w": 780,
+   "h": 900,
+   "title": "P3.1 Fiche caméra Garage",
+   "page": "maison",
+   "is_interactive": true
+  },
+  "F2-ajouter-camera-1.dc.html": {
+   "x": 1720,
+   "y": 1732,
+   "w": 780,
+   "h": 680,
+   "title": "F2 Ajouter une caméra, étape 1",
+   "page": "maison",
+   "is_interactive": true
+  },
+  "F2-ajouter-camera-2.dc.html": {
+   "x": 2580,
+   "y": 1732,
+   "w": 780,
+   "h": 680,
+   "title": "F2 Ajouter une caméra, étape 2",
+   "page": "maison",
+   "is_interactive": true
+  },
+  "P3-2-descriptions-ia.dc.html": {
+   "x": 0,
+   "y": 2812,
+   "w": 780,
+   "h": 800,
+   "title": "P3.2 Descriptions par IA",
+   "page": "maison",
+   "is_interactive": true
+  },
+  "F3-cle-anthropic.dc.html": {
+   "x": 860,
+   "y": 2812,
+   "w": 780,
+   "h": 800,
+   "title": "F3 Clé Anthropic",
+   "page": "maison",
+   "is_interactive": true
+  },
+  "P4-historique.dc.html": {
+   "x": 1720,
+   "y": 2812,
+   "w": 780,
+   "h": 1040,
+   "title": "P4 Historique",
+   "page": "maison",
+   "is_interactive": true
+  },
+  "P5-ordinateurs.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 780,
+   "h": 640,
+   "title": "P5 Ordinateurs",
+   "page": "acces",
+   "is_interactive": true
+  },
+  "P6-acces-distance.dc.html": {
+   "x": 860,
+   "y": 0,
+   "w": 780,
+   "h": 640,
+   "title": "P6 Accès à distance",
+   "page": "acces",
+   "is_interactive": true
+  },
+  "F4-activer-acces.dc.html": {
+   "x": 1720,
+   "y": 0,
+   "w": 780,
+   "h": 640,
+   "title": "F4 Activer l'accès (feuille)",
+   "page": "acces",
+   "is_interactive": true
+  },
+  "F11-relais.dc.html": {
+   "x": 2580,
+   "y": 0,
+   "w": 780,
+   "h": 640,
+   "title": "F11 Relais et adresse publique",
+   "page": "acces",
+   "is_interactive": true
+  },
+  "P7-notifications.dc.html": {
+   "x": 0,
+   "y": 820,
+   "w": 780,
+   "h": 640,
+   "title": "P7 Notifications",
+   "page": "acces",
+   "is_interactive": true
+  },
+  "P8-raccourcis.dc.html": {
+   "x": 860,
+   "y": 820,
+   "w": 780,
+   "h": 700,
+   "title": "P8 Raccourcis du mode",
+   "page": "acces",
+   "is_interactive": true
+  },
+  "F5-code-secret.dc.html": {
+   "x": 1720,
+   "y": 820,
+   "w": 780,
+   "h": 700,
+   "title": "F5 Code secret (feuille)",
+   "page": "acces",
+   "is_interactive": true
+  },
+  "P9-comptes.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 780,
+   "h": 640,
+   "title": "P9 Comptes",
+   "page": "foyer",
+   "is_interactive": true
+  },
+  "P9-1-fiche-compte.dc.html": {
+   "x": 860,
+   "y": 0,
+   "w": 780,
+   "h": 640,
+   "title": "P9.1 Fiche d'un compte (Léa)",
+   "page": "foyer",
+   "is_interactive": true
+  },
+  "P9-2-connexions.dc.html": {
+   "x": 1720,
+   "y": 0,
+   "w": 780,
+   "h": 640,
+   "title": "P9.2 Toutes les connexions",
+   "page": "foyer",
+   "is_interactive": true
+  },
+  "F6-ajouter-compte.dc.html": {
+   "x": 0,
+   "y": 820,
+   "w": 780,
+   "h": 640,
+   "title": "F6 Ajouter un compte",
+   "page": "foyer",
+   "is_interactive": true
+  },
+  "F7-mot-de-passe.dc.html": {
+   "x": 860,
+   "y": 820,
+   "w": 780,
+   "h": 640,
+   "title": "F7 Nouveau mot de passe",
+   "page": "foyer",
+   "is_interactive": true
+  },
+  "F8-telephone.dc.html": {
+   "x": 1720,
+   "y": 820,
+   "w": 780,
+   "h": 640,
+   "title": "F8 Téléphone de Léa",
+   "page": "foyer",
+   "is_interactive": true
+  },
+  "P10-presence.dc.html": {
+   "x": 0,
+   "y": 1640,
+   "w": 780,
+   "h": 700,
+   "title": "P10 Présence et box",
+   "page": "foyer",
+   "is_interactive": true
+  },
+  "F9-relier-box.dc.html": {
+   "x": 860,
+   "y": 1640,
+   "w": 780,
+   "h": 640,
+   "title": "F9 Relier la box",
+   "page": "foyer",
+   "is_interactive": true
+  },
+  "P11-agents-ia.dc.html": {
+   "x": 1720,
+   "y": 1640,
+   "w": 780,
+   "h": 700,
+   "title": "P11 Agents IA",
+   "page": "foyer",
+   "is_interactive": true
+  },
+  "F10-listes-agents.dc.html": {
+   "x": 2580,
+   "y": 1640,
+   "w": 780,
+   "h": 700,
+   "title": "F10 Appareils protégés",
+   "page": "foyer",
+   "is_interactive": true
+  },
+  "P12-extensions.dc.html": {
+   "x": 3440,
+   "y": 1640,
+   "w": 780,
+   "h": 700,
+   "title": "P12 Extensions",
+   "page": "foyer",
+   "is_interactive": true
+  },
+  "P13-ce-mac.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 780,
+   "h": 780,
+   "title": "P13 Ce Mac",
+   "page": "installation",
+   "is_interactive": true
+  },
+  "F12-demo.dc.html": {
+   "x": 860,
+   "y": 0,
+   "w": 780,
+   "h": 640,
+   "title": "F12 Accès à la démonstration",
+   "page": "installation",
+   "is_interactive": true
+  },
+  "I1-maison.dc.html": {
+   "x": 0,
+   "y": 960,
+   "w": 780,
+   "h": 780,
+   "title": "I1 Votre maison",
+   "page": "installation",
+   "is_interactive": true
+  },
+  "I1b-reprendre.dc.html": {
+   "x": 860,
+   "y": 960,
+   "w": 780,
+   "h": 700,
+   "title": "I1b Reprendre une sauvegarde",
+   "page": "installation",
+   "is_interactive": true
+  },
+  "I2-compte.dc.html": {
+   "x": 1720,
+   "y": 960,
+   "w": 780,
+   "h": 640,
+   "title": "I2 Votre compte",
+   "page": "installation",
+   "is_interactive": true
+  },
+  "I3-ce-mac.dc.html": {
+   "x": 2580,
+   "y": 960,
+   "w": 780,
+   "h": 640,
+   "title": "I3 Ce Mac",
+   "page": "installation",
+   "is_interactive": true
+  },
+  "I4-pret.dc.html": {
+   "x": 3440,
+   "y": 960,
+   "w": 780,
+   "h": 800,
+   "title": "I4 C'est prêt",
+   "page": "installation",
+   "is_interactive": true
+  },
+  "App-Main.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1440,
+   "h": 1500,
+   "title": "App · Carte et décisions",
+   "page": "app-carte",
+   "is_interactive": true
+  },
+  "App-Appareils.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 600,
+   "h": 520,
+   "title": "App · Appareils",
+   "page": "app-quotidien",
+   "is_interactive": true
+  },
+  "App-Appareils-alerte.dc.html": {
+   "x": 680,
+   "y": 0,
+   "w": 600,
+   "h": 520,
+   "title": "App · Appareils alerte",
+   "page": "app-quotidien",
+   "is_interactive": true
+  },
+  "App-Appareils-vide.dc.html": {
+   "x": 1360,
+   "y": 0,
+   "w": 600,
+   "h": 520,
+   "title": "App · Appareils vide",
+   "page": "app-quotidien",
+   "is_interactive": true
+  },
+  "App-Mode.dc.html": {
+   "x": 2040,
+   "y": 0,
+   "w": 600,
+   "h": 520,
+   "title": "App · Mode",
+   "page": "app-quotidien",
+   "is_interactive": true
+  },
+  "App-Appareils-clair.dc.html": {
+   "x": 2720,
+   "y": 0,
+   "w": 600,
+   "h": 520,
+   "title": "App · Appareils clair",
+   "page": "app-quotidien",
+   "is_interactive": true
+  },
+  "App-Fiche-lampe.dc.html": {
+   "x": 0,
+   "y": 640,
+   "w": 600,
+   "h": 520,
+   "title": "App · Fiche lampe",
+   "page": "app-quotidien",
+   "is_interactive": true
+  },
+  "App-Fiche-prise.dc.html": {
+   "x": 680,
+   "y": 640,
+   "w": 600,
+   "h": 520,
+   "title": "App · Fiche prise",
+   "page": "app-quotidien",
+   "is_interactive": true
+  },
+  "App-Fiche-capteur.dc.html": {
+   "x": 1360,
+   "y": 640,
+   "w": 600,
+   "h": 520,
+   "title": "App · Fiche capteur",
+   "page": "app-quotidien",
+   "is_interactive": true
+  },
+  "App-Fiche-volet.dc.html": {
+   "x": 2040,
+   "y": 640,
+   "w": 600,
+   "h": 520,
+   "title": "App · Fiche volet",
+   "page": "app-quotidien",
+   "is_interactive": true
+  },
+  "App-Fiche-muet.dc.html": {
+   "x": 2720,
+   "y": 640,
+   "w": 600,
+   "h": 520,
+   "title": "App · Fiche muet",
+   "page": "app-quotidien",
+   "is_interactive": true
+  },
+  "App-Fiche-large.dc.html": {
+   "x": 3400,
+   "y": 640,
+   "w": 900,
+   "h": 520,
+   "title": "App · Fiche large",
+   "page": "app-quotidien",
+   "is_interactive": true
+  },
+  "App-Plan.dc.html": {
+   "x": 0,
+   "y": 1280,
+   "w": 600,
+   "h": 520,
+   "title": "App · Plan",
+   "page": "app-quotidien",
+   "is_interactive": true
+  },
+  "App-Cameras.dc.html": {
+   "x": 680,
+   "y": 1280,
+   "w": 600,
+   "h": 520,
+   "title": "App · Caméras",
+   "page": "app-quotidien",
+   "is_interactive": true
+  },
+  "App-Camera-grand.dc.html": {
+   "x": 1360,
+   "y": 1280,
+   "w": 600,
+   "h": 520,
+   "title": "App · Caméra en grand",
+   "page": "app-quotidien",
+   "is_interactive": true
+  },
+  "App-Evenements.dc.html": {
+   "x": 2040,
+   "y": 1280,
+   "w": 600,
+   "h": 520,
+   "title": "App · Événements",
+   "page": "app-quotidien",
+   "is_interactive": true
+  },
+  "App-Temperatures.dc.html": {
+   "x": 2720,
+   "y": 1280,
+   "w": 600,
+   "h": 520,
+   "title": "App · Températures",
+   "page": "app-quotidien",
+   "is_interactive": true
+  },
+  "App-Etats-quotidien.dc.html": {
+   "x": 0,
+   "y": 1920,
+   "w": 1200,
+   "h": 800,
+   "title": "App · États du quotidien",
+   "page": "app-quotidien",
+   "is_interactive": true
+  },
+  "App-Etats-plan.dc.html": {
+   "x": 0,
+   "y": 2840,
+   "w": 1200,
+   "h": 600,
+   "title": "App · États du plan",
+   "page": "app-quotidien",
+   "is_interactive": true
+  },
+  "App-Etats-cameras.dc.html": {
+   "x": 0,
+   "y": 3560,
+   "w": 1200,
+   "h": 900,
+   "title": "App · États des caméras",
+   "page": "app-quotidien",
+   "is_interactive": true
+  },
+  "App-Plan-modifier.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 900,
+   "h": 960,
+   "title": "App · Plan modifier",
+   "page": "app-rare",
+   "is_interactive": true
+  },
+  "App-Automatismes.dc.html": {
+   "x": 980,
+   "y": 0,
+   "w": 760,
+   "h": 520,
+   "title": "App · Automatismes",
+   "page": "app-rare",
+   "is_interactive": true
+  },
+  "App-Automatismes-etats.dc.html": {
+   "x": 1820,
+   "y": 0,
+   "w": 1560,
+   "h": 1140,
+   "title": "App · Automatismes etats",
+   "page": "app-rare",
+   "is_interactive": true
+  },
+  "App-Reglages-serveur.dc.html": {
+   "x": 0,
+   "y": 1260,
+   "w": 520,
+   "h": 420,
+   "title": "App · Reglages serveur",
+   "page": "app-rare",
+   "is_interactive": true
+  },
+  "App-Reglages-connexions.dc.html": {
+   "x": 600,
+   "y": 1260,
+   "w": 520,
+   "h": 420,
+   "title": "App · Reglages connexions",
+   "page": "app-rare",
+   "is_interactive": true
+  },
+  "App-Reglages-journal.dc.html": {
+   "x": 1200,
+   "y": 1260,
+   "w": 520,
+   "h": 420,
+   "title": "App · Reglages journal",
+   "page": "app-rare",
+   "is_interactive": true
+  },
+  "App-Reglages-etats.dc.html": {
+   "x": 1800,
+   "y": 1260,
+   "w": 1620,
+   "h": 420,
+   "title": "App · Reglages etats",
+   "page": "app-rare",
+   "is_interactive": true
+  },
+  "App-Feuilles.dc.html": {
+   "x": 0,
+   "y": 1800,
+   "w": 2120,
+   "h": 1100,
+   "title": "App · Feuilles",
+   "page": "app-rare",
+   "is_interactive": true
+  },
+  "App-Connexion.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 600,
+   "h": 520,
+   "title": "App · Connexion",
+   "page": "app-connexion",
+   "is_interactive": true
+  },
+  "App-Connexion-adresse.dc.html": {
+   "x": 680,
+   "y": 0,
+   "w": 600,
+   "h": 520,
+   "title": "App · Connexion adresse",
+   "page": "app-connexion",
+   "is_interactive": true
+  },
+  "App-Liaison-perdue.dc.html": {
+   "x": 1360,
+   "y": 0,
+   "w": 600,
+   "h": 520,
+   "title": "App · Liaison perdue",
+   "page": "app-connexion",
+   "is_interactive": true
+  },
+  "App-Certificat.dc.html": {
+   "x": 0,
+   "y": 640,
+   "w": 1860,
+   "h": 1070,
+   "title": "App · Certificat",
+   "page": "app-connexion",
+   "is_interactive": true
+  },
+  "App-Connexion-etats.dc.html": {
+   "x": 0,
+   "y": 1830,
+   "w": 1860,
+   "h": 640,
+   "title": "App · Connexion etats",
+   "page": "app-connexion",
+   "is_interactive": true
+  },
+  "App-Barre-menus.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1480,
+   "h": 680,
+   "title": "App · Barre menus",
+   "page": "app-menus",
+   "is_interactive": true
+  },
+  "App-Menus-contextuels.dc.html": {
+   "x": 0,
+   "y": 800,
+   "w": 1200,
+   "h": 560,
+   "title": "App · Menus contextuels",
+   "page": "app-menus",
+   "is_interactive": true
+  },
+  "App-Alertes.dc.html": {
+   "x": 1280,
+   "y": 800,
+   "w": 1200,
+   "h": 700,
+   "title": "App · Alertes",
+   "page": "app-menus",
+   "is_interactive": true
+  },
+  "Mob-Main.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1440,
+   "h": 1500,
+   "title": "Mobile · Carte et décisions",
+   "page": "mobile-carte",
+   "is_interactive": true
+  },
+  "Mob-Maison.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 393,
+   "h": 852,
+   "title": "Mobile · Maison (tuiles par pièce)",
+   "page": "mobile-quotidien",
+   "is_interactive": true,
+   "radius": 40
+  },
+  "Mob-Maison-clair.dc.html": {
+   "x": 473,
+   "y": 0,
+   "w": 393,
+   "h": 852,
+   "title": "Mobile · Maison, thème clair",
+   "page": "mobile-quotidien",
+   "is_interactive": true,
+   "radius": 40
+  },
+  "Mob-Maison-alerte.dc.html": {
+   "x": 946,
+   "y": 0,
+   "w": 393,
+   "h": 852,
+   "title": "Mobile · Maison, un point à regarder",
+   "page": "mobile-quotidien",
+   "is_interactive": true,
+   "radius": 40
+  },
+  "Mob-Temperatures.dc.html": {
+   "x": 1419,
+   "y": 0,
+   "w": 393,
+   "h": 852,
+   "title": "Mobile · Températures (onglet)",
+   "page": "mobile-quotidien",
+   "is_interactive": true,
+   "radius": 40
+  },
+  "Mob-Cameras.dc.html": {
+   "x": 1892,
+   "y": 0,
+   "w": 393,
+   "h": 852,
+   "title": "Mobile · Caméras",
+   "page": "mobile-quotidien",
+   "is_interactive": true,
+   "radius": 40
+  },
+  "Mob-Plan.dc.html": {
+   "x": 2365,
+   "y": 0,
+   "w": 393,
+   "h": 852,
+   "title": "Mobile · Plan",
+   "page": "mobile-quotidien",
+   "is_interactive": true,
+   "radius": 40
+  },
+  "Mob-Evenements.dc.html": {
+   "x": 2838,
+   "y": 0,
+   "w": 393,
+   "h": 852,
+   "title": "Mobile · Événements",
+   "page": "mobile-quotidien",
+   "is_interactive": true,
+   "radius": 40
+  },
+  "Mob-Fiche-lampe.dc.html": {
+   "x": 0,
+   "y": 972,
+   "w": 393,
+   "h": 852,
+   "title": "Mobile · Fiche lampe",
+   "page": "mobile-quotidien",
+   "is_interactive": true,
+   "radius": 40
+  },
+  "Mob-Fiche-volet.dc.html": {
+   "x": 473,
+   "y": 972,
+   "w": 393,
+   "h": 852,
+   "title": "Mobile · Fiche volet",
+   "page": "mobile-quotidien",
+   "is_interactive": true,
+   "radius": 40
+  },
+  "Mob-Fiche-prise.dc.html": {
+   "x": 946,
+   "y": 972,
+   "w": 393,
+   "h": 852,
+   "title": "Mobile · Fiche prise",
+   "page": "mobile-quotidien",
+   "is_interactive": true,
+   "radius": 40
+  },
+  "Mob-Fiche-capteur.dc.html": {
+   "x": 1419,
+   "y": 972,
+   "w": 393,
+   "h": 852,
+   "title": "Mobile · Fiche capteur",
+   "page": "mobile-quotidien",
+   "is_interactive": true,
+   "radius": 40
+  },
+  "Mob-Fiche-muet.dc.html": {
+   "x": 1892,
+   "y": 972,
+   "w": 393,
+   "h": 852,
+   "title": "Mobile · Fiche : ne répond plus",
+   "page": "mobile-quotidien",
+   "is_interactive": true,
+   "radius": 40
+  },
+  "Mob-Mode.dc.html": {
+   "x": 2365,
+   "y": 972,
+   "w": 393,
+   "h": 852,
+   "title": "Mobile · Mode de la maison",
+   "page": "mobile-quotidien",
+   "is_interactive": true,
+   "radius": 40
+  },
+  "Mob-Camera-grand.dc.html": {
+   "x": 2838,
+   "y": 972,
+   "w": 852,
+   "h": 393,
+   "title": "Mobile · Caméra en grand",
+   "page": "mobile-quotidien",
+   "is_interactive": true,
+   "radius": 40
+  },
+  "Mob-Maison-etats.dc.html": {
+   "x": 0,
+   "y": 1944,
+   "w": 1339,
+   "h": 960,
+   "title": "Mobile · Maison : sans plan, chargement, grand texte",
+   "page": "mobile-quotidien",
+   "is_interactive": true
+  },
+  "Mob-Temperatures-etats.dc.html": {
+   "x": 1419,
+   "y": 1944,
+   "w": 2205,
+   "h": 960,
+   "title": "Mobile · Températures : états",
+   "page": "mobile-quotidien",
+   "is_interactive": true
+  },
+  "Mob-Cameras-etats.dc.html": {
+   "x": 3704,
+   "y": 1944,
+   "w": 1339,
+   "h": 960,
+   "title": "Mobile · Caméras : états",
+   "page": "mobile-quotidien",
+   "is_interactive": true
+  },
+  "Mob-Reglages.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 393,
+   "h": 852,
+   "title": "Mobile · Réglages",
+   "page": "mobile-reglages",
+   "is_interactive": true,
+   "radius": 40
+  },
+  "Mob-Connexion.dc.html": {
+   "x": 473,
+   "y": 0,
+   "w": 393,
+   "h": 852,
+   "title": "Mobile · Connexion",
+   "page": "mobile-reglages",
+   "is_interactive": true,
+   "radius": 40
+  },
+  "Mob-Reglages-pages.dc.html": {
+   "x": 946,
+   "y": 0,
+   "w": 1339,
+   "h": 960,
+   "title": "Mobile · Réglages : les pages",
+   "page": "mobile-reglages",
+   "is_interactive": true
+  },
+  "Mob-Connexion-etats.dc.html": {
+   "x": 0,
+   "y": 1080,
+   "w": 1339,
+   "h": 960,
+   "title": "Mobile · Connexion : états",
+   "page": "mobile-reglages",
+   "is_interactive": true
+  },
+  "Mob-Liaison-perdue.dc.html": {
+   "x": 1419,
+   "y": 1080,
+   "w": 1339,
+   "h": 960,
+   "title": "Mobile · Plus de connexion à la maison",
+   "page": "mobile-reglages",
+   "is_interactive": true
+  },
+  "Mob-Alertes.dc.html": {
+   "x": 0,
+   "y": 2160,
+   "w": 1772,
+   "h": 960,
+   "title": "Mobile · Alertes et erreur de commande",
+   "page": "mobile-reglages",
+   "is_interactive": true
+  },
+  "Mob-Maison-modifier.dc.html": {
+   "x": 0,
+   "y": 2984,
+   "w": 1339,
+   "h": 960,
+   "title": "Mobile · Maison : modifier l'ordre des pièces",
+   "page": "mobile-quotidien",
+   "is_interactive": true
+  }
+ },
+ "order": [
+  "Main.dc.html",
+  "Synthese-audit.dc.html",
+  "Correspondance.dc.html",
+  "M-va-bien.dc.html",
+  "M-un-point.dc.html",
+  "M-arret.dc.html",
+  "M-mode.dc.html",
+  "A-alertes.dc.html",
+  "P1-va-bien.dc.html",
+  "P1-un-point.dc.html",
+  "P1-plusieurs-points.dc.html",
+  "P1-arret.dc.html",
+  "P2-appareils.dc.html",
+  "P2-injoignable.dc.html",
+  "F1-ajouter-appareil.dc.html",
+  "P3-cameras.dc.html",
+  "P3-1-fiche-camera.dc.html",
+  "F2-ajouter-camera-1.dc.html",
+  "F2-ajouter-camera-2.dc.html",
+  "P3-2-descriptions-ia.dc.html",
+  "F3-cle-anthropic.dc.html",
+  "P4-historique.dc.html",
+  "P5-ordinateurs.dc.html",
+  "P6-acces-distance.dc.html",
+  "F4-activer-acces.dc.html",
+  "F11-relais.dc.html",
+  "P7-notifications.dc.html",
+  "P8-raccourcis.dc.html",
+  "F5-code-secret.dc.html",
+  "P9-comptes.dc.html",
+  "P9-1-fiche-compte.dc.html",
+  "P9-2-connexions.dc.html",
+  "F6-ajouter-compte.dc.html",
+  "F7-mot-de-passe.dc.html",
+  "F8-telephone.dc.html",
+  "P10-presence.dc.html",
+  "F9-relier-box.dc.html",
+  "P11-agents-ia.dc.html",
+  "F10-listes-agents.dc.html",
+  "P12-extensions.dc.html",
+  "P13-ce-mac.dc.html",
+  "F12-demo.dc.html",
+  "I1-maison.dc.html",
+  "I1b-reprendre.dc.html",
+  "I2-compte.dc.html",
+  "I3-ce-mac.dc.html",
+  "I4-pret.dc.html",
+  "App-Main.dc.html",
+  "App-Appareils.dc.html",
+  "App-Appareils-alerte.dc.html",
+  "App-Appareils-vide.dc.html",
+  "App-Mode.dc.html",
+  "App-Appareils-clair.dc.html",
+  "App-Fiche-lampe.dc.html",
+  "App-Fiche-prise.dc.html",
+  "App-Fiche-capteur.dc.html",
+  "App-Fiche-volet.dc.html",
+  "App-Fiche-muet.dc.html",
+  "App-Fiche-large.dc.html",
+  "App-Plan.dc.html",
+  "App-Cameras.dc.html",
+  "App-Camera-grand.dc.html",
+  "App-Evenements.dc.html",
+  "App-Temperatures.dc.html",
+  "App-Etats-quotidien.dc.html",
+  "App-Etats-plan.dc.html",
+  "App-Etats-cameras.dc.html",
+  "App-Plan-modifier.dc.html",
+  "App-Automatismes.dc.html",
+  "App-Automatismes-etats.dc.html",
+  "App-Reglages-serveur.dc.html",
+  "App-Reglages-connexions.dc.html",
+  "App-Reglages-journal.dc.html",
+  "App-Reglages-etats.dc.html",
+  "App-Feuilles.dc.html",
+  "App-Connexion.dc.html",
+  "App-Connexion-adresse.dc.html",
+  "App-Liaison-perdue.dc.html",
+  "App-Certificat.dc.html",
+  "App-Connexion-etats.dc.html",
+  "App-Barre-menus.dc.html",
+  "App-Menus-contextuels.dc.html",
+  "App-Alertes.dc.html",
+  "Mob-Main.dc.html",
+  "Mob-Maison.dc.html",
+  "Mob-Maison-clair.dc.html",
+  "Mob-Maison-alerte.dc.html",
+  "Mob-Temperatures.dc.html",
+  "Mob-Cameras.dc.html",
+  "Mob-Plan.dc.html",
+  "Mob-Evenements.dc.html",
+  "Mob-Fiche-lampe.dc.html",
+  "Mob-Fiche-volet.dc.html",
+  "Mob-Fiche-prise.dc.html",
+  "Mob-Fiche-capteur.dc.html",
+  "Mob-Fiche-muet.dc.html",
+  "Mob-Mode.dc.html",
+  "Mob-Camera-grand.dc.html",
+  "Mob-Maison-etats.dc.html",
+  "Mob-Maison-modifier.dc.html",
+  "Mob-Temperatures-etats.dc.html",
+  "Mob-Cameras-etats.dc.html",
+  "Mob-Reglages.dc.html",
+  "Mob-Connexion.dc.html",
+  "Mob-Reglages-pages.dc.html",
+  "Mob-Connexion-etats.dc.html",
+  "Mob-Liaison-perdue.dc.html",
+  "Mob-Alertes.dc.html"
+ ],
+ "notes": {},
+ "designSystems": []
+}

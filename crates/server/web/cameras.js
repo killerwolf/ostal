@@ -5,6 +5,7 @@
 // données AVCC). Messages texte : l'état du flux (`unsupported` : codec que le serveur ne relaie
 // pas, définitif).
 import { ApiError, checkSession, hasToken, openSocket, requestBlob } from "./api.js";
+import { cameraBehavior, cameraOff } from "./mode.js";
 
 export const webCodecsSupported = () => typeof VideoDecoder === "function" && typeof EncodedVideoChunk === "function";
 
@@ -27,9 +28,10 @@ export function createPlayer(cameraId, kind, canvas, onState) {
     try { decoder?.close(); } catch { /* déjà fermé */ }
     decoder = null;
   };
-  const fail = (text) => {
+  // `code` : « unsupported » (la vidéo ne peut pas être décodée ici : définitif, sans panne de la caméra).
+  const fail = (text, code) => {
     fatal = true;
-    onState({ kind: "error", text });
+    onState({ kind: "error", text, code });
     closeDecoder();
     try { socket?.close(); } catch { /* déjà fermé */ }
   };
@@ -58,15 +60,15 @@ export function createPlayer(cameraId, kind, canvas, onState) {
     try {
       const support = await VideoDecoder.isConfigSupported(config);
       if (mine !== configToken || stopped) return;
-      if (!support.supported) { fail("Ce navigateur ne décode pas ce flux vidéo."); return; }
+      if (!support.supported) { fail("Ce navigateur ne décode pas ce flux vidéo.", "unsupported"); return; }
       decoder = new VideoDecoder({
         output: (frame) => { ctx.drawImage(frame, 0, 0, canvas.width, canvas.height); frame.close(); },
-        error: () => { fail("Erreur de décodage de la vidéo."); },
+        error: () => { fail("Erreur de décodage de la vidéo.", "unsupported"); },
       });
       decoder.configure(config);
       needKey = true;
     } catch {
-      fail("Ce navigateur ne décode pas ce flux vidéo.");
+      fail("Ce navigateur ne décode pas ce flux vidéo.", "unsupported");
     }
   };
 
@@ -85,7 +87,7 @@ export function createPlayer(cameraId, kind, canvas, onState) {
         data: new Uint8Array(bytes, 6),
       }));
     } catch {
-      fail("Erreur de décodage de la vidéo.");
+      fail("Erreur de décodage de la vidéo.", "unsupported");
     }
   };
 
@@ -104,7 +106,7 @@ export function createPlayer(cameraId, kind, canvas, onState) {
         if (state === "live") onState({ kind: "live", text: "" });
         else if (state === "connecting") onState({ kind: "connecting", text: "Connexion…" });
         else if (state === "retrying") onState({ kind: "retry", text: "Flux interrompu, reprise…" });
-        else if (state === "unsupported") fail(`Codec ${String(status.codec ?? "").toUpperCase()} non pris en charge`);
+        else if (state === "unsupported") fail(`Codec ${String(status.codec ?? "").toUpperCase()} non pris en charge`, "unsupported");
         return;
       }
       delay = 1000;
@@ -119,7 +121,7 @@ export function createPlayer(cameraId, kind, canvas, onState) {
       onState({ kind: "retry", text: "Reconnexion…" });
       // Refusé avant le moindre message : jeton expiré ou révoqué ? On le vérifie, et sans jeton
       // on s'arrête (l'app revient à l'écran de connexion).
-      if (!received && !(await checkSession())) { onState({ kind: "error", text: "Session terminée" }); return; }
+      if (!received && !(await checkSession())) { onState({ kind: "error", text: "Session terminée", code: "session" }); return; }
       if (stopped || fatal) return;
       retry = setTimeout(open, delay);
       delay = Math.min(delay * 2, 15000);
@@ -179,4 +181,44 @@ export function createSnapshot(cameraId, canvas, onState) {
   onState({ kind: "connecting", text: "Image en cours de chargement…" });
   load();
   return { stop() { stopped = true; clearTimeout(timer); } };
+}
+
+// ---------------------------------------------------------------------------
+// Les textes d'une vignette (refonte mobile) : quatre états seulement. Le centre ne dit que « Connexion… »
+// ou « Reconnexion… » ; l'état durable (En direct, Surveillance, Arrêtée, Ne répond plus) est au pied de
+// la vignette ; « Vidéo non prise en charge » est dite une fois, dans la ligne d'alerte.
+// ---------------------------------------------------------------------------
+
+export const VIDEO_UNSUPPORTED = "Vidéo non prise en charge · iOS 17 requis";
+
+/** Ce que fait un état du lecteur (`{ kind, text, code }`) à la vignette : le message du centre, et si la
+ *  vidéo n'est pas prise en charge ici ou si la caméra a un problème. */
+export function thumbState(st) {
+  if (st.kind === "connecting") return { center: "Connexion…", unsupported: false, problem: false };
+  if (st.kind === "retry") return { center: "Reconnexion…", unsupported: false, problem: false };
+  if (st.kind === "error") {
+    if (st.code === "unsupported") return { center: "", unsupported: true, problem: false };
+    if (st.code === "session") return { center: "", unsupported: false, problem: false }; // l'app revient à la connexion
+    return { center: "", unsupported: false, problem: true };
+  }
+  return { center: "", unsupported: false, problem: false };
+}
+
+/** Le pied d'une vignette : l'état en un mot et sa teinte (« ok », « warn », « muted »). `problem` : le
+ *  lecteur a échoué ; `still` : une image fixe tient lieu de direct. */
+export function cameraFoot(cam, mode, { problem = false, still = false } = {}) {
+  if (cameraOff(cam, mode)) return { text: "Arrêtée", tone: "muted" };
+  const state = cam?.status?.state;
+  if (state === "unreachable" || problem) return { text: "Ne répond plus", tone: "warn" };
+  if (state !== "online") return { text: "Connexion…", tone: "muted" };
+  if (still) return { text: "Image fixe", tone: "muted" };
+  return cameraBehavior(cam, mode) === "surveillance" ? { text: "Surveillance", tone: "ok" } : { text: "En direct", tone: "ok" };
+}
+
+/** La ligne d'alerte de l'onglet Caméras : « Garage ne répond plus » ou « 2 caméras ne répondent plus »
+ *  (les caméras arrêtées dans ce mode n'y comptent pas) ; `null` quand tout répond. `ids` : les caméras. */
+export function cameraAlert(cameras, mode) {
+  const down = (cameras ?? []).filter((c) => !cameraOff(c, mode) && c.status?.state === "unreachable").sort((a, b) => a.name.localeCompare(b.name, "fr"));
+  if (!down.length) return null;
+  return { count: down.length, ids: down.map((c) => c.id), text: down.length === 1 ? `${down[0].name} ne répond plus` : `${down.length} caméras ne répondent plus` };
 }

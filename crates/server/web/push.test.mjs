@@ -189,8 +189,18 @@ test("le toucher d'une notification n'ouvre que l'app", () => {
   assert.equal(readNotificationsDismissed({ getItem() { throw new Error("refusé"); } }), false);
 }
 
-test("les catégories : une case pour les demandes d'un agent d'IA, avec le mot du serveur", async () => {
+test("les catégories : les quatre cases de la maquette, puis les automatismes, avec les mots du serveur", async () => {
   const { CATEGORIES } = await import("./push.js");
-  assert.deepEqual(CATEGORIES.map((c) => c.id), ["rules", "detections", "battery", "unreachable", "agent_requests"]);
-  assert.match(CATEGORIES.at(-1).label, /agent d'IA/);
+  assert.deepEqual(CATEGORIES.map((c) => c.id), ["detections", "battery", "unreachable", "agent_requests", "rules"]);
+  assert.deepEqual(CATEGORIES.slice(0, 4).map((c) => c.label), ["Détections de caméra", "Pile faible", "Un appareil ne répond plus", "Demande d'un agent"]);
+  assert.match(CATEGORIES.at(-1).label, /Automatismes/);
+  assert.ok(CATEGORIES.every((c) => !/injoignable|jeton|Règles/.test(c.label)));
+});
+
+test("la valeur de « Notifications » dans Réglages : cet appareil abonné et le serveur qui envoie", async () => {
+  const { notificationsValue } = await import("./push.js");
+  assert.equal(notificationsValue(null, true), "", "pas encore connu");
+  assert.equal(notificationsValue({ enabled: true }, true), "Activées");
+  assert.equal(notificationsValue({ enabled: true }, false), "Inactives");
+  assert.equal(notificationsValue({ enabled: false }, true), "Inactives", "le serveur est coupé : rien n'est envoyé");
 });

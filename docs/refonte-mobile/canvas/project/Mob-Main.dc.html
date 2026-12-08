@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Mob Carte et décisions</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#5fb6de}a:hover{color:#8fd0ee}
+</style>
+</helmet>
+<div style="width: 1440px; height: 1500px; box-sizing: border-box; padding: 40px; display: flex; flex-direction: column; gap: 16px; overflow: hidden; background: #0b151b; color: #e8eef1; font-family: -apple-system, 'SF Pro Text', system-ui, sans-serif; font-size: 14px; line-height: 1.45;">
+
+  <div style="display: flex; flex-direction: column; gap: 4px;">
+    <h1 style="margin: 0; font-size: 32px; line-height: 1.25;">Ostal sur iPhone : la carte, les décisions, les touchers gagnés</h1>
+    <p style="margin: 0; color: #9aacb5;">Application web installée sur l'écran d'accueil (PWA). 25 planches, 393 × 852, charte v2 (coins droits) ; la charte v1 est livrée (rc.2), la charte v2 reste à développer.</p>
+  </div>
+
+  <section style="display: flex; flex-direction: column; gap: 8px; padding: 16px; background: #12202a; border: 2px solid #ffc35a;">
+    <h2 style="margin: 0; font-size: 20px;">Huit décisions</h2>
+    <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px 16px;">
+      <p style="margin: 0;"><strong>Quatre onglets</strong> : Maison, Températures, Caméras, Plan. « Mode » sort de la barre et devient un bloc d'en-tête.</p>
+      <p style="margin: 0;"><strong>Grand titre</strong> par onglet, bloc de mode à droite, « ⋯ » sur Maison. Pas de logo hors connexion.</p>
+      <p style="margin: 0;"><strong>Une section par pièce</strong>, pleine largeur : les capteurs dans la bande d'en-tête, les appareils commandables en rangées.</p>
+      <p style="margin: 0;"><strong>Rien avant la première pièce</strong>, sauf une ligne d'alerte de 44 pt, pleine largeur, quand il y a un point.</p>
+      <p style="margin: 0;"><strong>Une seule règle</strong> : la rangée ouvre la fiche, le contrôle à droite commande. Plus de chevron, plus d'appui long.</p>
+      <p style="margin: 0;"><strong>Réglages</strong> = une feuille à hauteur de contenu, en deux groupes sans titre, derrière « ⋯ ».</p>
+      <p style="margin: 0;"><strong>« Plus de connexion à la maison »</strong> dès 3 s au démarrage à froid, avec « Réessayer ».</p>
+      <p style="margin: 0;"><strong>Dynamic Type</strong> : styles de texte iOS, rien sous 12 px (sauf les libellés d'onglet).</p>
+    </div>
+  </section>
+
+  <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
+
+    <section style="display: flex; flex-direction: column; gap: 8px; padding: 16px; background: #12202a; border: 2px solid #5fb6de;">
+      <h2 style="margin: 0; font-size: 20px;">Charte v2 (02/12) : coins droits, plus de boîte dans la boîte</h2>
+      <ol style="margin: 0; padding: 0 0 0 16px; display: flex; flex-direction: column; gap: 4px;">
+        <li><strong>Aucun arrondi</strong> : tout est carré, sauf le cadre du téléphone (40 px).</li>
+        <li><strong>L'écran est le conteneur</strong> : un seul retrait de 16 px, le reste de bord à bord.</li>
+        <li><strong>Séparer sans espacer</strong> : un aplat ou un trait de 1 px ; espacements 0, 4, 8, 16.</li>
+        <li><strong>Lectures nues</strong> : icône et texte ; la température est un bloc au bord droit.</li>
+        <li><strong>Inchangé</strong> : cibles de 44 pt, rien sous 12 px, contraste 4,5:1, lexique.</li>
+      </ol>
+      <p style="margin: 0; color: #9aacb5;"><strong style="color: #e8eef1;">Le gain</strong> : Maison de démo <strong style="color: #4cc07e;">521 → 457 pt</strong> à contenu égal (−64, −12 %) ; 501 pt avec le lien « Modifier l'ordre des pièces » ; largeur utile d'une pièce 335 → 361. <a href="Mob-Maison.dc.html">Maison ›</a></p>
+    </section>
+
+    <section style="display: flex; flex-direction: column; gap: 8px; padding: 16px; background: #12202a; border: 2px solid #5fb6de;">
+      <h2 style="margin: 0; font-size: 20px;">Deux fonctions nouvelles</h2>
+      <p style="margin: 0;"><strong>Températures, courbe extérieure</strong> : avec l'extension Météo, « À l'extérieur » est la première rangée et une courbe en tirets ; chaque rangée porte une case à cocher carrée qui montre ou masque sa courbe (le choix est gardé sur l'appareil). Sans Météo, rien ne change. <a href="Mob-Temperatures.dc.html">Températures ›</a> <a href="Mob-Temperatures-etats.dc.html">états ›</a></p>
+      <p style="margin: 0;"><strong>Maison, ordre des pièces modifiable</strong> : le lien « Modifier l'ordre des pièces » en fin de liste ouvre le mode Modifier, des rangées à poignées qu'on glisse, avec « Rétablir l'ordre du plan ». L'ordre est enregistré sur l'appareil. <a href="Mob-Maison-modifier.dc.html">Mode Modifier ›</a></p>
+      <p style="margin: 0; color: #9aacb5;">Le coût en hauteur reste faible : + 44 pt pour le lien, Maison tient en 501 pt sur 715.</p>
+    </section>
+
+  </div>
+
+  <section style="display: flex; flex-direction: column; gap: 8px;">
+    <h2 style="margin: 0; font-size: 20px;">La carte : chaque écran est un lien</h2>
+    <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px;">
+      <div style="display: flex; flex-direction: column; gap: 4px; padding: 8px 16px; background: #12202a; border: 1px solid #2a3c47;">
+        <h3 style="margin: 0; font-size: 15px;">La barre d'onglets</h3>
+        <a href="Mob-Maison.dc.html">Maison</a>
+        <a href="Mob-Temperatures.dc.html">Températures</a>
+        <a href="Mob-Cameras.dc.html">Caméras</a>
+        <a href="Mob-Plan.dc.html">Plan</a>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 4px; padding: 8px 16px; background: #12202a; border: 1px solid #2a3c47;">
+        <h3 style="margin: 0; font-size: 15px;">Variantes des onglets</h3>
+        <a href="Mob-Maison-clair.dc.html">Maison, thème clair</a>
+        <a href="Mob-Maison-alerte.dc.html">Maison, un point à regarder</a>
+        <a href="Mob-Maison-modifier.dc.html">Maison, ordre des pièces (mode Modifier)</a>
+        <a href="Mob-Maison-etats.dc.html">Maison, états</a>
+        <a href="Mob-Temperatures-etats.dc.html">Températures, états</a>
+        <a href="Mob-Cameras-etats.dc.html">Caméras, états</a>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 4px; padding: 8px 16px; background: #12202a; border: 1px solid #2a3c47;">
+        <h3 style="margin: 0; font-size: 15px;">Un niveau plus loin</h3>
+        <a href="Mob-Fiche-lampe.dc.html">Fiche : lampe</a>
+        <a href="Mob-Fiche-volet.dc.html">Fiche : volet</a>
+        <a href="Mob-Fiche-prise.dc.html">Fiche : prise</a>
+        <a href="Mob-Fiche-capteur.dc.html">Fiche : capteur</a>
+        <a href="Mob-Fiche-muet.dc.html">Fiche : ne répond plus</a>
+        <a href="Mob-Camera-grand.dc.html">Caméra en grand</a>
+        <a href="Mob-Evenements.dc.html">Événements</a>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 4px; padding: 8px 16px; background: #12202a; border: 1px solid #2a3c47;">
+        <h3 style="margin: 0; font-size: 15px;">Feuilles, connexion, alertes</h3>
+        <a href="Mob-Mode.dc.html">Mode de la maison</a>
+        <a href="Mob-Reglages.dc.html">Réglages</a>
+        <a href="Mob-Reglages-pages.dc.html">Réglages : les pages</a>
+        <a href="Mob-Connexion.dc.html">Connexion</a>
+        <a href="Mob-Connexion-etats.dc.html">Connexion : états</a>
+        <a href="Mob-Liaison-perdue.dc.html">Plus de connexion à la maison</a>
+        <a href="Mob-Alertes.dc.html">Alertes et erreur de commande</a>
+      </div>
+    </div>
+  </section>
+
+  <section style="display: flex; flex-direction: column; gap: 8px;">
+    <h2 style="margin: 0; font-size: 20px;">Cinq constats majeurs de l'audit, et la réponse</h2>
+    <div style="display: grid; grid-template-columns: repeat(5, 1fr); gap: 16px;">
+      <div style="display: flex; flex-direction: column; gap: 8px; padding: 16px; background: #12202a; border: 1px solid #2a3c47;">
+        <p style="margin: 0; font-size: 14px; color: #f27066; font-weight: 600;">M-01 · bloquant</p>
+        <h3 style="margin: 0; font-size: 15px;">Démarrage à froid sans serveur</h3>
+        <p style="margin: 0; font-size: 14px; color: #9aacb5;">Avant : « Chargement… » sans fin, ni message ni bouton.</p>
+        <p style="margin: 0; font-size: 14px;">Après : squelettes pendant 3 s, puis « Plus de connexion à la maison » et « Réessayer ».</p>
+        <a href="Mob-Liaison-perdue.dc.html" style="font-size: 14px;">Voir la planche ›</a>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 8px; padding: 16px; background: #12202a; border: 1px solid #2a3c47;">
+        <p style="margin: 0; font-size: 14px; color: #f08a3c; font-weight: 600;">M-28 · majeur</p>
+        <h3 style="margin: 0; font-size: 15px;">Quatre cartes avant la première pièce</h3>
+        <p style="margin: 0; font-size: 14px; color: #9aacb5;">Avant : 90 + 80 + 88 + 158 px, jusqu'à 625 px.</p>
+        <p style="margin: 0; font-size: 14px;">Après : aucune carte ; une ligne de 44 pt seulement s'il y a un point à regarder.</p>
+        <a href="Mob-Maison-alerte.dc.html" style="font-size: 14px;">Voir la planche ›</a>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 8px; padding: 16px; background: #12202a; border: 1px solid #2a3c47;">
+        <p style="margin: 0; font-size: 14px; color: #f08a3c; font-weight: 600;">M-04 · majeur</p>
+        <h3 style="margin: 0; font-size: 15px;">Les réglages au bas de la liste</h3>
+        <p style="margin: 0; font-size: 14px; color: #9aacb5;">Avant : sept boutons (130 à 175 px) après tout le défilement.</p>
+        <p style="margin: 0; font-size: 14px;">Après : « ⋯ » en haut de Maison, une feuille à hauteur de contenu en deux groupes.</p>
+        <a href="Mob-Reglages.dc.html" style="font-size: 14px;">Voir la planche ›</a>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 8px; padding: 16px; background: #12202a; border: 1px solid #2a3c47;">
+        <p style="margin: 0; font-size: 14px; color: #f08a3c; font-weight: 600;">M-02 · majeur</p>
+        <h3 style="margin: 0; font-size: 15px;">« Mode » : une action dans la barre, en double</h3>
+        <p style="margin: 0; font-size: 14px; color: #9aacb5;">Avant : 5e onglet qui change de nom, doublé par la pastille.</p>
+        <p style="margin: 0; font-size: 14px;">Après : 4 onglets fixes ; le bloc de mode ouvre une feuille qui se ferme au choix.</p>
+        <a href="Mob-Mode.dc.html" style="font-size: 14px;">Voir la planche ›</a>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 8px; padding: 16px; background: #12202a; border: 1px solid #2a3c47;">
+        <p style="margin: 0; font-size: 14px; color: #f08a3c; font-weight: 600;">M-14 · majeur</p>
+        <h3 style="margin: 0; font-size: 15px;">Aucun Dynamic Type</h3>
+        <p style="margin: 0; font-size: 14px; color: #9aacb5;">Avant : corps de 14 px, alertes écrites en 11 px.</p>
+        <p style="margin: 0; font-size: 14px;">Après : styles iOS, rien sous 12 px ; les sections grandissent avec le texte.</p>
+        <a href="Mob-Maison-etats.dc.html" style="font-size: 14px;">Voir la planche ›</a>
+      </div>
+    </div>
+  </section>
+
+  <div style="display: flex; gap: 16px; align-items: flex-start;">
+
+    <section style="flex: 1.45; min-width: 0; display: flex; flex-direction: column; gap: 8px;">
+      <h2 style="margin: 0; font-size: 20px;">Touchers, avant et après</h2>
+      <table style="width: 100%; border-collapse: collapse; background: #12202a; border: 1px solid #2a3c47;">
+        <thead>
+          <tr style="text-align: left; color: #9aacb5;"><th scope="col" style="padding: 4px 16px; font-weight: 600;">Parcours</th><th scope="col" style="padding: 4px 16px; font-weight: 600;">Avant</th><th scope="col" style="padding: 4px 16px; font-weight: 600;">Après</th></tr>
+        </thead>
+        <tbody>
+          <tr style="border-top: 1px solid #2a3c47;"><th scope="row" style="padding: 4px 16px; text-align: left; font-weight: 400;">Allumer une lampe</th><td style="padding: 4px 16px; color: #9aacb5;">1</td><td style="padding: 4px 16px;"><strong>1</strong>, l'interrupteur</td></tr>
+          <tr style="border-top: 1px solid #2a3c47;"><th scope="row" style="padding: 4px 16px; text-align: left; font-weight: 400;">Ouvrir la fiche d'une lampe</th><td style="padding: 4px 16px; color: #9aacb5;">appui long caché</td><td style="padding: 4px 16px;"><strong>1</strong>, toucher la rangée</td></tr>
+          <tr style="border-top: 1px solid #2a3c47;"><th scope="row" style="padding: 4px 16px; text-align: left; font-weight: 400;">Allumer une prise</th><td style="padding: 4px 16px; color: #9aacb5;">3</td><td style="padding: 4px 16px;"><strong>1</strong>, l'interrupteur</td></tr>
+          <tr style="border-top: 1px solid #2a3c47;"><th scope="row" style="padding: 4px 16px; text-align: left; font-weight: 400;">Changer de mode</th><td style="padding: 4px 16px; color: #9aacb5;">3 avec la fermeture</td><td style="padding: 4px 16px;"><strong>2</strong>, la feuille se ferme</td></tr>
+          <tr style="border-top: 1px solid #2a3c47;"><th scope="row" style="padding: 4px 16px; text-align: left; font-weight: 400;">Un réglage quelconque</th><td style="padding: 4px 16px; color: #9aacb5;">1 + long défilement</td><td style="padding: 4px 16px;"><strong>2</strong>, sans défilement</td></tr>
+          <tr style="border-top: 1px solid #2a3c47;"><th scope="row" style="padding: 4px 16px; text-align: left; font-weight: 400;">Pourquoi un appareil ne répond plus</th><td style="padding: 4px 16px; color: #9aacb5;">cause jamais dite</td><td style="padding: 4px 16px;"><strong>1</strong> : heure, cause, action</td></tr>
+          <tr style="border-top: 1px solid #2a3c47;"><th scope="row" style="padding: 4px 16px; text-align: left; font-weight: 400;">Voir la température d'une pièce</th><td style="padding: 4px 16px; color: #9aacb5;">0 + défilement</td><td style="padding: 4px 16px;"><strong>0</strong>, sans défilement</td></tr>
+          <tr style="border-top: 1px solid #2a3c47;"><th scope="row" style="padding: 4px 16px; text-align: left; font-weight: 400;">Se déconnecter</th><td style="padding: 4px 16px; color: #9aacb5;">1 + long défilement</td><td style="padding: 4px 16px; color: #f08a3c;"><strong>3</strong>, avec confirmation : voulu</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; padding: 16px; background: #12202a; border: 2px solid #4cc07e;">
+      <h2 style="margin: 0; font-size: 20px;">Les deux contraintes tenues</h2>
+      <p style="margin: 0;"><strong>Une section par pièce</strong>, avec tous les capteurs et les appareils commandables : tous les capteurs dans la bande d'en-tête, à droite du nom (pile faible, porte, humidité, puis la température en bloc), puis les appareils en rangées de 44 pt. La démo passe de 653 pt (v0) à 521 pt (v1), puis 457 pt (v2, 501 avec le lien d'ordre) : tout tient sans défilement. <a href="Mob-Maison.dc.html">Maison ›</a></p>
+      <p style="margin: 0;"><strong>Toutes les températures, directement</strong> : « Températures » est un onglet, à un toucher de n'importe quelle vue. Tous les capteurs sur un graphique, période, curseur, courbes masquables par une case ; en plus, la moyenne, l'humidité par pièce et la courbe extérieure. <a href="Mob-Temperatures.dc.html">Températures ›</a></p>
+    </section>
+
+  </div>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1500}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

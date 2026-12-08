@@ -64,6 +64,24 @@ export function kindLabel(c) {
 /** « Sur place » ou « À distance (Tailscale) ». */
 export const viaLabel = (via) => (via === "tailscale" ? "À distance (Tailscale)" : "Sur place");
 
+/** « Sur place » ou « À distance » (Réglages › Compte : « Tailscale » n'y est jamais écrit). */
+export const viaShort = (via) => (via === "tailscale" ? "À distance" : "Sur place");
+
+/** Le dernier accès, court : « maintenant », « 18:31 » (aujourd'hui), « hier 21:04 », « 12/11 21:04 ». */
+export function lastSeenShort(lastSeenS, now = new Date()) {
+  const at = new Date(lastSeenS * 1000);
+  if (now - at < 120_000) return "maintenant";
+  const time = `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
+  const day = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((day(now) - day(at)) / 86_400_000);
+  if (days === 0) return time;
+  if (days === 1) return `hier ${time}`;
+  return `${String(at.getDate()).padStart(2, "0")}/${String(at.getMonth() + 1).padStart(2, "0")} ${time}`;
+}
+
+/** « 1 connexion », « 2 connexions » (la valeur de la rangée du compte dans Réglages). */
+export const countValue = (list) => (Array.isArray(list) ? `${list.length} connexion${list.length > 1 ? "s" : ""}` : "");
+
 /** Le dernier accès : « maintenant », « aujourd'hui, 18:31 », « hier, 22:10 », « 12/11, 21:04 ». */
 export function lastSeenLabel(lastSeenS, now = new Date()) {
   const at = new Date(lastSeenS * 1000);

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { HOUSE_HINT, HOUSE_HINT_LOCAL, houseHint, rememberPublicOrigin } from "./api.js";
+import { COLD_START_MS, HOUSE_HINT, HOUSE_HINT_LOCAL, LOST_HINT, LOST_TITLE, coldStartPhase, houseHint, rememberPublicOrigin } from "./api.js";
 
 // « La maison ne répond pas » : deux pistes selon l'adresse par laquelle on joint le Mac.
 assert.equal(houseHint("192.168.1.20"), HOUSE_HINT_LOCAL);
@@ -19,3 +19,17 @@ assert.equal(houseHint("evilmaison.exemple.fr"), HOUSE_HINT_LOCAL);
 assert.equal(houseHint("192.168.1.20"), HOUSE_HINT_LOCAL);
 rememberPublicOrigin(undefined);
 assert.equal(houseHint("maison.exemple.fr"), HOUSE_HINT_LOCAL);
+
+// Liaison perdue : les mots du lexique validé, sans « Tailscale ».
+assert.equal(LOST_TITLE, "Plus de connexion à la maison");
+assert.equal(LOST_HINT, "Vérifiez que le Mac serveur est allumé.");
+assert.ok(!/tailscale/i.test(`${LOST_TITLE} ${LOST_HINT}`));
+
+// Démarrage à froid : des squelettes pendant 3 s, puis l'écran « Plus de connexion à la maison ».
+assert.equal(COLD_START_MS, 3000);
+assert.equal(coldStartPhase(false, 1000, 1000), "skeleton");
+assert.equal(coldStartPhase(false, 1000, 3999), "skeleton");
+assert.equal(coldStartPhase(false, 1000, 4000), "failed");
+assert.equal(coldStartPhase(false, 1000, 60_000), "failed");
+assert.equal(coldStartPhase(true, 1000, 60_000), "ready", "le premier état est arrivé : rien d'autre à dire");
+assert.equal(coldStartPhase(false, null, 1000), "failed", "sans départ connu, on ne fait pas attendre");

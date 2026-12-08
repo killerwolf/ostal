@@ -1,0 +1,24 @@
+{
+  "_note": "Forme relevée dans les réponses de Conso API enregistrées par bokub/linky (test/fixtures, 7/10/2026, nouvelle API Enedis) ; valeurs et PRM inventés. L'horodatage est la fin de la demi-heure, en heure locale. À remplacer par une vraie réponse anonymisée.",
+  "idPrm": "00000000000000",
+  "etapeMetier": "BRUT",
+  "periode": { "dateDebut": "2026-12-01", "dateFin": "2026-12-02" },
+  "modeCalcul": "MESURE",
+  "grandeur": [
+    {
+      "grandeurMetier": "CONS",
+      "grandeurPhysique": "PA",
+      "unite": "W",
+      "points": [
+        { "v": "124", "d": "2026-12-01 00:30:00", "p": "PT30M", "n": "B", "iv": "0", "ec": "0" },
+        { "v": "430", "d": "2026-12-01 01:00:00", "p": "PT30M", "n": "B", "iv": "0", "ec": "0" },
+        { "v": "118", "d": "2026-12-01 01:30:00", "p": "PT30M", "n": "B", "iv": "0", "ec": "0" },
+        { "v": "356", "d": "2026-12-01 02:00:00", "p": "PT30M", "n": "B", "iv": "0", "ec": "0" },
+        { "v": "2810", "d": "2026-12-01 02:30:00", "p": "PT30M", "n": "B", "iv": "0", "ec": "0" },
+        { "v": "1904", "d": "2026-12-01 03:00:00", "p": "PT30M", "n": "B", "iv": "0", "ec": "0" },
+        { "v": null, "d": "2026-12-01 03:30:00", "p": "PT30M", "n": "B", "iv": "0", "ec": "0" },
+        { "v": "72000", "d": "2026-12-01 04:00:00", "p": "PT30M", "n": "B", "iv": "0", "ec": "0" }
+      ]
+    }
+  ]
+}

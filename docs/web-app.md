@@ -1,13 +1,83 @@
 # App web mobile (PWA)
 
-## Refonte « Nuit et Lueur » (préversion, sans changement de version)
+## Refonte iPhone : la coquille (lot 1, préversion)
 
-- **Coquille** : en-tête de 52 px (logotype de 32 px, pastille de mode à cible de 44 px) et barre du
+Maquettes : `docs/refonte-mobile/canvas` (`Mob-*`), cotes dans `docs/refonte-mobile/GABARIT-MOBILE.md`,
+architecture dans `docs/refonte-mobile/archi.md`. Les tuiles de pièce et les fiches d'appareil sont refaites (lot 2), ainsi que Températures,
+Caméras, Événements et Plan (lot 3).
+
+- **Texte** : tailles en `rem` sur `font: -apple-system-body` (repli 17 px), donc le texte suit le réglage
+  « Taille du texte » de l'iPhone (Dynamic Type). Échelle en variables `--fs-*` (grand titre 34 pt, Title 2
+  22, Body 17, Subheadline 15, Footnote 13, Caption 12). Seul le libellé d'onglet reste à 10 px. Cibles de
+  44 pt au moins, zones sûres `env(safe-area-inset-*)`, thèmes clair et sombre par `prefers-color-scheme`
+  (le voile des feuilles est tiré des jetons).
+- **Quatre onglets** : Maison · Températures · Caméras · Plan (libellés entiers, 49 pt + zone sûre). « Mode »
+  n'est plus un onglet. Un second toucher sur l'onglet actif remonte en haut ; chaque onglet garde son
+  défilement. Pas d'adresse par onglet pour l'instant (`#evenement=` d'une notification et le retour du plein
+  écran caméra n'y sont pas mêlés).
+- **Rangée de titre** (52 pt, sans logo) : grand titre de 34 pt qui se replie en titre de 17 pt au centre dès
+  qu'on défile (la rangée garde sa hauteur : rien ne bouge) ; **pastille de mode** à droite sur les quatre vues
+  (Présent : fond Lueur ; autres : fond doux, bord d'accent ; liaison perdue : grisée, la feuille s'ouvre et
+  dit « Modifiable quand la maison répond. ») ; « ⋯ » (Réglages) sur Maison seulement.
+- **Maison** : plus rien avant la première pièce (ni carte d'état, ni présence, ni météo, ni « Installer sur
+  l'iPhone », ni titre « Pièces »). **Une ligne d'alerte de 44 pt** quand un appareil ne répond plus
+  (`alertLine` de `tiles.js` : « Garage ne répond plus » + « Voir › » qui ouvre sa fiche ; plusieurs :
+  « 2 appareils ne répondent plus » + « Voir › » qui mène à la première pièce touchée ; un nom qui existe plusieurs
+  fois dans la maison est précédé de sa pièce : « Chambre · Volet ne répond plus »). Exception gardée : la
+  carte « Demande à valider » d'un agent d'IA (voir plus bas) n'apparaît que quand une demande existe.
+- **Liaison perdue** : après un premier état, la ligne d'alerte « Plus de connexion à la maison · Réessayer »
+  (toutes vues), les dernières valeurs restent, les commandes sont inertes (`sendCommand` ne part pas, aucun
+  message d'échec ; la fiche grise ses boutons). **Au démarrage à froid** (`coldStartPhase` de `api.js`) :
+  des squelettes pendant 3 s, puis « Plus de connexion à la maison » / « Vérifiez que le Mac serveur est
+  allumé. » / « Réessayer » ; la reprise automatique continue derrière. Un seul rendu pour les quatre vues.
+  Les mots (`LOST_TITLE`, `LOST_HINT`) sont dans `api.js` ; `HOUSE_SILENT` et `HOUSE_HINT*` restent la phrase
+  jumelle des textes du Mac (voir « À reprendre côté Mac » dans le CHANGELOG).
+- **Feuille** (`showSheet` / `closeSheet` / `enableSheetDrag` dans `app.js`) : poignée de 16 pt, barre de 52
+  (titre centré, « Fermer »), **hauteur du contenu** plafonnée (au-delà, le contenu défile dans la feuille),
+  se ferme par « Fermer », le voile, Échap, ou **en la tirant vers le bas** (poignée et barre de titre) ; le
+  fond devient inerte, le focus reste dans la feuille puis revient à ce qui l'a ouverte. Les pages de Réglages
+  prennent presque tout l'écran (`#sheet.tall`).
+- **Mode** : la pastille ouvre une feuille avec la présence en une ligne (« Hamdi est là · Léa n'est pas là
+  depuis 17:20 », `presenceLine`) et quatre rangées de 44 pt (coche sur l'actif, l'effet sur les caméras sous
+  l'actif seulement). Elle **se ferme au choix** une fois le serveur confirmé ; la rangée choisie porte un
+  indicateur. Un changement de mode venu d'ailleurs est une notification brève (« Mode Absent · raccourci
+  iPhone »).
+- **Réglages** (« ⋯ ») : une feuille en liste groupée, deux groupes sans titre : Notifications, Mon téléphone
+  (absent sans box reliée), Raccourcis et widget, Extensions ; puis le compte (« Hamdi · 2 connexions ») et
+  **Se déconnecter** (alerte de confirmation) ; une seule phrase en pied : « Agents d'IA, journal et plan :
+  dans l'app de bureau. ». Les valeurs (Activées, Installés, 1 active, 2 connexions) arrivent en tâche de
+  fond et se posent sur place. Les pages s'empilent dans la même feuille (« ‹ Retour ») :
+  - **Notifications** : « Autoriser » (cet appareil) ; « Me prévenir pour » (détections de caméra, pile
+    faible, un appareil ne répond plus, demande d'un agent, automatismes « Notifier ») ; « Envoyer un essai » ;
+    l'interrupteur « Notifications de la maison » (il coupe tout, pour tous les appareils) et les appareils
+    abonnés (« Retirer l'accès ») restent dessous.
+  - **Raccourcis et widget** : une rangée par élément (« Installés » / « À installer »), « Retirer l'accès »
+    seulement pour ce qui est installé, les liens des raccourcis et les 4 étapes du widget après l'installation.
+  - **Extensions** (lecture seule) : nom, Active / Inactive, « Se règle dans Ostal Server, sur le Mac ».
+  - **Compte** : connexions ouvertes (« Sur place · 18:31 »), « Retirer l'accès » pour chacune sauf « Cette
+    connexion ».
+  - Plus de « Mes agents » (jeton, `.mcp.json`) sur le téléphone : tout est dans l'app de bureau.
+- **Connexion et choix du téléphone** : « Ostal » (le logotype servi) à 120 pt sous la zone sûre, toujours à
+  la même place ; deux champs de 50 pt, bouton principal toujours actif ; une seule ligne d'erreur sous le
+  champ (« Trop d'essais. Réessayez dans 30 s. »). Le choix du téléphone est une page (grand titre, liste de
+  boutons radio, « Actualiser la liste », « Plus tard… » la première fois, « Choisir ce téléphone » toujours
+  actif : sans choix, un message sous la liste demande d'en choisir un), sans phrase d'explication.
+- **Alertes et notifications brèves** : l'alerte de confirmation est une carte de 270 pt, boutons empilés
+  (« Annuler » puis l'action, en rouge si elle détruit). Une erreur de commande est une ligne de 44 pt posée
+  au-dessus de la barre d'onglets : « Commande non envoyée. · Réessayer » (le bouton refait le même ordre).
+- **Essais** : `for f in crates/server/web/*.test.mjs; do node "$f"; done` (alerte, démarrage à froid, valeurs
+  des rangées de Réglages, présence, catégories de notification…).
+
+## Refonte « Nuit et Lueur » (préversion, sans changement de version) : état d'avant les lots mobiles
+
+Ce qui suit décrit l'app avant la refonte iPhone ; les points que le lot 1 remplace sont signalés.
+
+- **Coquille** (remplacée par le lot 1 ci-dessus) : en-tête de 52 px (logotype de 32 px, pastille de mode à cible de 44 px) et barre du
   bas à cinq entrées : Appareils, Plan, Temp., Caméras et **Mode**. Mode montre le mode actuel avec
   son icône et ouvre la feuille des modes (quatre lignes, l'effet de chaque mode d'après `effect`
   de `mode.js`, « Actif » sur le mode du serveur). Le choix ne s'affiche qu'après la réponse du
   serveur. Le menu déroulant n'existe plus.
-- **Appareils** : carte de phrase d'état (`statusSummary` de `tiles.js`, jumelle de
+- **Appareils** (carte d'état, « Installer » et titre « Pièces » retirés par le lot 1) : carte de phrase d'état (`statusSummary` de `tiles.js`, jumelle de
   `protocol::status`, essayée par `tiles.test.mjs`) avec « À jour à HH:MM » ; carte « Installer sur
   l'iPhone » (étapes : raccourcis, widget, notifications, d'après `GET /api/tokens` et l'abonnement
   push) qui disparaît quand tout est fait ; pièces en cartes sur deux colonnes, une ligne par appareil.
@@ -17,7 +87,7 @@
   automatisations qui partiraient, un compte à rebours (5 minutes) et **Autoriser** / **Refuser**.
   Tout est écrit avec `textContent` (la logique pure est dans `agents.js`, essayée par
   `agents.test.mjs`). Voir [Agents d'IA](agents-ia.md#les-confirmations-e3).
-- **Mes agents** : bouton en bas de l'accueil, à côté de « Mes connexions ». La feuille liste **vos**
+- **Mes agents** (retiré du téléphone par le lot 1 : voir l'app de bureau) : bouton en bas de l'accueil, à côté de « Mes connexions ». La feuille liste **vos**
   agents d'IA (droits, appareils permis, expiration, dernier appel depuis le démarrage du serveur) avec
   « Révoquer », et « Ajouter un agent » (nom, durée, droits, appareils permis). Le jeton s'affiche
   **une seule fois**, avec les lignes à copier pour Claude Code et Cursor (Trousseau, variable
@@ -25,22 +95,23 @@
   Elle dit si l'accès des agents est éteint sur le serveur, sans pouvoir l'allumer (c'est dans Ostal
   Server › Réglages › Agents IA). La logique pure est dans `agents.js`. Voir
   [Agents d'IA](agents-ia.md#créer-un-agent-app-web).
-- **La maison ne répond pas** : bandeau « La maison ne répond pas. » (`role="alert"`) avec la piste : à la maison, Mac éteint, en veille ou hors du Wi-Fi ; par
+- **La maison ne répond pas** (remplacé par le lot 1 : ligne d'alerte, squelettes, « Plus de connexion à la maison ») : bandeau « La maison ne répond pas. » (`role="alert"`) avec la piste : à la maison, Mac éteint, en veille ou hors du Wi-Fi ; par
   Tailscale (`.ts.net`, 100.64.0.0/10), Mac en veille ou Tailscale inactif et « Réessayer » ; les cartes restent à 0,55 d'opacité avec « Dernières valeurs
   connues. Lu à HH:MM. » ; la pastille de mode passe en gris. Le texte vient de `api.js`
   (`HOUSE_SILENT`, `houseHint()`), repris par l'écran de connexion.
-- **Extensions** (bouton en bas de l'accueil) : **en lecture seule**. La liste dit l'état de chaque
+- **Extensions** (page de Réglages depuis le lot 1) : **en lecture seule**. La liste dit l'état de chaque
   extension (Active / Inactive) ; sa page dit ce qui sort de la maison, l'état en une phrase (lieu et
   heure du dernier relevé de la météo, nombre de volets Somfy, box reliée…) et « Se règle dans Ostal
   Server, sur le Mac ». Ni interrupteur, ni recherche de lieu, ni compte, ni choix des volets : le
   serveur refuse tout réglage par l'API (`PUT /api/extensions/{id}`, recherche de lieu, liste des
   appareils Somfy, « Actualiser » : 403). Elle n'affiche ni identifiant, ni adresse, ni secret. La
-  météo reste sur la carte « Dehors » et sur le plan, les volets se pilotent depuis leurs tuiles et
-  le plan. Logique pure dans `extensions.js`, essayée par `node crates/server/web/extensions.test.mjs`.
-- **Confirmations** : un dialogue `[Annuler][Révoquer]` dans la page (`askConfirm`) remplace
+  météo est la rangée « À l'extérieur » de Températures (sa courbe vient de `hourly` dans
+  `GET /api/weather` : paires `[t, °C]`, une par heure sur 7 jours, triées, passées seulement, vide si
+  l'extension est éteinte ou sans lieu ; `outsideSeries()` la découpe), les volets se pilotent depuis leurs tuiles et
+  leur fiche. Logique pure dans `extensions.js`, essayée par `node crates/server/web/extensions.test.mjs`.
+- **Confirmations** : un dialogue `[Annuler][action]` dans la page (`askConfirm`) remplace
   `confirm()` pour supprimer un événement, révoquer un jeton ou un abonnement.
-- **Vocabulaire** : « injoignable » partout (jamais « hors ligne » ni « en ligne »), un seul nom : « Ostal ».
-- **Plan** : s'ouvre sur le plan entier (ajustement complet), noms courts toujours visibles, légende, boutons de 44 px, feuille à demi ouverte.
+- **Vocabulaire** : « Ne répond plus » dans les tuiles et les fiches (jamais « injoignable », « hors ligne » ni « en ligne » ; seule la phrase d'état, jumelle de `protocol::status`, garde « injoignable » comme sur le Mac), un seul nom : « Ostal ».
 - Les couleurs viennent toutes de `var(--color-…)` ; aucun `style=`, aucune URL externe dans `index.html`.
 
 [← Retour au README](../README.md) · [Protocole](protocole.md) · [Design system](design-system.md)
@@ -57,48 +128,85 @@ pas de framework, pas de nouvelle dépendance Rust.
   (`--color-line`). Les valeurs propres au web (rayon, espacements serrés, hauteurs) sont des
   variables `--web-*` en tête de `app.css` ; `design/tokens.css`, partagé avec le client de
   bureau, n'est pas touché. Thème clair ou sombre selon le système.
-- **Appareils** : des blocs par pièce (même règle que le client : `HomePlan::room_of`), puis un
-  bloc « Ponts ». La pastille de température est **juste à côté du nom de la pièce**. Les blocs
-  circulent avec CSS grid (`auto-fill` et `minmax`), de 320 à 2560 px, et chaque bloc range ses
-  tuiles dans sa propre grille (2 colonnes sous 600 px ; au-delà, `minmax(240px, 1fr)` et les ponts
-  sur une carte double). Une tuile = une icône, le nom **sur une ligne** (points de suspension, jamais
-  coupé mot par mot) et **dessous** une valeur ; seuls « injoignable » (suivi de « depuis HH:MM »,
-  d'après `last_seen`) et « pile faible » sont signalés ; « Ouverte » / « Fermée » pour une porte ou
-  une fenêtre. Mise à jour en direct par le WebSocket d'événements.
-  - Tap sur une **lumière** : allume ou éteint. Tap sur un **volet** : ouvre, ferme, ou arrête
-    s'il bouge. Mêmes routes que le client (`POST /api/devices/{id}/on-off` et `…/cover`).
-  - Tap sur tout le reste, ou **appui long** sur n'importe quelle tuile : feuille de détail (valeur,
-    commandes, courbe 24 h d'un thermomètre, informations techniques repliées).
+- **Charte v2 (décembre 2026)** : la référence est `docs/refonte-mobile/charte-v2.md`. Plus aucun arrondi, plus de
+  carte : l'écran est le seul conteneur, tout est pleine largeur, séparé par des aplats et des traits de 1 px, avec
+  un seul retrait de 16 px pour le texte. Les descriptions de lots ci-dessous datent de la v1 pour les formes
+  (pastilles, tuiles, marges) ; les règles de contenu et de comportement restent vraies.
+- **Ordre des pièces** (Maison) : le lien « Modifier l'ordre des pièces » ouvre un mode à poignées (`tiles.js` :
+  `applyRoomOrder`, `moveItem`, `differsFromPlan`). L'ordre est gardé sur l'appareil (`localStorage`, clé
+  `ostal.rooms`, identifiants « étage/pièce ») ; sans clé, l'ordre du plan s'applique ; « Rétablir l'ordre du plan »
+  supprime la clé. L'app de bureau garde l'ordre du plan.
+- **Courbe extérieure** (Températures) : avec l'extension Météo, « À l'extérieur » est la première rangée et une
+  courbe en tirets, tirée de `hourly` (`GET /api/weather`). Chaque rangée a une case carrée qui montre ou masque sa
+  courbe (clé `ostal.temps`, identifiant réservé `outside`). La lecture au toucher se superpose au segment, sans
+  déplacer le graphique.
+- **Appareils** (refonte iPhone, lot 2) : **une tuile par pièce, une colonne**, dans l'ordre du plan (même
+  règle que le client : `HomePlan::room_of`), puis « Sans pièce » et « Ponts ». Sans plan : la phrase
+  « Dessinez le plan sur le Mac pour grouper par pièce. » puis « Sans pièce » seule. L'**en-tête** (48 pt) porte
+  le nom et, à droite, la grappe de capteurs (`roomModel` de `tiles.js`) : « Pile faible » (contour warn), porte
+  (« Fermée » / « Ouverte », avec son nom s'il y en a plusieurs), humidité, puis la **température de la pièce**
+  en grand, teintée par palier (lien vers Températures) ; les autres pastilles ouvrent la fiche du capteur ; la
+  grappe passe à la ligne si elle ne tient pas. Dessous, une **rangée de 44 pt** par appareil commandable
+  (lampes, prises, volets, puis le reste) : **toucher la rangée ouvre la fiche, le contrôle à droite commande**
+  (lampe : interrupteur Lueur ; prise : valeur en W + interrupteur ; volet : valeur + flèche 44 × 44 qui ferme
+  ou ouvre ; « Ne répond plus » en warn, sans contrôle). Plus d'appui long, de chevron ni de deux colonnes. Une
+  lampe allumée teinte la tuile (Lueur) ; un appareil qui ne répond plus lui donne un bord warn de 2 pt. **Couper
+  une prise demande confirmation** (elle alimente parfois un frigo ; le serveur ne marque aucune prise « sensible »
+  pour l'app web, donc toute prise ; allumer ne demande rien). Liaison perdue : les tuiles gardent leurs dernières
+  valeurs, les contrôles sont grisés. Mise à jour en direct par le WebSocket d'événements.
+  - Interrupteur et flèche de volet : mêmes routes que le client (`POST /api/devices/{id}/on-off` et `…/cover`).
+  - **Fiche d'appareil** (feuille à la hauteur de son contenu, `sheetModel` + `renderSheet`) : grande valeur
+    (34 pt) et « Pièce · détail » ; lampe avec son interrupteur ; volet « Ouvrir · Arrêter · Fermer » (deux
+    boutons pour un volet RTS) ; prise avec valeur en W et rangée à interrupteur ; thermomètre avec courbe 24 h
+    (min et max) et « Voir toutes les températures » ; appareil muet : « Ne répond plus », « depuis HH:MM »
+    (d'après `last_seen`), la cause probable (le Mac, en cas de panne d'ensemble) et « Vérifier maintenant »
+    (`POST /api/devices/{id}/retry`). « Informations techniques » : repliées, sous le contenu.
   - Garde-fous : retour visuel immédiat (la tuile montre l'effet attendu et un contour pendant
     l'envoi), pas de double envoi (un nouveau tap est ignoré tant que la commande n'est pas
     acquittée et pendant 400 ms), l'attente cesse à l'événement attendu, au refus, ou après 5 s.
-  - Tout en bas : **Notifications** (alertes sur l'iPhone ou l'iPad même app fermée, catégories,
+  - (Avant le lot 1) Tout en bas : **Notifications** (alertes sur l'iPhone ou l'iPad même app fermée, catégories,
     appareils abonnés ; voir [Notifications](notifications.md)), **Widgets et raccourcis** (voir
     plus bas) et « Se déconnecter ».
-- **Températures** : **tous les capteurs sur un seul graphique** (SVG dessiné à la main, sans
-  bibliothèque), une courbe par capteur, chacune avec sa couleur stable (`--color-series-1` à
-  `-8`, selon le rang de l'identifiant ; pointillés au-delà de 8). Un choix de durée (**1 h,
-  24 h, 1 semaine**) et une **légende** avec une case à cocher par capteur, qui donne la valeur
-  actuelle, le minimum et le maximum de la période ; capteur injoignable signalé. Le choix des
-  courbes et de la durée est gardé dans le `localStorage` (clé `ostal.temps`, avec
-  `try/catch`). Un **curseur** au survol ou au toucher (flèches du clavier aussi) affiche l'heure
-  et la valeur de chaque courbe. Mêmes règles que le client de bureau (`temperatures.rs`) :
+- **Températures** (lot 3, `temps.js`, `charts.js`) : un segment **1 h · 24 h · 7 j** (36 pt visibles, zone de
+  toucher 44 pt ; défaut 24 h), un **graphique** de 300 pt (SVG dessiné à la main : zone de tracé à
+  44 px du bord, axe vertical en **nombres seuls** de 2 en 2 degrés, repères horaires ronds, point final plein),
+  puis une **liste par pièce** dans l'ordre du plan : pastille de la couleur de la courbe, nom, température
+  actuelle en pastille teintée par palier (`--temp-*` à 28 %), ligne « min … · max … · humidité ». **Toucher une
+  rangée masque ou affiche sa courbe** (`aria-pressed`, pastille creuse et texte grisé quand elle est masquée).
+  Une pièce qui a plusieurs thermomètres a une ligne par thermomètre, « Pièce · Nom » ; un thermomètre qui ne
+  répond plus montre « Ne répond plus » en orange à la place de la valeur. Le **curseur** (toucher, glisser,
+  flèches du clavier) pose l'heure et « Salon 21,4 °C · Chambre 19,3 °C » sur le haut du graphique, sans rien
+  déplacer. Une rangée **« À l'extérieur »** ouvre la liste seulement quand l'extension Météo fournit déjà une
+  température (`extensions.outsideRow`) ; sinon rien. Aucun thermomètre : « Aucun thermomètre / Ajoutez-en
+  sur le Mac. », ni segment ni graphique. Le choix des courbes et de la durée est gardé dans le `localStorage`
+  (clé `ostal.temps`, avec `try/catch`). Mêmes règles de courbe que le client de bureau (`temperatures.rs`) :
   lecture `GET /api/devices/{id}/history?…&metrics=temperature&limit=20000&buckets=N` (N entre
-  400 et 1600 selon la largeur), une ligne à un point par tranche d'environ 3 px, repères en
-  heures rondes locales, courbe coupée sur les vrais trous (au moins 20 min, 2,5 fois l'intervalle
-  de rapport de l'appareil, 3 tranches), virgule décimale. Relecture chaque minute (toutes les 10 min sur 1 semaine); en plein écran, seule la panne de la caméra affichée fait sortir.
-- **Caméras** : une grille de vignettes (flux `sub`) décodées avec WebCodecs (`VideoDecoder`,
-  H.264 AVCC) et dessinées dans un canvas. **Un clic sur une vignette la passe en plein écran**
-  (plus de feuille modale) : l'API Fullscreen sur la vignette, flux **principal** (`kind=main`) ;
-  en sortant, retour au flux réduit (`sub`). Deux petites icônes SVG en surimpression : plein
-  écran (⤢) et quitter (⤡). Échap et le bouton retour du navigateur quittent. Sur iPhone,
+  400 et 1600 selon la largeur), une ligne à un point par tranche d'environ 3 px, courbe coupée sur les vrais
+  trous (au moins 20 min, 2,5 fois l'intervalle de rapport de l'appareil, 3 tranches), virgule décimale.
+  Relecture chaque minute (toutes les 10 min sur 7 j). Essais : `temps.test.mjs`, `charts.test.mjs`.
+- **Caméras** (lot 3) : une **vignette 16:9 pleine largeur par caméra** (flux `sub`) décodée avec WebCodecs
+  (`VideoDecoder`, H.264 AVCC) et dessinée dans un canvas. Au **pied** : le nom et l'état en un mot, **En direct**
+  (vert), **Surveillance**, **Arrêtée** (gris) ou **Ne répond plus** (orange, avec un trait orange de 2 px autour
+  de la vignette) ; rien au centre, sauf « Connexion… » ou « Reconnexion… » le temps qu'il faut. Une caméra qui
+  ne répond plus ajoute une ligne d'alerte « Garage ne répond plus · Voir › » sous le titre ; une vidéo que ce
+  navigateur ne sait pas lire, une seule ligne « Vidéo non prise en charge · iOS 17 requis » (les vignettes ne la
+  répètent pas). L'icône **Événements** est dans la rangée de titre. **Un toucher sur la vignette (un vrai
+  bouton, nommé « Garage, En direct : ouvrir en grand ») la passe en plein écran** : l'API Fullscreen sur la
+  vignette, flux **principal** (`kind=main`), pied en bas, « ‹ Caméras » en haut à gauche ; en sortant, retour
+  au flux réduit (`sub`). Échap et le bouton retour du navigateur quittent. Sur iPhone,
   Safari n'offre pas l'API Fullscreen pour un élément qui n'est pas une vidéo : **repli en plein
   écran CSS** (la vignette devient fixe et couvre tout l'écran, avec une entrée d'historique pour
   que le bouton retour la ferme). Limites gardées : 4 vignettes au plus, seulement celles à
-  l'écran, tout s'arrête quand la page est cachée (le plein écran est quitté). Sans WebCodecs
-  (iOS avant 17), l'app l'écrit clairement. **Non vérifié avec une vraie caméra** : seuls le
-  chemin de connexion, le repli CSS et le retour au flux réduit ont été vus (les caméras de démo
-  n'ont pas de flux) ; l'API Fullscreen native n'a pas pu être essayée en navigateur sans écran.
+  l'écran, tout s'arrête quand la page est cachée (le plein écran est quitté). **Non vérifié avec une vraie
+  caméra** : seuls le chemin de connexion, le repli CSS et le retour au flux réduit ont été vus (les caméras
+  de démo n'ont pas de flux) ; l'API Fullscreen native n'a pas pu être essayée en navigateur sans écran. Les
+  textes d'état sont dans `cameras.js` (`cameraFoot`, `thumbState`, `cameraAlert`), essayés par
+  `cameras.test.mjs`.
+  **Événements** (ticket n° 18) : une page de l'onglet Caméras, « ‹ Caméras » puis le grand titre « Événements »
+  (sans pastille de mode) ; des rangées de 72 pt (capture de 64 × 36, « Personne · Garage », « aujourd'hui 14:05 »,
+  et le niveau avec son icône et son mot **seulement s'il est suspect ou critique**), 20 affichées puis « Afficher
+  plus » ; une rangée ouvre la **feuille de l'événement** (capture, clip, « Supprimer l'événement », confirmé).
+  La liste se complète en direct par les événements `detection` du WebSocket.
   **Image fixe** (ticket n° 12) : une vignette à l'écran qui ne lit pas de flux (caméra sans flux
   réduit, ou au-delà des 4 flux) montre `GET /api/cameras/{id}/snapshot`, rafraîchie toutes les 20 s
   (rien tant que l'onglet est caché). `fetch` avec `Authorization`, `Blob`, `createImageBitmap`,
@@ -108,39 +216,29 @@ pas de framework, pas de nouvelle dépendance Rust.
   du serveur vers la caméra : connexion, attente d'une image clé, fermeture après 5 s. Une caméra
   qui a un flux réduit mais dont la vignette dépasse les 4 flux en subit autant. Elle est évitée si la
   caméra est déjà regardée (la capture se joint au flux ouvert) ou testée.
-- **Plan** (lecture seule) : `plan.js`. Le plan et les pièces arrivent déjà aux clients : dans le
+- **Plan** (lecture seule, lot 3) : `plan.js`. Le plan et les pièces arrivent déjà aux clients : dans le
   `snapshot` du WebSocket (`plan`) puis `plan_changed` (voir [protocole](protocole.md)), donc **aucune
-  route de plus**. Les pièces sont des rectangles SVG construits par le DOM (`createElementNS`,
-  `textContent` : aucune donnée de la maison dans `innerHTML`, seuls les pictogrammes fixes y passent),
-  teintés par la température moyenne de la pièce (mêmes paliers que la pastille de l'onglet
-  Appareils) ; leur nom est suivi de cette température. Chaque appareil placé est un pictogramme avec
-  sa valeur (« Allumée », « 21,5 °C », « Ouverte »… : le texte de la tuile, `tileOf`), mis à jour par
-  les événements du WebSocket ; son nom apparaît quand on zoome. Le pictogramme choisi sur le plan
-  (`symbol`) et le réglage porte ou fenêtre (`opening`) sont respectés. Les objets décoratifs sont
-  grisés ; une caméra montre son champ (cône ou rectangle) et un tap mène à l'onglet Caméras.
-  **Toucher un appareil ouvre la même feuille de détail** que la page Appareils (commandes
-  « Allumer », « Éteindre », « Ouvrir »… comprises) ; la feuille reste à jour pendant que le plan est
-  affiché. Les textes gardent une taille d'écran fixe ; les pictogrammes grossissent un peu avec le
-  zoom (0,65 à l'ajustement, 1 dès 1,6 fois ; cible tactile de 56 px, 36 px à l'ajustement) ; seules
-  les pièces suivent le zoom pour de bon. Un tap ouvre la feuille sans que le `click` qui suit ne la
-  referme (il est avalé).
-  - **Gestes** (pointer events, `touch-action: none` sur le SVG) : un doigt déplace, deux doigts
-    pincent (le point sous le milieu des doigts reste sous eux), un tap sans déplacement (moins de
-    8 px) ouvre l'appareil. Molette ou pavé tactile : zoom au curseur. Boutons « − » « + » et
-    **« Recentrer »** ; au clavier, `+`, `-`, `0` et les flèches quand le plan a le focus.
-    L'échelle va de 0,6 à 14 fois l'ajustement et un bout du plan reste toujours à l'écran.
-  - **Mise en page** : le plan prend la hauteur libre entre la barre du haut et les onglets
-    (`100dvh`, zones sûres comprises) ; un changement de taille (rotation, iPad) réajuste la vue tant
-    qu'on ne l'a pas déplacée. Plusieurs étages : un sélecteur dans la barre du plan, le premier étage
-    garni d'abord. Même style que les autres pages (coins carrés `--web-radius`, traits `--color-line`,
-    jetons de `tokens.css`, thème clair ou sombre).
-  - **Plan vide** (aucune pièce ni objet) : « Le plan se dessine dans l'application de bureau ».
-  - **Essais** : `node crates/server/web/plan.test.mjs` (géométrie : ajustement, pincement, bornes,
-    comme `charts.test.mjs`, à la main) et des tests du serveur (fichier servi avec la CSP stricte,
-    service worker, onglet).
+  route de plus**. Le plan est **plein cadre** sous le titre (il prend toute la hauteur libre, rotation et iPad
+  compris) ; les pièces sont des rectangles SVG construits par le DOM (`createElementNS`, `textContent` :
+  aucune donnée de la maison dans `innerHTML`, seuls les pictogrammes fixes y passent), **teintées par palier**
+  de la température moyenne de la pièce (5 paliers) ; son nom (gras) est suivi de cette température. Chaque
+  appareil placé est une **pastille de 36 pt** (cible de 48) avec **le nom seul dessous** ; une valeur ne s'ajoute
+  que pour un état anormal (« Pile faible », « Ne répond plus », ouverture ouverte). Plus de ligne météo, de légende
+  ni de boutons de zoom. Le **segment d'étages n'existe qu'à partir de deux étages**, en haut ; le premier étage
+  garni d'abord. **Toucher une pastille ouvre la même fiche** que l'onglet Maison ; la caméra mène à l'onglet
+  Caméras ; le plan ne commande rien. Le pictogramme choisi sur le plan (`symbol`) et le réglage porte ou fenêtre
+  (`opening`) sont respectés ; une caméra montre son champ (cône ou rectangle).
+  - **Gestes** (pointer events, `touch-action: none` sur le SVG) : un doigt déplace, deux doigts pincent (le
+    point sous le milieu des doigts reste sous eux), **deux touchers rapprochés sur le fond recentrent**, un
+    tap sans déplacement (moins de 8 px) ouvre l'appareil. Molette ou pavé tactile : zoom au curseur ; au clavier,
+    `+`, `-`, `0` et les flèches quand le plan a le focus. L'échelle va de 0,6 à 14 fois l'ajustement et un bout du
+    plan reste toujours à l'écran ; les pastilles et les textes gardent leur taille d'écran.
+  - **Plan vide** (aucune pièce ni objet) : « Aucun plan / Dessinez-le sur le Mac. ».
+  - **Essais** : `node crates/server/web/plan.test.mjs` (géométrie : ajustement, pincement, bornes, état
+    anormal) et des tests du serveur (fichier servi avec la CSP stricte, service worker, onglet).
 - **Mode de la maison** (ticket n° 8) : `mode.js` (libellés, caméra éteinte ou non, sans dépendance). La
-  pastille « Mode : … » de la barre du haut suit le `mode` du snapshot et l'événement `mode_changed` ;
-  un tap ouvre un petit menu de quatre choix (`PUT /api/mode` avec le jeton de session de la page, la
+  pastille de mode de la rangée de titre suit le `mode` du snapshot et l'événement `mode_changed` ;
+  un tap ouvre une feuille de quatre choix (`PUT /api/mode` avec le jeton de session de la page, la
   pastille ne change qu'à la confirmation du serveur). Une caméra éteinte dans le mode actuel n'ouvre ni
   flux ni image fixe (« Éteinte en mode Nuit »). Essai : `node crates/server/web/mode.test.mjs`. Le
   cache du service worker passe en `v4`.

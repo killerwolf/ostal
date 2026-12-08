@@ -1,7 +1,9 @@
 //! Les extensions : des fonctions facultatives **intégrées** à Ostal Server (pas de marketplace),
 //! chacune **désactivée par défaut**, avec sa propre configuration. Aujourd'hui : la météo
-//! extérieure (`weather.rs`), les volets Somfy (`somfy.rs`) et la Bbox (`bbox.rs`, premier
-//! « connecteur de box » de la présence Wi-Fi : voir `wifi/connector.rs`). Pour en ajouter une :
+//! extérieure (`weather.rs`), les volets Somfy (`somfy.rs`), la Bbox (`bbox.rs`, premier
+//! « connecteur de box » de la présence Wi-Fi : voir `wifi/connector.rs`), l'électricité
+//! (`linky.rs`) et le gaz (`gazpar.rs`), sur le socle des consommations `conso.rs`. Pour en
+//! ajouter une :
 //! 1. écrire un `static DESCRIPTOR: Descriptor` (identifiant, textes français, secrets, champs de
 //!    configuration privés, `normalize`) et l'ajouter à `CATALOG` ;
 //! 2. implémenter le trait [`Extension`] (état, démarrage, changement de réglage, tour périodique,
@@ -33,6 +35,9 @@
 //! (d'une version plus récente) sont conservés à la réécriture.
 
 pub mod bbox;
+pub mod conso;
+pub mod gazpar;
+pub mod linky;
 pub mod overkiz;
 pub mod somfy;
 pub mod weather;
@@ -80,7 +85,13 @@ pub struct Descriptor {
 }
 
 /// Les extensions que cette version connaît.
-pub static CATALOG: &[&Descriptor] = &[&weather::DESCRIPTOR, &somfy::DESCRIPTOR, &bbox::DESCRIPTOR];
+pub static CATALOG: &[&Descriptor] = &[
+    &weather::DESCRIPTOR,
+    &somfy::DESCRIPTOR,
+    &bbox::DESCRIPTOR,
+    &linky::DESCRIPTOR,
+    &gazpar::DESCRIPTOR,
+];
 
 /// Les réglages d'une extension à un instant : l'interrupteur, la configuration et les secrets
 /// (lus côté serveur seulement, jamais montrés). Une copie : l'extension n'en garde rien sans le
@@ -145,6 +156,10 @@ pub struct Apis {
     pub somfy: Arc<dyn overkiz::OverkizApi>,
     /// La box de la maison : sur le réseau local seulement (jamais Internet).
     pub bbox: Arc<dyn bbox::BoxApi>,
+    /// Conso API (relevés Linky d'Enedis).
+    pub linky: Arc<dyn linky::LinkyApi>,
+    /// L'espace client GRDF (relevés Gazpar).
+    pub gazpar: Arc<dyn gazpar::GazparApi>,
 }
 
 impl Apis {
@@ -154,6 +169,8 @@ impl Apis {
             weather: Arc::new(weather::CurlWeather),
             somfy: Arc::new(overkiz::CurlOverkiz::default()),
             bbox: Arc::new(bbox::CurlBox::default()),
+            linky: Arc::new(linky::CurlLinky),
+            gazpar: Arc::new(gazpar::CurlGazpar),
         }
     }
 
@@ -163,6 +180,8 @@ impl Apis {
             weather: Arc::new(weather::DemoWeather),
             somfy: Arc::new(overkiz::DemoOverkiz),
             bbox: Arc::new(bbox::DemoBox),
+            linky: Arc::new(linky::DemoLinky),
+            gazpar: Arc::new(gazpar::DemoGazpar),
         }
     }
 }
@@ -291,6 +310,8 @@ pub struct Extensions {
     weather: Arc<weather::Weather>,
     somfy: Arc<somfy::Somfy>,
     bbox: Arc<bbox::Bbox>,
+    linky: Arc<linky::Linky>,
+    gazpar: Arc<gazpar::Gazpar>,
     /// Les extensions qui sont des boîtes internet (présence Wi-Fi), dans l'ordre du catalogue.
     boxes: Vec<Arc<dyn BoxConnector>>,
     /// Où `extensions.json` illisible a été mis de côté au démarrage.
@@ -365,10 +386,14 @@ impl Extensions {
         let weather = Arc::new(weather::Weather::new(dir, apis.weather));
         let somfy = Arc::new(somfy::Somfy::new(dir, apis.somfy));
         let bbox = Arc::new(bbox::Bbox::new(apis.bbox));
+        let linky = Arc::new(linky::Linky::new(dir, apis.linky));
+        let gazpar = Arc::new(gazpar::Gazpar::new(dir, apis.gazpar));
         let registry: Vec<(&'static Descriptor, Arc<dyn Extension>)> = vec![
             (&weather::DESCRIPTOR, weather.clone()),
             (&somfy::DESCRIPTOR, somfy.clone()),
             (&bbox::DESCRIPTOR, bbox.clone()),
+            (&linky::DESCRIPTOR, linky.clone()),
+            (&gazpar::DESCRIPTOR, gazpar.clone()),
         ];
         let boxes: Vec<Arc<dyn BoxConnector>> = vec![bbox.clone()];
         let this = Self {
@@ -380,6 +405,8 @@ impl Extensions {
             weather,
             somfy,
             bbox,
+            linky,
+            gazpar,
             boxes,
             aside: None,
         };
@@ -536,6 +563,15 @@ impl Extensions {
             // Un autre identifiant sans le mot de passe : il est effacé, jamais envoyé pour un
             // autre compte.
             somfy::guard_email_change(&mut update, &self.config(id));
+        }
+        if id == linky::ID {
+            // Un autre compteur sans le jeton : il est effacé, jamais envoyé pour un autre PRM.
+            linky::guard_prm_change(&mut update, &self.config(id));
+        }
+        if id == gazpar::ID {
+            // Un autre identifiant sans le mot de passe : il est effacé, jamais envoyé pour un
+            // autre compte.
+            gazpar::guard_login_change(&mut update, &self.config(id));
         }
         let result = self.update_for(d, update);
         // Mot de passe de la box effacé (ou adresse changée) : les copies de l'ancien `box.json`, qui
@@ -699,6 +735,30 @@ impl Extensions {
     pub fn somfy(&self) -> &Arc<somfy::Somfy> {
         &self.somfy
     }
+
+    // ---- électricité -------------------------------------------------------------------------
+
+    /// L'extension Linky (« Délier »).
+    pub fn linky(&self) -> &Arc<linky::Linky> {
+        &self.linky
+    }
+
+    /// Ce que montre `GET /api/energy` de l'électricité (rien tant qu'elle est éteinte).
+    pub fn electricity(&self) -> linky::Energy {
+        self.linky.energy(self.is_enabled(linky::ID))
+    }
+
+    // ---- gaz ---------------------------------------------------------------------------------
+
+    /// L'extension Gazpar (« Délier »).
+    pub fn gazpar(&self) -> &Arc<gazpar::Gazpar> {
+        &self.gazpar
+    }
+
+    /// Ce que montre `GET /api/energy` du gaz (rien tant qu'elle est éteinte).
+    pub fn gas(&self) -> gazpar::Gas {
+        self.gazpar.gas(self.is_enabled(gazpar::ID))
+    }
 }
 
 impl std::fmt::Debug for Extensions {
@@ -740,6 +800,8 @@ mod tests {
             weather,
             somfy: Arc::new(overkiz::DemoOverkiz),
             bbox: Arc::new(bbox::DemoBox),
+            linky: Arc::new(linky::DemoLinky),
+            gazpar: Arc::new(gazpar::DemoGazpar),
         }
     }
 

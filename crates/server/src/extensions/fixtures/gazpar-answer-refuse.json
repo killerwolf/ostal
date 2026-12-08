@@ -1,0 +1,7 @@
+{
+  "version": "1.0.0",
+  "stateHandle": "02.id.FICTIF-ETAT-REFUS",
+  "intent": "LOGIN",
+  "remediation": {"type": "array", "value": [{"name": "challenge-authenticator", "href": "https://connexion.grdf.fr/idp/idx/challenge/answer"}]},
+  "messages": {"type": "array", "value": [{"message": "Authentication failed", "i18n": {"key": "errors.E0000004"}, "class": "ERROR"}]}
+}

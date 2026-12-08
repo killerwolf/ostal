@@ -19,6 +19,10 @@ const NIVEAUX = ["normal", "suspect", "critique"];
 /** Le niveau de menace en mots (0 normal, 1 suspect, 2 critique) ; `null` : pas de niveau. */
 export const niveauLabel = (n) => (Number.isInteger(n) && n >= 0 && n <= 2 ? NIVEAUX[n] : null);
 
+/** Le niveau à montrer sur une rangée : seulement « suspect » ou « critique » (« normal » est du bruit, C-05) ;
+ *  `null` sinon. */
+export const visibleLevel = (event) => (event?.niveau >= 1 ? niveauLabel(event.niveau) : null);
+
 /** La description d'un événement, avec son niveau si l'on veut : « Un livreur dépose un colis. » */
 export const descriptionText = (event) => (event.description ? event.description : "");
 

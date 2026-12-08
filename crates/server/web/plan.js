@@ -1,5 +1,7 @@
-// Page Plan (lecture seule) : les pièces dessinées en SVG, les appareils placés dessus avec leur
-// état en direct, zoom au pincement (ou à la molette) et déplacement au doigt (pointer events).
+// Page Plan (lecture seule) : les pièces dessinées en SVG plein cadre, teintées par palier de température,
+// les appareils posés dessus (une pastille de 36 pt et le nom seul dessous ; une valeur seulement quand
+// l'état est anormal), zoom au pincement (ou à la molette), déplacement au doigt, double toucher pour
+// recentrer (pointer events). Le segment d'étages n'existe qu'à partir de deux étages.
 // Tout est construit par le DOM (createElementNS, textContent, setAttribute) : aucune donnée de la
 // maison n'est jamais passée à innerHTML (seuls les pictogrammes, des chaînes fixes, le sont).
 // Les pièces sont dessinées dans un groupe à l'échelle du plan (mètres) ; les objets et les noms
@@ -8,17 +10,21 @@ import { ICONS, shutterIcon } from "./icons.js";
 import { ASSUMED_NOTE, formatTemperature, isStale, position, roomAverages, symbolOf, tempClass, tileOf } from "./tiles.js";
 
 const NS = "http://www.w3.org/2000/svg";
-export const EMPTY_TEXT = "Le plan se dessine dans l'application de bureau.";
+export const EMPTY_TITLE = "Aucun plan";
+export const EMPTY_TEXT = "Dessinez-le sur le Mac.";
 
-const PAD = 16; // marge autour du plan à l'ajustement (px) : le plan remplit le cadre
-const MARGIN_M = 0.5; // marge autour des pièces et objets (m)
-const LABEL_PAD = 30; // place en plus pour le nom et l'état sous les objets du bas (px)
+const PAD = 0; // marge autour du plan à l'ajustement (px) : le plan va de bord à bord (charte v2)
+const MARGIN_M = 0; // les pièces vont jusqu'à la marge du cadre (PAD)
+const PHONE_W = 700; // au plus : cadre de téléphone (le plan va de bord à bord, aligné en haut)
 const MAX_FIT = 90; // pas plus de 90 px par mètre à l'ajustement
 const ZOOM_OUT = 0.6; // jusqu'à 0,6 fois l'ajustement
 const ZOOM_IN = 14; // jusqu'à 14 fois l'ajustement
 const KEEP_PX = 56; // une part du plan reste toujours à l'écran
 const TAP_SLOP = 8; // en dessous, un doigt qui bouge reste un tap
-const MARKER_MIN = 0.65; // taille relative des pictogrammes à l'ajustement
+const DOUBLE_TAP_MS = 320; // deux touchers sur le fond, plus proches que cela : recentrer
+const R = 24; // demi-côté d'une pastille d'appareil : un carré de 48 pt (charte v2), cible tactile comprise
+const NAME_OFF = R + 20; // du centre de la pastille à la ligne de base de son nom
+const VALUE_OFF = NAME_OFF + 14; // et à celle de la valeur d'un état anormal
 
 // ---------------------------------------------------------------------------
 // Géométrie (pure, essayée par plan.test.mjs)
@@ -37,10 +43,19 @@ export function boundsOf(floor) {
   return { x0: b.x0 - MARGIN_M, y0: b.y0 - MARGIN_M, x1: b.x1 + MARGIN_M, y1: b.y1 + MARGIN_M };
 }
 
-/** Vue qui montre tout `bounds` dans `w` x `h` px : { s (px/m), tx, ty (px) }. */
+/**
+ * Vue d'ajustement : { s (px/m), tx, ty (px) }.
+ * Sur téléphone (cadre de 700 px de large au plus) le plan touche les deux bords : il est ajusté à la LARGEUR, aligné en haut ;
+ * plus haut que la vue, il se fait glisser au doigt ; plus court, le fond de l'écran reste dessous. Sur une tablette ou un
+ * ordinateur, il tient entier dans le cadre, centré.
+ */
 export function fitView(bounds, w, h) {
   const bw = Math.max(bounds.x1 - bounds.x0, 1);
   const bh = Math.max(bounds.y1 - bounds.y0, 1);
+  if (w <= PHONE_W) {
+    const s = Math.max(1, w / bw);
+    return { s, tx: -bounds.x0 * s, ty: -bounds.y0 * s };
+  }
   const s = Math.max(1, Math.min(MAX_FIT, (w - 2 * PAD) / bw, (h - 2 * PAD) / bh));
   return { s, tx: (w - bw * s) / 2 - bounds.x0 * s, ty: (h - bh * s) / 2 - bounds.y0 * s };
 }
@@ -51,18 +66,6 @@ export function fitView(bounds, w, h) {
  */
 export function initialView(bounds, w, h) {
   return fitView(bounds, w, h);
-}
-
-/**
- * Hauteur (px) que prend le cadre pour montrer `bounds` à l'ajustement dans `w` px de large : celle
- * du plan ajusté, marges comprises. Le CSS la tient entre un minimum et un maximum (min-height et
- * max-height de .plan-stage), pour qu'il n'y ait pas de grand vide autour d'un plan étroit.
- */
-export function stageHeightFor(bounds, w) {
-  const bw = Math.max(bounds.x1 - bounds.x0, 1);
-  const bh = Math.max(bounds.y1 - bounds.y0, 1);
-  const s = Math.max(1, Math.min(MAX_FIT, (w - 2 * PAD) / bw));
-  return Math.ceil(bh * s + 2 * PAD + LABEL_PAD);
 }
 
 export const limitsFor = (fit) => ({ min: fit.s * ZOOM_OUT, max: fit.s * ZOOM_IN });
@@ -125,7 +128,7 @@ const html = (tag, className, text) => {
 };
 const textW = (text, px) => text.length * px * 0.55; // largeur estimée d'un texte (px)
 const hit = (a, b) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
-const short = (text, n = 12) => (text.length > n ? `${text.slice(0, n - 1)}…` : text);
+const short = (text, n = 14) => (text.length > n ? `${text.slice(0, n - 1)}…` : text);
 
 /**
  * Le volet qui équipe une porte ou une fenêtre du plan (`plan.shutters` : [{ id (l'objet), node_id
@@ -144,11 +147,28 @@ export function shutterState(plan, devices, itemId) {
   return { id, name: dev?.info?.name ?? "Volet", state, text, aria: `${text}, ${ASSUMED_NOTE}` };
 }
 
+/** Sous le nom d'une pastille : rien, sauf un état anormal (« Ne répond plus », « Pile faible », une
+ *  ouverture ouverte) ; la valeur ordinaire est dans la tuile et dans la fiche. */
+export function abnormalText(t) {
+  if (t.small?.kind === "err") return t.small.text;
+  if (t.lowBattery) return "Pile faible";
+  if (t.valueWarn) return t.value ?? "";
+  return "";
+}
+
 const DECOR_ICONS = {
   Door: ICONS.doorClosed, Window: ICONS.windowClosed, Light: ICONS.lightOff, Plug: ICONS.plugOff,
   Thermometer: ICONS.thermometer, Button: ICONS.button,
 };
-const decorIcon = (symbol) => (symbol === "Shutter" ? shutterIcon(null) : DECOR_ICONS[symbol] ?? ICONS.generic);
+const decorIcon = (symbol) => planIcon(symbol, false, symbol === "Shutter" ? shutterIcon(null) : DECOR_ICONS[symbol] ?? ICONS.generic);
+
+/** Le pictogramme d'une pastille : celui des maquettes (trait de 1,75 sur une grille de 24) quand il existe,
+ *  sinon `fallback`. Une porte ouverte garde son dessin de porte ouverte ; la pastille orange dit le reste. */
+const PLAN_ICONS = { Light: "rowLight", Plug: "rowPlug", Shutter: "rowShutter", Door: "rowDoor", Window: "rowWindow", Thermometer: "rowThermo", Button: "rowButton" };
+function planIcon(symbol, open, fallback) {
+  const name = symbol === "Door" && open ? "rowDoorOpen" : PLAN_ICONS[symbol];
+  return (name && ICONS[name]) || fallback;
+}
 
 /** Pose un pictogramme (chaîne SVG fixe) dans le groupe, centré sur l'origine. */
 function setIcon(group, icon) {
@@ -156,7 +176,7 @@ function setIcon(group, icon) {
   group._icon = icon;
   group.innerHTML = icon;
   const svg = group.firstElementChild;
-  if (svg) for (const [k, v] of [["x", -11], ["y", -11], ["width", 22], ["height", 22]]) svg.setAttribute(k, String(v));
+  if (svg) for (const [k, v] of [["x", -12], ["y", -12], ["width", 24], ["height", 24]]) svg.setAttribute(k, String(v));
 }
 
 /** Cône ou rectangle du champ d'une caméra, en mètres, orienté vers le haut (0 degré). */
@@ -177,47 +197,20 @@ function fovPath(kind) {
  */
 export function mountPlan(root, ctx) {
   const wrap = html("div", "plan");
-  const bar = html("div", "plan-bar");
-  const floorsBox = html("div", "seg");
+  // Les étages : un segment en haut, seulement s'il y en a au moins deux.
+  const floorsBox = html("div", "segment");
   floorsBox.setAttribute("role", "group");
   floorsBox.setAttribute("aria-label", "Étage");
-  const tools = html("div", "tools");
-  tools.setAttribute("role", "group");
-  tools.setAttribute("aria-label", "Zoom et centrage");
-  // Un bouton de 44 px avec son pictogramme (tracé en DOM : jamais de HTML construit ici).
-  const mkTool = (label, paths, onClick, ring = false) => {
-    const b = html("button", "");
-    b.type = "button";
-    b.setAttribute("aria-label", label);
-    const icon = el("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" });
-    for (const d of paths) icon.appendChild(el("path", { d }));
-    if (ring) icon.appendChild(el("circle", { cx: 12, cy: 12, r: 7 }));
-    b.appendChild(icon);
-    b.addEventListener("click", onClick);
-    return b;
-  };
+  floorsBox.hidden = true;
   const stage = html("div", "plan-stage");
   const svg = el("svg", { role: "group", "aria-label": "Plan de la maison", tabindex: 0 }, "plan-svg");
   const world = el("g");
   const layer = el("g");
   svg.append(world, layer);
-  const message = html("p", "empty plan-empty");
+  const message = html("div", "empty-state plan-empty");
   message.hidden = true;
-  // La météo dehors (extension Météo extérieure) : une ligne au-dessus du cadre, donc hors du dessin
-  // du logement (jamais sur une pièce), qui ne bouge pas avec le zoom. Absente tant qu'il n'y a
-  // rien à dire.
-  const outside = html("div", "plan-weather");
-  outside.hidden = true;
   stage.append(svg, message);
-  bar.append(floorsBox, tools);
-  // La légende : ce que veulent dire les pastilles et les teintes.
-  const legend = html("div", "plan-legend");
-  for (const [cls, text] of [["on", "Allumé"], ["", "Injoignable"], ["tint", "Teinte"]]) {
-    const item = html("span");
-    item.append(html("i", cls), text);
-    legend.appendChild(item);
-  }
-  wrap.append(bar, outside, stage, legend);
+  wrap.append(floorsBox, stage);
   root.appendChild(wrap);
 
   let floorIndex = firstFilledFloor(ctx.getPlan());
@@ -258,12 +251,12 @@ export function mountPlan(root, ctx) {
       const bottom = top + view.s * l.h;
       // En haut à gauche, puis en bas à gauche, en haut à droite, en bas à droite.
       const spots = [
-        { anchor: "start", x: left + 6, y: top + 15, x0: left + 6 },
-        { anchor: "start", x: left + 6, y: bottom - 7, x0: left + 6 },
-        { anchor: "end", x: right - 6, y: top + 15, x0: right - 6 - w },
-        { anchor: "end", x: right - 6, y: bottom - 7, x0: right - 6 - w },
+        { anchor: "start", x: left + 16, y: top + 31, x0: left + 16 },
+        { anchor: "start", x: left + 16, y: bottom - 10, x0: left + 16 },
+        { anchor: "end", x: right - 16, y: top + 31, x0: right - 16 - w },
+        { anchor: "end", x: right - 16, y: bottom - 10, x0: right - 16 - w },
       ];
-      const fits = (c) => c.x0 + w <= right && c.y - 12 >= top - 2 && c.y + 4 <= bottom + 2;
+      const fits = (c) => c.x0 + w <= right && c.y - 14 >= top - 2 && c.y + 4 <= bottom + 2;
       const spot = spots.find((c) => fits(c) && free({ x0: c.x0, y0: c.y - 12, x1: c.x0 + w, y1: c.y + 4 })) ?? spots[0];
       l.node.setAttribute("text-anchor", spot.anchor);
       l.node.setAttribute("x", String(spot.x));
@@ -297,12 +290,10 @@ export function mountPlan(root, ctx) {
     raf = 0;
     if (destroyed || !view) return;
     world.setAttribute("transform", `translate(${view.tx} ${view.ty}) scale(${view.s})`);
-    // Les pictogrammes grossissent un peu avec le zoom (0,65 à l'ajustement, 1 dès 1,6 fois) ;
-    // les textes gardent leur taille et se décalent avec eux.
-    const k = fit ? Math.max(MARKER_MIN, Math.min(1, MARKER_MIN + ((1 - MARKER_MIN) * (view.s / fit.s - 1)) / 0.6)) : 1;
+    // Les pastilles et les textes gardent leur taille d'écran, quel que soit le zoom.
+    const k = 1;
     for (const i of items) {
       i.node.setAttribute("transform", `translate(${view.tx + view.s * i.x} ${view.ty + view.s * i.y})`);
-      i.body.setAttribute("transform", `scale(${k})`);
       for (const [node, off] of i.texts) node.setAttribute("y", String(i.r * k + off));
     }
     declutter(k);
@@ -325,19 +316,7 @@ export function mountPlan(root, ctx) {
     fitted = false;
     setView(zoomAt(view, factor, size.w / 2, size.h / 2));
   };
-  tools.append(
-    mkTool("Zoom avant", ["M12 5v14M5 12h14"], () => zoomBy(1.5)),
-    mkTool("Zoom arrière", ["M5 12h14"], () => zoomBy(1 / 1.5)),
-    mkTool("Recentrer le plan", ["M12 2v4M12 18v4M2 12h4M18 12h4"], recenter, true),
-  );
-
-  // La hauteur du cadre suit celle du plan ajusté (le CSS la borne) ; la mesure qui suit le recale.
-  const sizeStage = () => {
-    const w = Math.round(stage.getBoundingClientRect().width);
-    if (bounds && w) stage.style.height = `${stageHeightFor(bounds, w)}px`;
-  };
   const measure = () => {
-    sizeStage();
     const r = svg.getBoundingClientRect();
     const w = Math.round(r.width);
     const h = Math.round(r.height);
@@ -356,21 +335,22 @@ export function mountPlan(root, ctx) {
 
   // ---- construction ----
   const devices = () => ctx.getDevices();
+  const setMessage = (title, text) => message.replaceChildren(html("strong", "", title), ...(text ? [html("p", "", text)] : []));
 
   function deviceItem(item) {
     const k = item.kind;
     const id = String(k.node_id);
     const group = el("g", { tabindex: 0, role: "button" }, "pi");
     group.dataset.id = id;
-    const disc = el("circle", { r: 17 }, "pbg");
+    const disc = el("rect", { x: -R, y: -R, width: 2 * R, height: 2 * R }, "pbg");
     const icon = el("g", {}, "pico");
     const value = el("text", { "text-anchor": "middle" }, "pval");
     const name = el("text", { "text-anchor": "middle" }, "pname");
     const body = el("g", {}, "pbody");
     body.append(disc, icon);
-    group.append(el("circle", { r: 24 }, "phit"), body, name, value);
+    group.append(el("rect", { x: -24, y: -24, width: 48, height: 48 }, "phit"), body, name, value);
     const entry = {
-      node: group, x: item.x, y: item.y, body, r: 17, texts: [[name, 15], [value, 29]],
+      node: group, x: item.x, y: item.y, body, r: R, texts: [[name, 20], [value, 34]],
       update() {
         const dev = devices().get(id);
         if (!dev) {
@@ -383,15 +363,14 @@ export function mountPlan(root, ctx) {
         }
         // Le pictogramme choisi sur le plan remplace celui de l'appareil ; une fenêtre se dit
         // par `opening` pour un capteur d'ouverture.
-        const symbol = k.symbol ?? (dev.info.caps.contact && k.opening === "Window" ? "Window" : dev.info.icon);
+        const symbol = k.symbol ?? (dev.info.caps.contact && k.opening === "Window" ? "Window" : symbolOf(dev));
         const shown = symbol === dev.info.icon ? dev : { ...dev, info: { ...dev.info, icon: symbol } };
         const e = ctx.getExpect(id);
         const t = tileOf(shown, e && Date.now() - e.at < 5000 ? e : null);
         group.setAttribute("class", `pi${t.lit ? " lit" : ""}${t.iconWarn || t.valueWarn || t.lowBattery ? " warn" : ""}${t.small?.kind === "err" ? " err" : ""}`);
-        setIcon(icon, t.icon);
+        setIcon(icon, planIcon(symbol, t.iconWarn, t.icon));
         const shutter = shutterState(ctx.getPlan(), devices(), item.id);
-        const text = shutter ? [t.value, shutter.text].filter(Boolean).join(" · ") : (t.value ?? t.small?.text ?? "");
-        value.textContent = text;
+        value.textContent = abnormalText(t);
         name.textContent = short(dev.info.name);
         group.setAttribute("aria-label", [dev.info.name, t.value, t.small?.text, shutter?.aria].filter(Boolean).join(", "));
       },
@@ -412,15 +391,15 @@ export function mountPlan(root, ctx) {
     name.textContent = short(k.label ?? "");
     const value = el("text", { "text-anchor": "middle" }, "pval");
     const body = el("g", {}, "pbody");
-    body.append(el("circle", { r: 14 }, "pbg"), icon);
-    if (equipped) group.append(el("circle", { r: 22 }, "phit"));
+    body.append(el("rect", { x: -R, y: -R, width: 2 * R, height: 2 * R }, "pbg"), icon);
+    if (equipped) group.append(el("rect", { x: -24, y: -24, width: 48, height: 48 }, "phit"));
     group.append(body, name, value);
     return {
-      node: group, x: item.x, y: item.y, body, r: 14, decor: !equipped, texts: equipped ? [[name, 15], [value, 29]] : [[name, 15]],
+      node: group, x: item.x, y: item.y, body, r: R, decor: !equipped, texts: equipped ? [[name, 20], [value, 34]] : [[name, 20]],
       update() {
         if (!equipped) return;
         const shutter = shutterState(ctx.getPlan(), devices(), item.id);
-        value.textContent = shutter?.text ?? "";
+        // Aucune valeur sous le nom : l'état du volet est dans sa fiche.
         group.setAttribute("class", `pi decor shuttered${shutter?.state === "closed" ? " shut" : ""}${shutter?.state === "unknown" ? " dim" : ""}`);
         group.setAttribute("aria-label", [k.label || "Objet", shutter?.aria].filter(Boolean).join(", "));
       },
@@ -432,21 +411,21 @@ export function mountPlan(root, ctx) {
     const id = String(k.camera_id);
     const group = el("g", { tabindex: 0, role: "button" }, "pi cam-pi");
     const icon = el("g", {}, "pico");
-    setIcon(icon, ICONS.camera);
+    setIcon(icon, ICONS.tabCamera ?? ICONS.camera);
     const value = el("text", { "text-anchor": "middle" }, "pval");
     const name = el("text", { "text-anchor": "middle" }, "pname");
     const body = el("g", {}, "pbody");
-    body.append(el("circle", { r: 17 }, "pbg"), icon);
-    group.append(el("circle", { r: 24 }, "phit"), body, name, value);
+    body.append(el("rect", { x: -R, y: -R, width: 2 * R, height: 2 * R }, "pbg"), icon);
+    group.append(el("rect", { x: -24, y: -24, width: 48, height: 48 }, "phit"), body, name, value);
     return {
-      node: group, x: item.x, y: item.y, body, r: 17, texts: [[name, 15], [value, 29]],
+      node: group, x: item.x, y: item.y, body, r: R, texts: [[name, 20], [value, 34]],
       update() {
         const cam = ctx.getCameras().find((c) => String(c.id) === id);
         const online = cam?.status?.state === "online";
         group.setAttribute("class", `pi cam-pi${online ? "" : " err"}`);
-        value.textContent = cam ? (online ? "" : "injoignable") : "inconnue";
+        value.textContent = cam ? (online ? "" : "Ne répond plus") : "";
         name.textContent = short(cam?.name ?? "Caméra");
-        group.setAttribute("aria-label", `${cam?.name ?? "Caméra"}${online ? "" : ", injoignable"}`);
+        group.setAttribute("aria-label", `${cam?.name ?? "Caméra"}${online ? "" : ", ne répond plus"}`);
         group.dataset.camera = id;
       },
     };
@@ -462,7 +441,7 @@ export function mountPlan(root, ctx) {
     bounds = boundsOf(floor);
     // Étage vide : le message, sans dessin.
     message.hidden = bounds != null;
-    message.textContent = EMPTY_TEXT;
+    setMessage(EMPTY_TITLE, EMPTY_TEXT);
     svg.toggleAttribute("hidden", bounds == null);
     if (!floor || !bounds) return;
     for (const r of floor.rooms ?? []) {
@@ -487,7 +466,6 @@ export function mountPlan(root, ctx) {
       layer.appendChild(made.node);
       items.push(made);
     }
-    sizeStage();
     if (size.w) {
       fit = fitView(bounds, size.w, size.h);
       limits = limitsFor(fit);
@@ -501,11 +479,18 @@ export function mountPlan(root, ctx) {
       const t = avg.get(r.key);
       r.node.setAttribute("class", `proom${t != null ? ` ${tempClass(t)}` : ""}`);
     }
-    // Le nom de la pièce porte sa température moyenne.
+    // Le nom de la pièce (gras) porte sa température moyenne (normale), « Pièce A 21,8 °C ».
     const names = floor?.rooms ?? [];
     labels.forEach((l, idx) => {
       const t = avg.get(rooms[idx]?.key);
-      l.node.textContent = t != null ? `${names[idx].name} · ${formatTemperature(t)}` : names[idx].name;
+      const name = el("tspan", { "font-weight": 600 });
+      name.textContent = names[idx].name;
+      l.node.replaceChildren(name);
+      if (t != null) {
+        const temp = el("tspan", { dx: 6 });
+        temp.textContent = formatTemperature(t);
+        l.node.appendChild(temp);
+      }
     });
     for (const i of items) i.update();
   }
@@ -515,8 +500,9 @@ export function mountPlan(root, ctx) {
     const floors = plan?.floors ?? [];
     floorsBox.hidden = floors.length < 2;
     floors.forEach((f, i) => {
-      const b = html("button", "", f.name);
+      const b = html("button");
       b.type = "button";
+      b.appendChild(html("span", "", f.name));
       b.setAttribute("aria-pressed", String(i === floorIndex));
       b.addEventListener("click", () => { floorIndex = i; userChoseFloor = true; signature = null; fitted = true; view = null; update(); });
       floorsBox.appendChild(b);
@@ -527,20 +513,12 @@ export function mountPlan(root, ctx) {
     if (destroyed) return;
     const plan = ctx.getPlan();
     if (!plan) {
-      // Pas encore de plan : « Chargement… », puis le message du plan vide.
+      // Pas encore de plan : rien tant que l'état n'est pas arrivé, puis le message du plan vide.
       svg.toggleAttribute("hidden", true);
-      bar.hidden = true;
-      message.hidden = false;
-      message.textContent = ctx.loaded ? EMPTY_TEXT : "Chargement…";
+      floorsBox.hidden = true;
+      message.hidden = !ctx.loaded;
+      setMessage(EMPTY_TITLE, EMPTY_TEXT);
       return;
-    }
-    bar.hidden = planIsEmpty(plan);
-    const weather = planIsEmpty(plan) ? null : ctx.getWeather?.();
-    outside.hidden = !weather;
-    if (weather) {
-      outside.classList.toggle("stale", weather.stale);
-      outside.setAttribute("aria-label", weather.aria);
-      outside.replaceChildren(html("strong", "", "Dehors"), html("span", "", weather.line), html("small", "", weather.note));
     }
     if (!userChoseFloor) floorIndex = firstFilledFloor(plan);
     else if (floorIndex >= plan.floors.length) floorIndex = 0;
@@ -606,7 +584,7 @@ export function mountPlan(root, ctx) {
     const g = gesture;
     if (pointers.size === 0) {
       gesture = null;
-      if (!cancelled && g?.kind === "pan" && !g.moved) activate(g.target);
+      if (!cancelled && g?.kind === "pan" && !g.moved) tapped(g.target);
     } else if (pointers.size === 1) {
       // Un doigt reste après un pincement : il continue à déplacer, sans jamais compter pour un tap.
       const [rest] = pointers.values();
@@ -637,6 +615,14 @@ export function mountPlan(root, ctx) {
   svg.addEventListener("touchend", (e) => {
     if (Date.now() - lastActivate < 600 && e.cancelable) e.preventDefault();
   }, { passive: false });
+
+  // Un toucher sur un appareil ouvre sa fiche ; deux touchers rapprochés sur le fond recentrent le plan.
+  let lastTap = 0;
+  function tapped(target) {
+    if (target?.closest?.(".pi")) { activate(target); return; }
+    const now = Date.now();
+    if (now - lastTap < DOUBLE_TAP_MS) { lastTap = 0; recenter(); } else lastTap = now;
+  }
 
   function activate(target) {
     const pi = target?.closest?.(".pi");

@@ -118,7 +118,8 @@ fn plan_page_is_wired_into_the_shell_and_cached_by_the_service_worker() {
         assert!(
             !js.contains("http://") && !js.contains("https://") && !js.contains("document.write")
         );
-        assert!(js.contains("Le plan se dessine dans l'application de bureau"));
+        // Le plan vide dit où le dessiner (message constant, jamais une donnée de la maison).
+        assert!(js.contains("Aucun plan") && js.contains("Dessinez-le sur le Mac."));
         // Le service worker garde tous les fichiers de la coquille, plan.js compris.
         let sw = client.request("GET", "/app/sw.js", None, None).await.text();
         for file in [
@@ -154,10 +155,15 @@ fn mode_chip_is_wired_into_the_shell_and_the_service_worker_cache_is_bumped() {
     runtime().block_on(async {
         let html = client.request("GET", "/app/", None, None).await.text();
         assert!(html.contains(r#"id="mode-chip""#), "pastille absente");
-        // L'entrée « Mode » de la barre du bas ouvre la feuille des modes (plus de menu déroulant).
+        // Refonte iPhone : « Mode » n'est plus un onglet, la pastille de la rangée de titre ouvre la
+        // feuille des modes ; la barre du bas n'a que quatre vues.
         assert!(
-            html.contains(r#"id="tab-mode""#),
-            "entrée Mode de la barre du bas absente"
+            !html.contains(r#"id="tab-mode""#),
+            "« Mode » n'est plus un onglet de la barre du bas"
+        );
+        assert!(
+            html.contains(r#"id="settings-open""#),
+            "bouton Réglages absent"
         );
         let app = client
             .request("GET", "/app/app.js", None, None)
@@ -184,7 +190,9 @@ fn mode_chip_is_wired_into_the_shell_and_the_service_worker_cache_is_bumped() {
         let sw = client.request("GET", "/app/sw.js", None, None).await.text();
         assert!(sw.contains("\"mode.js\""), "mode.js absent du cache");
         assert!(
-            sw.contains("ostal-shell-v20") && sw.contains("\"events.js\""),
+            sw.contains("ostal-shell-v25")
+                && sw.contains("\"events.js\"")
+                && sw.contains("\"energie.js\""),
             "le cache du service worker doit changer de version"
         );
         // Le serveur de démonstration envoie bien le mode dans l'état complet.
@@ -783,14 +791,15 @@ fn widgets_page_is_wired_into_the_app_and_never_cached_by_the_service_worker() {
             .await
             .text();
         assert!(app.contains(r#"from "./widgets.js""#));
-        assert!(app.contains(r#"widgets.id = "widgets""#));
-        assert!(app.contains("Widgets et raccourcis"));
+        // Refonte iPhone : une page de Réglages (« Raccourcis et widget »), une rangée par élément.
+        assert!(app.contains(r#""Raccourcis et widget""#));
         assert!(app.contains("originInfo(location, widgetsUi.tokens?.public_origin)"));
-        assert!(app.contains("Installer mes raccourcis") && app.contains("Installer le widget"));
+        assert!(app.contains("Mes raccourcis") && app.contains("Mon widget"));
         assert!(app.contains("Je pars") || app.contains("SHORTCUT_NAMES"));
         assert!(app.contains("ANDROID_NOTE") && app.contains("isAndroid(navigator.userAgent)"));
         assert!(
-            app.contains("/api/tokens/${encodeURIComponent(token.id)}") && app.contains("Révoquer")
+            app.contains("/api/tokens/${encodeURIComponent(token.id)}")
+                && app.contains("Retirer l'accès")
         );
         // Plus de jeton à créer sur le Mac ni d'adresse à coller.
         assert!(!app.contains("Créer le code secret") && !app.contains("Copier l'adresse"));
@@ -801,7 +810,7 @@ fn widgets_page_is_wired_into_the_app_and_never_cached_by_the_service_worker() {
         let js = widgets.text();
         assert!(!js.contains("eval(") && !js.contains("innerHTML"));
         let sw = client.request("GET", "/app/sw.js", None, None).await.text();
-        assert!(sw.contains("\"widgets.js\"") && sw.contains("ostal-shell-v20"));
+        assert!(sw.contains("\"widgets.js\"") && sw.contains("ostal-shell-v25"));
         // Les raccourcis et le script ne sont ni listés ni gardés par le service worker.
         assert!(sw.contains("/app/raccourcis/"));
         assert!(!sw.contains("\"raccourcis/"));

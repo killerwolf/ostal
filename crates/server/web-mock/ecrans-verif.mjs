@@ -1,0 +1,128 @@
+// Captures de vérification sans maquette : comportements que la mesure d'écart ne couvre pas.
+//   node crates/server/web-mock/capture.mjs --sortie /tmp/verif --ecrans crates/server/web-mock/ecrans-verif.mjs --sans-maquettes
+// Un écran « non atteint » dit quelle vérification a échoué. Légende : voir ecrans.mjs.
+const lampe = { texte: "Plafonnier" };
+const charge = [{ attendre: lampe }, { pause: 500 }];
+const titre = "document.getElementById('title')";
+// Glisser une pièce au doigt : des PointerEvent tactiles synthétiques sur la poignée (pointerdown, plusieurs pointermove, pointerup
+// ou pointercancel). `window.__g` est posé par l'étape `{ js: aideGlisser }` ; `down` rend faux si l'app n'a pas annulé l'événement.
+const aideGlisser = `window.__g = {
+  pause: (ms) => new Promise((r) => setTimeout(r, ms)),
+  grips: () => [...document.querySelectorAll(".rank-list .grip")],
+  cles: () => [...document.querySelectorAll(".rank-list .rank")].map((l) => l.dataset.key),
+  evt: (type, x, y) => new PointerEvent(type, { pointerId: 7, pointerType: "touch", isPrimary: true, bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, buttons: type === "pointermove" || type === "pointerdown" ? 1 : 0 }),
+  async down(i) {
+    const g = this.grips()[i], r = g.getBoundingClientRect();
+    this.g = g; this.li = g.closest(".rank"); this.h = this.li.getBoundingClientRect().height; this.x = r.left + r.width / 2; this.y = r.top + r.height / 2; this.dy = 0;
+    this.pris = !g.dispatchEvent(this.evt("pointerdown", this.x, this.y)); // vrai : l'app a bien pris le geste (preventDefault)
+    await this.pause(30);
+  },
+  async move(dy, n = 8) {
+    const from = this.dy;
+    for (let k = 1; k <= n; k++) { this.g.dispatchEvent(this.evt("pointermove", this.x, this.y + from + ((dy - from) * k) / n)); await this.pause(16); }
+    this.dy = dy;
+  },
+  async fin(type) { this.g.dispatchEvent(this.evt(type, this.x, this.y + this.dy)); await this.pause(120); },
+  tr: (li) => (li.style.transform.match(/translateY\\((-?[\\d.]+)px\\)/)?.[1] ?? "0") * 1,
+};`;
+const entrerModifier = [{ js: `localStorage.removeItem("ostal.rooms")` }, { clic: { texte: "Modifier l'ordre des pièces" } }, { attendre: { texte: "Terminé" } }, { pause: 300 }, { js: aideGlisser }];
+
+const barre = "document.getElementById('topbar')";
+
+// Les tailles de texte calculées dans Chrome : html 17 px (1 rem), puis chaque style de l'échelle (GABARIT-MOBILE.md).
+const tailles = `(() => {
+  const mesure = (v) => { const p = document.createElement("span"); p.textContent = "x"; p.style.fontSize = v; document.body.append(p); const px = getComputedStyle(p).fontSize; p.remove(); return px; };
+  const lu = { html: getComputedStyle(document.documentElement).fontSize, body: mesure("var(--fs-body)"), sub: mesure("var(--fs-sub)"), foot: mesure("var(--fs-foot)"), title2: mesure("var(--fs-title2)"), large: mesure("var(--fs-large-title)"), lhBody: getComputedStyle(document.body).lineHeight };
+  window.__tailles = lu;
+  return lu.html === "17px" && lu.body === "17px" && lu.sub === "15px" && lu.foot === "13px" && lu.title2 === "22px" && lu.large === "34px" && lu.lhBody === "22px";
+})()`;
+
+export default [
+  { nom: "Tailles-de-texte", etapes: [...charge, { verifier: tailles, message: "html 17, corps 17, sous-titre 15, note 13, titre 2 22, grand titre 34, interligne 22" }] },
+  { nom: "Tailles-de-texte-xxxlarge", etapes: [...charge, { taillePolice: "23px" }, { pause: 200 }, { js: tailles }, { verifier: "(() => { const t = Object.fromEntries(Object.entries(window.__tailles).map(([k, v]) => [k, Math.round(parseFloat(v))])); return t.html === 23 && t.body === 23 && t.sub === 19 && t.title2 === 28 && t.large === 40 && t.lhBody === 29; })()", message: "xxxLarge : corps 23, sous-titre 19, titre 2 28, grand titre 40, interligne 29 (GABARIT-MOBILE.md)" }] },
+
+  // (a) Le grand titre (34 pt) se replie en titre de 17 pt au centre quand on défile, et revient en haut.
+  { nom: "Titre-grand-avant", scenario: "grande-maison", etapes: [...charge,
+    { verifier: `getComputedStyle(${titre}).fontSize === "34px" && !${barre}.classList.contains("collapsed")`, message: "grand titre de 34 pt avant le défilement" },
+    { verifier: "document.documentElement.scrollHeight > innerHeight + 200", message: "la maison dépasse l'écran (scénario grande-maison)" }] },
+  { nom: "Titre-replie", scenario: "grande-maison", etapes: [...charge,
+    { defiler: null, y: 300 }, { pause: 400 },
+    { verifier: `${barre}.classList.contains("collapsed") && getComputedStyle(${titre}).fontSize === "17px" && ${titre}.textContent === "Maison"`, message: "titre replié à 17 pt après défilement" },
+    { verifier: `Math.abs(${barre}.getBoundingClientRect().top) < 1 && ${barre}.getBoundingClientRect().height === 106`, message: "la rangée de titre reste collée en haut, sans changer de hauteur" }] },
+  { nom: "Titre-deplie-apres-retour", scenario: "grande-maison", etapes: [...charge,
+    { defiler: null, y: 300 }, { pause: 300 }, { defiler: null, y: -300 }, { pause: 400 },
+    { verifier: `!${barre}.classList.contains("collapsed") && getComputedStyle(${titre}).fontSize === "34px"`, message: "grand titre rétabli en haut de page" }] },
+
+  // Aux grandes tailles de texte, « Températures » n'est pas tronqué : la pastille de mode passe sous le titre.
+  { nom: "Titre-temperatures-grand-texte", etapes: [...charge, { clic: '#tabs [data-tab="temps"]' }, { attendre: { texte: "Salon" } }, { taillePolice: "23px" }, { pause: 500 },
+    { verifier: `${titre}.scrollWidth <= ${titre}.clientWidth && ${titre}.textContent === "Températures"`, message: "le titre n'est pas tronqué (…)" },
+    { verifier: `document.getElementById("mode-chip").getBoundingClientRect().top >= ${titre}.getBoundingClientRect().bottom - 1`, message: "la pastille de mode est sous le titre" }] },
+
+  // (b) Une feuille plus haute que l'écran est plafonnée sous la zone sûre, et son contenu défile dedans
+  //     (la poignée et la barre de titre restent en place). Petit écran : 375 × 540.
+  { nom: "Feuille-plafonnee", taille: [375, 540],
+    etapes: [...charge,
+      { ouvrirFiche: [{ texte: "Pile faible", dans: "main, #view, [role=main]" }, { texte: "Thermomètre", avec: "pile faible" }], marque: [{ texte: "Informations techniques" }] }, { pause: 500 },
+      { clic: { texte: "Informations techniques" } }, { pause: 400 },
+      { verifier: `(() => { const s = document.getElementById("sheet"), b = document.getElementById("sheet-body"); return b.scrollHeight > b.clientHeight + 20 && Math.abs(s.getBoundingClientRect().top - 62) <= 1; })()`, message: "feuille plafonnée à 8 pt sous la zone sûre, contenu plus haut que son corps" },
+      { js: `document.getElementById("sheet-body").scrollTop = 9999` }, { pause: 300 },
+      { verifier: `(() => { const s = document.getElementById("sheet"), b = document.getElementById("sheet-body"); const r = s.getBoundingClientRect(); return b.scrollTop > 20 && r.bottom === innerHeight && r.top >= 62 - 1 && document.getElementById("sheet-bar").getBoundingClientRect().top < r.top + 40; })()`, message: "le corps défile, la barre de titre reste en haut de la feuille" }] },
+
+  // (c) L'ordre des pièces : le lien d'entrée, le mode Modifier, un déplacement au clavier, l'enregistrement local, « Rétablir ».
+  { nom: "Ordre-des-pieces", etapes: [...charge,
+    { js: `localStorage.removeItem("ostal.rooms")` },
+    { clic: { texte: "Modifier l'ordre des pièces" } }, { attendre: { texte: "Terminé" } }, { pause: 300 },
+    { verifier: `document.querySelectorAll(".rank-list .grip").length >= 2 && document.getElementById("rooms-done").hidden === false && document.getElementById("settings-open").hidden === true`, message: "chaque pièce a sa poignée « ≡ » ; « Terminé » remplace le mode et « ⋯ »" },
+    { js: `document.querySelector(".rank-list .grip").focus(); document.querySelector(".rank-list .grip").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }))` }, { pause: 400 },
+    { verifier: `(() => { const k = JSON.parse(localStorage.getItem("ostal.rooms") || "null"); return Array.isArray(k) && k.length >= 2 && !!document.body.textContent.includes("Rétablir l'ordre du plan"); })()`, message: "l'ordre est enregistré (ostal.rooms) et « Rétablir l'ordre du plan » apparaît" },
+    { clic: { texte: "Rétablir l'ordre du plan" } }, { pause: 300 },
+    { verifier: `localStorage.getItem("ostal.rooms") === null`, message: "« Rétablir » efface la clé ostal.rooms" },
+    { clic: { texte: "Terminé" } }, { pause: 300 },
+    { verifier: `!!document.body.textContent.includes("Modifier l'ordre des pièces") && document.getElementById("rooms-done").hidden === true`, message: "« Terminé » ramène la liste et le lien d'entrée" }] },
+
+  // (d) Glisser une pièce au doigt (mode Modifier de Maison) : suit le doigt, change l'ordre au relâchement, écrit ostal.rooms.
+  { nom: "Glisser-piece-suit-le-doigt", etapes: [...charge, ...entrerModifier,
+    { verifier: "__g.grips().length >= 4", message: "au moins quatre pièces avec poignée dans la démo" },
+    { js: "window.__avant = __g.cles()" }, { js: "__g.down(0)" },
+    { verifier: "__g.pris === true && __g.li.classList.contains('grabbed') && __g.g.getAttribute('aria-pressed') === 'true'", message: "le toucher sur la poignée prend le geste (preventDefault) et saisit la pièce" },
+    { verifier: "getComputedStyle(__g.g).touchAction === 'none'", message: "la poignée a touch-action: none : la page ne défile pas pendant qu'on la tient" },
+    { js: "__g.move(__g.h * 2.2)" },
+    { verifier: "(() => { const l = [...document.querySelectorAll('.rank')]; return Math.abs(__g.tr(l[0]) - __g.h * 2.2) < 1 && __g.tr(l[1]) === -__g.h && __g.tr(l[2]) === -__g.h && __g.tr(l[3]) === 0; })()", message: "la pièce saisie suit le doigt (2,2 rangées), les deux suivantes remontent d'une rangée, la dernière reste" },
+    { verifier: "scrollY === 0 && !!document.body.textContent.includes(\"Rétablir l'ordre du plan\")", message: "la page n'a pas bougé ; « Rétablir » apparaît dès que l'ordre diffère (pendant le glissement)" },
+    { js: "__g.fin('pointerup')" },
+    { verifier: "(() => { const a = window.__avant, k = __g.cles(); return JSON.stringify(k) === JSON.stringify([a[1], a[2], a[0], ...a.slice(3)]) && JSON.stringify(JSON.parse(localStorage.getItem('ostal.rooms'))) === JSON.stringify(k); })()", message: "au relâchement l'ordre change (la pièce passe en 3e position) et ostal.rooms est écrit" },
+    { verifier: "![...document.querySelectorAll('.rank')].some((l) => l.style.transform || l.classList.contains('grabbed'))", message: "plus aucune transformation ni pièce saisie après le relâchement" }] },
+  { nom: "Glisser-piece-annule", etapes: [...charge, ...entrerModifier,
+    { js: "window.__avant = __g.cles()" }, { js: "__g.down(0)" }, { js: "__g.move(__g.h * 2.2)" }, { js: "__g.fin('pointercancel')" },
+    { verifier: "JSON.stringify(__g.cles()) === JSON.stringify(window.__avant) && localStorage.getItem('ostal.rooms') === null", message: "pointercancel : l'ordre est inchangé et rien n'est écrit" },
+    { verifier: "![...document.querySelectorAll('.rank')].some((l) => l.style.transform || l.classList.contains('grabbed')) && getComputedStyle(document.getElementById('rank-reset')).display === 'none'", message: "pointercancel : tout est remis en place (aucune transformation, « Rétablir » masqué)" },
+    { js: "__g.down(1)" }, { js: "__g.move(__g.h * 1.1)" }, { js: "__g.fin('pointerup')" },
+    { verifier: "(() => { const a = window.__avant, k = __g.cles(); return JSON.stringify(k) === JSON.stringify([a[0], a[2], a[1], ...a.slice(3)]); })()", message: "après l'annulation, un nouveau glissement marche (2e pièce descendue d'une place)" }] },
+  { nom: "Glisser-piece-temps-reel", etapes: [...charge, ...entrerModifier,
+    { js: "window.__avant = __g.cles()" }, { js: "__g.down(0)" }, { js: "__g.move(__g.h * 1.2)" },
+    // Une mise à jour en direct (la lampe change : diffusée par le WebSocket) pendant qu'on tient la poignée.
+    { js: "fetch('/api/devices/1/on-off', { method: 'POST', headers: { authorization: 'Bearer essai', 'content-type': 'application/json' }, body: JSON.stringify({ command: 'Off' }) }).then((r) => { window.__statut = r.status; })" },
+    { pause: 700 },
+    { verifier: "window.__statut === 204", message: "la commande de la lampe est acceptée (204) : la mise à jour en direct est bien émise pendant le glissement" },
+    { verifier: "__g.li.isConnected && __g.li.classList.contains('grabbed') && Math.abs(__g.tr(__g.li) - __g.h * 1.2) < 1", message: "la mise à jour en direct ne refait pas la liste : la pièce tenue est toujours là et suit le doigt" },
+    { js: "__g.move(__g.h * 1.1)" }, { js: "__g.fin('pointerup')" },
+    { verifier: "(() => { const a = window.__avant, k = __g.cles(); return JSON.stringify(k) === JSON.stringify([a[1], a[0], ...a.slice(2)]) && !!document.getElementById('rank-list'); })()", message: "au relâchement : l'ordre est correct (la pièce descend d'une place) et la liste est bien refaite" },
+    // « Terminé » : la liste revient avec l'état en direct — l'interrupteur du Plafonnier est éteint, preuve que la mise à jour reçue pendant le glissement a bien été prise en compte.
+    { clic: { texte: "Terminé" } }, { attendre: { texte: "Plafonnier" } }, { pause: 400 },
+    { verifier: "(() => { const i = [...document.querySelectorAll('.drow')].find((r) => r.textContent.includes('Plafonnier'))?.querySelector('input[type=checkbox]'); return !!i && i.checked === false; })()", message: "après « Terminé », le Plafonnier est éteint : la mise à jour reçue pendant le glissement n'a pas été perdue" }] },
+
+  // (e) Températures : la bande de lecture est superposée, rien ne bouge sous le doigt.
+  { nom: "Temperatures-curseur-sans-deplacement", scenario: "meteo", etapes: [...charge, { clic: '#tabs [data-tab="temps"]' }, { attendre: { texte: "Salon" } }, { pause: 1200 },
+    { js: "window.__pos = { chart: document.querySelector('.chart-host').getBoundingClientRect().top, liste: document.querySelector('.trows').getBoundingClientRect().top, seg: document.querySelector('.segment').getBoundingClientRect().top }" },
+    { toucher: ["svg[tabindex='0']", "main svg", "svg"], dx: 0.5, dy: 0.5 }, { pause: 400 },
+    { verifier: "(() => { const r = document.querySelector('.readout'); return !!r && !r.hidden && getComputedStyle(r).position === 'absolute'; })()", message: "la bande de lecture est visible et superposée (position absolute)" },
+    { verifier: "(() => { const p = window.__pos, c = document.querySelector('.chart-host').getBoundingClientRect().top, l = document.querySelector('.trows').getBoundingClientRect().top, g = document.querySelector('.segment').getBoundingClientRect().top; return c === p.chart && l === p.liste && g === p.seg; })()", message: "le graphique, la liste et le segment n'ont pas bougé d'un pixel" },
+    { verifier: "(() => { const r = document.querySelector('.readout').getBoundingClientRect(), s = document.querySelector('.segment').getBoundingClientRect(), c = document.querySelector('.chart-host').getBoundingClientRect(); return Math.abs(r.bottom - c.top) <= 1 && r.top <= s.top && r.height >= 72 && getComputedStyle(document.querySelector('.readout')).backgroundColor !== 'rgba(0, 0, 0, 0)'; })()", message: "la bande recouvre le segment, son bord bas touche le haut du graphique, fond opaque" }] },
+
+  // (f) Choix du téléphone : rangées pleine largeur, une coche à droite du choix (groupe radio), pas de case.
+  { nom: "Choix-telephone-pleine-largeur", graines: { telephonePlusTard: false }, etapes: [{ attendre: { texte: "Lequel est votre téléphone" } }, { pause: 500 },
+    { verifier: "(() => { const g = document.querySelector('.pick-list'); const r = g.getBoundingClientRect(); return g.getAttribute('role') === 'radiogroup' && r.left === 0 && r.right === innerWidth && g.querySelectorAll('input[type=radio]').length >= 2 && !document.querySelector('.pick-list .cb'); })()", message: "liste pleine largeur (0 à 393), groupe radio, aucune case" },
+    { verifier: "(() => { const b = document.getElementById('pick-confirm').getBoundingClientRect(); return b.left === 0 && b.right === innerWidth; })()", message: "le bouton va de bord à bord" },
+    { clic: { texte: "Pixel 8" } }, { pause: 200 },
+    { verifier: "document.querySelectorAll('.pick-list .pick-check').length === 1 && document.querySelector('.pick-list input:checked').closest('label').querySelector('.pick-check') !== null && document.querySelector('.pick-list input:checked').value === 'pixel 8'", message: "une seule coche, sur la rangée choisie" }] },
+];

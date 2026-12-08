@@ -527,18 +527,30 @@ pub fn save_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let text = serde_json::to_string_pretty(value)?;
     {
         use std::io::Write;
-        let mut file = std::fs::File::create(&tmp)
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        // Créé directement en 0600 : jamais lisible par d'autres, même un instant.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options
+            .open(&tmp)
             .with_context(|| format!("écriture de {}", tmp.display()))?;
+        // Un temporaire laissé par une coupure garde ses anciens droits : on les resserre avant
+        // d'écrire quoi que ce soit.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                .with_context(|| format!("droits de {}", tmp.display()))?;
+        }
         file.write_all(text.as_bytes())
             .with_context(|| format!("écriture de {}", tmp.display()))?;
         // Sur disque avant le renommage : après une coupure, jamais un fichier vide.
         file.sync_all()
             .with_context(|| format!("écriture de {}", tmp.display()))?;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
     }
     std::fs::rename(&tmp, path).with_context(|| format!("renommage vers {}", path.display()))?;
     Ok(())
@@ -599,6 +611,30 @@ mod tests {
         assert_eq!(back.identity.fabric_id, 42);
         assert_eq!(back.nodes, sample().nodes);
         assert_eq!(back.device_ids(), vec![7, 8, BRIDGED_ID_MIN + 5]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Le fichier est écrit en 0600, même si un temporaire plus ouvert traîne d'une coupure.
+    #[cfg(unix)]
+    #[test]
+    fn save_json_writes_owner_only_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("ostal-perms-{}", std::process::id()));
+        let path = dir.join("secret.json");
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+
+        save_json(&path, &serde_json::json!({"a": 1})).unwrap();
+        assert_eq!(mode(&path), 0o600);
+
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, "ancien").unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
+        save_json(&path, &serde_json::json!({"a": 2})).unwrap();
+        assert_eq!(mode(&path), 0o600);
+        assert!(!tmp.exists());
+        let back: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(back["a"], 2);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

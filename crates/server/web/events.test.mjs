@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { classLabel, classesText, descriptionText, niveauLabel, whenText } from "./events.js";
+import { classLabel, classesText, descriptionText, niveauLabel, visibleLevel, whenText } from "./events.js";
 
 test("les classes en clair, la plus sûre d'abord", () => {
   assert.equal(classLabel("vehicule"), "Véhicule");
@@ -27,4 +27,12 @@ test("le niveau de menace et la description en clair", () => {
   assert.equal(niveauLabel(undefined), null);
   assert.equal(descriptionText({ description: "Un livreur dépose un colis." }), "Un livreur dépose un colis.");
   assert.equal(descriptionText({}), "");
+});
+
+test("une rangée ne montre le niveau que s'il est suspect ou critique", () => {
+  assert.equal(visibleLevel({ niveau: 0 }), null);
+  assert.equal(visibleLevel({}), null);
+  assert.equal(visibleLevel({ niveau: 1 }), "suspect");
+  assert.equal(visibleLevel({ niveau: 2 }), "critique");
+  assert.equal(visibleLevel({ niveau: 7 }), null);
 });

@@ -1,0 +1,745 @@
+// Serveur de test de l'app web d'Ostal : sert `crates/server/web/` comme le vrai serveur (mêmes
+// routes sous /app/, même politique de sécurité) et simule son API avec les données de démo des
+// maquettes. Aucune dépendance, node 22. Il ne se lie qu'à 127.0.0.1 et refuse le port 8443 (celui
+// du vrai serveur Ostal). Rien ici ne parle à une vraie maison, à une caméra ni à un service.
+//
+//   node crates/server/web-mock/serveur.mjs [port] [--scenario=normal] [--web=<dossier>]
+//   (--web : servir une autre copie de crates/server/web/, par exemple une version du dépôt exportée avec git archive)
+//
+// Scénarios : voir SCENARIOS. On en change par `?scenario=<nom>` sur n'importe quelle adresse, ou
+// par `GET /__mock/scenario/<nom>` ; le serveur le retient et repart de l'état de départ du
+// scénario (les clients connectés sont coupés et se resynchronisent). Les commandes (allumer, fermer,
+// mode…) modifient l'état en mémoire et diffusent leurs événements par le WebSocket.
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { paintPng } from "./png.mjs";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(HERE, "../../..");
+const WEB = path.join(ROOT, "crates/server/web");
+
+export const SCENARIOS = {
+  normal: "Les données des maquettes : tout va bien.",
+  alerte: "Le volet de la chambre ne répond plus.",
+  "sans-plan": "Aucune pièce dessinée : tous les appareils sont « Sans pièce ».",
+  "vide-temperatures": "Aucun thermomètre sur le serveur.",
+  "historique-vide": "Les thermomètres existent mais l'historique est vide.",
+  "hors-ligne": "L'API ne répond plus (connexions coupées) ; les fichiers de l'app restent servis.",
+  froid: "L'API ne répond jamais (requêtes laissées ouvertes) : démarrage à froid.",
+  connexion: "Pas de session : seul un jeton obtenu par /api/login est reconnu.",
+  "erreur-connexion": "Le login répond « Identifiant ou mot de passe incorrect ».",
+  "trop-d-essais": "Le login répond « Trop d'essais » (30 s).",
+  "camera-panne": "La caméra Garage ne répond plus.",
+  "camera-connexion": "Les flux vidéo ne répondent jamais (« Connexion… »).",
+  "camera-codec": "Les flux vidéo annoncent un codec non pris en charge.",
+  "commande-erreur": "Toute commande d'appareil est refusée (erreur 500).",
+  meteo: "L'extension Météo a un relevé : « À l'extérieur » 8,4 °C, et sa courbe horaire sur 7 jours.",
+  "sans-evenement": "Aucun événement de détection.",
+  energie: "L'extension Électricité (Linky) a 400 jours de relevés et la courbe de la veille : section « Électricité » de Maison, page Consommation.",
+  "energie-jeton-refuse": "Électricité : le jeton Conso API est refusé ; les relevés d'avant restent montrés.",
+  gaz: "Les extensions Électricité (Linky) et Gaz (GRDF) ont 400 jours de relevés (kWh et m³ pour le gaz, la veille comprise) : section « Énergie » de Maison, page Consommation à deux fluides.",
+  "gaz-identifiants-refuses": "Gaz seul : identifiant ou mot de passe GRDF refusés ; les relevés d'avant restent montrés, la veille manque (dernier jour relevé).",
+  "grande-maison": "Dix pièces (six de plus que la démo, chacune avec une lampe) : l'écran Maison défile, le grand titre se replie.",
+};
+
+const CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; media-src blob:; "
+  + "connect-src 'self'; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; "
+  + "form-action 'self'; frame-ancestors 'none'";
+const SECURITY = {
+  "Content-Security-Policy": CSP,
+  "Referrer-Policy": "no-referrer",
+  "X-Frame-Options": "DENY",
+  "Cross-Origin-Resource-Policy": "same-origin",
+  "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+  "Cache-Control": "no-store",
+};
+const TYPES = {
+  ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png",
+  ".webmanifest": "application/manifest+json", ".json": "application/json",
+};
+/** Les fichiers que le vrai serveur sert hors de `web/` (voir crates/server/src/net/webapp.rs). */
+const OUTSIDE = {
+  "tokens.css": path.join(ROOT, "design/tokens.css"),
+  "logotype-clair.svg": path.join(ROOT, "assets/logo/ostal-logotype-clair.svg"),
+  "logotype-sombre.svg": path.join(ROOT, "assets/logo/ostal-logotype-sombre.svg"),
+};
+
+// ---------------------------------------------------------------------------
+// Le temps : tout est calculé à l'heure de Paris, comme les maquettes (« aujourd'hui 14:05 »)
+// ---------------------------------------------------------------------------
+const TZ = "Europe/Paris";
+function parisParts(ms) {
+  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(ms);
+  const get = (type) => Number(parts.find((p) => p.type === type).value);
+  return { y: get("year"), m: get("month"), d: get("day"), h: get("hour"), mi: get("minute") };
+}
+/** L'instant (secondes Unix) de `h:mi` à Paris, `daysAgo` jours avant aujourd'hui. */
+function parisClock(nowMs, daysAgo, h, mi) {
+  const p = parisParts(nowMs);
+  const guess = Date.UTC(p.y, p.m - 1, p.d - daysAgo, h, mi);
+  let ms = guess;
+  for (let i = 0; i < 2; i++) { // le décalage dépend de l'instant lui-même
+    const q = parisParts(ms);
+    ms += guess - Date.UTC(q.y, q.m - 1, q.d, q.h, q.mi);
+  }
+  return Math.round(ms / 1000);
+}
+
+// ---------------------------------------------------------------------------
+// Les données de démo (celles des maquettes)
+// ---------------------------------------------------------------------------
+const CAM_BASE = 0xfffffff800000000n;
+const camId = (n) => String(CAM_BASE + BigInt(n));
+const reading = (metric, value, at) => ({ metric, value, at });
+const CAPS = { temperature: false, humidity: false, contact: false, battery: false, power: false, energy: false, on_off: false, cover: false, cover_position: false };
+
+function device(id, name, types, caps, latest, now, extra = {}) {
+  const { icon = null, ...rest } = extra;
+  extra = rest;
+  return {
+    device: { node_id: id, name, device_name: name, custom_name: null, icon, vendor: "Démo", product: types[0] ?? "Appareil", device_types: types, caps: { ...CAPS, ...caps }, bridge: null },
+    status: { state: "online" },
+    last_seen: now - 20,
+    mode: { mode: "subscription", max_interval_s: 300 },
+    latest,
+    open_since: null,
+    cover_motion: null,
+    ...extra,
+  };
+}
+
+function seedDevices(now) {
+  const t = now - 30;
+  return [
+    device("1", "Plafonnier", ["Lampe"], { on_off: true, power: true }, [reading("on_off", 1, t), reading("power", 9, t)], now, { icon: "Light" }),
+    device("2", "Thermomètre", ["Capteur de température"], { temperature: true, humidity: true, battery: true }, [reading("temperature", 21.8, t), reading("humidity", 46, t), reading("battery", 82, t)], now),
+    device("3", "Volet", ["Volet roulant"], { cover: true, cover_position: true }, [reading("position", 100, t)], now, { cover_motion: "stopped" }),
+    device("4", "Frigo", ["Prise"], { on_off: true, power: true, energy: true }, [reading("on_off", 1, t), reading("power", 86, t), reading("energy", 412.6, t)], now),
+    device("5", "Volet", ["Volet roulant"], { cover: true, cover_position: true }, [reading("position", 35, t)], now, { cover_motion: "stopped" }),
+    device("6", "Porte d'entrée", ["Capteur d'ouverture"], { contact: true, battery: true }, [reading("open", 0, t), reading("battery", 95, t)], now, { open_since: now - 3 * 3600 }),
+    device("7", "Thermomètre", ["Capteur de température"], { temperature: true, humidity: true, battery: true }, [reading("temperature", 19.3, t), reading("humidity", 52, t), reading("battery", 8, t), reading("battery_low", 1, t)], now),
+    device("8", "Volet", ["Volet roulant"], { cover: true, cover_position: true }, [reading("position", 100, t)], now, { cover_motion: "stopped" }),
+  ];
+}
+
+const item = (id, nodeId, x, y) => ({ id: String(id), kind: { type: "Device", node_id: nodeId, symbol: null }, x, y, rotation: 0 });
+function seedPlan() {
+  return {
+    version: 1,
+    floors: [{
+      id: "1",
+      name: "Rez-de-chaussée",
+      // La disposition de Mob-Plan (un cadre de 393 × 663, bord à bord) : un salon en haut sur toute la largeur, la cuisine
+      // et l'entrée au milieu, la chambre en bas ; 1 unité = 39,3 pt (10 unités = la largeur de l'écran).
+      rooms: [
+        { id: "1", name: "Salon", x: 0, y: 0, w: 10, h: 5.6 },
+        { id: "2", name: "Cuisine", x: 0, y: 5.6, w: 4.99, h: 5.34 },
+        { id: "3", name: "Entrée", x: 4.99, y: 5.6, w: 5.01, h: 5.34 },
+        { id: "4", name: "Chambre", x: 0, y: 10.94, w: 10, h: 5.93 },
+      ],
+      items: [
+        item(1, "1", 1.78, 2.44), item(2, "2", 4.99, 2.44), item(3, "3", 8.19, 2.44),
+        item(4, "4", 1.43, 7.79), item(5, "5", 3.56, 7.79),
+        item(6, "6", 6.41, 7.79),
+        { id: "9", kind: { type: "Camera", camera_id: camId(1), range: 0.5, fov: 90, shape: "Cone" }, x: 8.65, y: 7.79, rotation: 0 },
+        item(7, "7", 2.8, 13.84), item(8, "8", 7.28, 13.84),
+      ],
+    }],
+    shutters: [],
+  };
+}
+
+function seedCameras(now) {
+  const modesInterieure = { present: "eteinte", absent: "surveillance", nuit: "eteinte", vacances: "surveillance" };
+  const modesExterieure = { present: "diffusion", absent: "surveillance", nuit: "surveillance", vacances: "surveillance" };
+  const cam = (n, name, emplacement, modes) => ({
+    id: camId(n), name, status: { state: "online" }, has_sub_stream: true, stream: { codec: "h264", width: 1280, height: 720 }, emplacement, modes,
+  });
+  return [cam(1, "Entrée", "interieure", modesInterieure), cam(2, "Garage", "exterieure", modesExterieure), cam(3, "Jardin", "exterieure", modesExterieure)];
+}
+
+function seedEvents(now) {
+  const ev = (id, cam, name, classes, daysAgo, h, mi, niveau, description) => {
+    const start = parisClock(now * 1000, daysAgo, h, mi);
+    return { id, camera_id: camId(cam), camera_name: name, classes, score: 0.9, start, end: start + 24, has_clip: false, clip_s: 0, in_progress: false, ...(niveau != null ? { niveau } : {}), ...(description ? { description } : {}) };
+  };
+  return [
+    ev("e1-garage-personne", 2, "Garage", ["personne"], 0, 14, 5, 1, "Une personne s'approche de la porte du garage."),
+    ev("e2-garage-vehicule", 2, "Garage", ["vehicule"], 0, 12, 48),
+    ev("e3-jardin-animal", 3, "Jardin", ["chat"], 0, 9, 31),
+    ev("e4-jardin-personne", 3, "Jardin", ["personne"], 1, 22, 17, 2, "Une personne traverse le jardin de nuit."),
+    ev("e5-entree-personne", 1, "Entrée", ["personne"], 1, 17, 45, 1),
+    ev("e6-garage-vehicule", 2, "Garage", ["vehicule"], 1, 8, 12),
+    ev("e7-jardin-animal", 3, "Jardin", ["chien"], 1, 6, 40),
+  ];
+}
+
+const PUSH_KEY = "BM3Vbjq0mG2SyqW9v4q1c3o0k8m2l5n7p9r1t3v5x7z9B1D3F5H7J9L1N3P5R7T9V1X3Z5b7d9f1h3j5l7n9p1r3t5";
+const INSTALLATION = "mock-installation-0001";
+function seedState(scenario, nowMs = Date.now()) {
+  const now = Math.floor(nowMs / 1000);
+  let devices = seedDevices(now);
+  let plan = seedPlan();
+  let cameras = seedCameras(now);
+  if (scenario === "alerte") {
+    const v = devices.find((d) => d.device.node_id === "8");
+    v.status = { state: "unreachable", code: "device_unreachable", detail: null, retry_in_s: 30 };
+    v.last_seen = parisClock(nowMs, 0, 18, 2);
+    v.mode = { mode: "polling", every_s: 60 };
+  }
+  if (scenario === "grande-maison") {
+    // Six pièces de plus, sous la Chambre : une lampe chacune (la dernière allumée), pour que Maison dépasse l'écran.
+    const noms = ["Bureau", "Couloir", "Garage", "Cave", "Terrasse", "Atelier"];
+    noms.forEach((nom, i) => {
+      const id = String(20 + i);
+      devices.push(device(id, `Lampe ${nom.toLowerCase()}`, ["Lampe"], { on_off: true, power: true }, [reading("on_off", i === noms.length - 1 ? 1 : 0, now - 30), reading("power", 0, now - 30)], now, { icon: "Light" }));
+      plan.floors[0].rooms.push({ id: String(10 + i), name: nom, x: 0, y: 16.9 + i * 3, w: 10, h: 3 });
+      plan.floors[0].items.push(item(100 + i, id, 5, 18.4 + i * 3));
+    });
+  }
+  if (scenario === "sans-plan") plan = { version: 1, floors: [{ id: "1", name: "Rez-de-chaussée", rooms: [], items: [] }], shutters: [] };
+  if (scenario === "vide-temperatures") {
+    const gone = new Set(["2", "7"]);
+    devices = devices.filter((d) => !gone.has(d.device.node_id));
+    for (const f of plan.floors) f.items = f.items.filter((i) => !gone.has(i.kind.node_id));
+  }
+  if (scenario === "camera-panne") {
+    const j = cameras.find((c) => c.name === "Garage");
+    j.status = { state: "unreachable", problem: "unreachable", detail: null, since: now - 4 * 3600 };
+  }
+  return {
+    scenario,
+    seq: 1,
+    now,
+    devices,
+    plan,
+    cameras,
+    mode: "present",
+    events: scenario === "sans-evenement" ? [] : seedEvents(now),
+    presence: [{ name: "Hamdi", me: true, state: "home" }, { name: "Léa", me: false, state: "away", since: parisClock(nowMs, 0, 17, 20) }],
+    phones: { linked: true, box_link: "ok", mine: null, free: ["iPhone de Hamdi", "Pixel 8", "Téléphone inconnu"] },
+    weather: scenario === "meteo"
+      ? { enabled: true, place: "Lyon", reading: { temperature: 8.4, humidity: 82, pressure: 1014, at: now - 600 }, failing: false, hourly: outsideHourly(now) }
+      : { enabled: true, place: "Lyon", reading: null, failing: false },
+    energy: { electricity: seedElectricity(scenario === "gaz" ? "energie" : scenario, nowMs), gas: seedGas(scenario, nowMs) },
+    pushEnabled: true,
+    pushSubs: [],
+    connections: [
+      { id: INSTALLATION, name: "iPhone", kind: "web", device: "iphone", via: "local", last_seen: parisClock(nowMs, 0, 18, 31), current: true },
+      { id: "mock-installation-0002", name: "iPad", kind: "web", device: "ipad", via: "tailscale", last_seen: parisClock(nowMs, 1, 21, 4), current: false },
+    ],
+    tokens: new Set(),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Historique de température : déterministe, sur une grille de 10 minutes comptée depuis `until`
+// ---------------------------------------------------------------------------
+const CURVES = {
+  // [heure du jour (0 à 24, 24 = maintenant), °C] ; les extrêmes sont ceux des maquettes
+  2: [[0, 20.4], [3, 19.0], [6, 18.2], [11, 20.5], [15, 23.1], [19, 22.6], [24, 21.8]],
+  7: [[0, 18.4], [4, 16.1], [10, 18.2], [15, 20.4], [20, 19.9], [24, 19.3]],
+};
+function curveAt(anchors, h) {
+  for (let i = 1; i < anchors.length; i++) {
+    const [h0, v0] = anchors[i - 1];
+    const [h1, v1] = anchors[i];
+    if (h <= h1) {
+      const k = (1 - Math.cos(Math.PI * ((h - h0) / (h1 - h0)))) / 2;
+      return v0 + (v1 - v0) * k;
+    }
+  }
+  return anchors[anchors.length - 1][1];
+}
+function historyPoints(id, since, until) {
+  const anchors = CURVES[id];
+  if (!anchors) return [];
+  const step = until - since <= 3 * 3600 ? 300 : 600;
+  const out = [];
+  for (let at = until; at >= since; at -= step) {
+    const hoursAgo = (until - at) / 3600;
+    const day = Math.max(0, Math.ceil(hoursAgo / 24) - 1);
+    const h = 24 - (hoursAgo - day * 24);
+    const wobble = day === 0 ? 0 : 0.5 * Math.sin(day * 1.7 + Number(id));
+    out.push({ metric: "temperature", at, value: Math.round((curveAt(anchors, h) + wobble) * 100) / 100 });
+  }
+  return out.reverse();
+}
+
+// La température extérieure, une valeur par heure sur 7 jours (`hourly` de GET /api/weather :
+// paires [t, °C], triées, jamais dans le futur). Grille comptée depuis `now` : le dernier point est
+// le relevé (8,4 °C) ; sur les dernières 24 h, min 3,1 et max 9,6 comme la planche Mob-Temperatures.
+const OUTSIDE_DAY = [[0, 5.2], [4, 3.1], [9, 4.6], [15, 9.6], [20, 9.0], [24, 8.4]];
+function outsideHourly(now) {
+  const out = [];
+  for (let k = 167; k >= 0; k--) {
+    const day = Math.floor(k / 24);
+    const h = 24 - (k - day * 24);
+    const wobble = day === 0 ? 0 : 1.2 * Math.sin(day * 1.7 + 3) + 0.6 * Math.sin(k * 0.9);
+    out.push([now - k * 3600, Math.round((curveAt(OUTSIDE_DAY, h) + wobble) * 10) / 10]);
+  }
+  return out;
+}
+
+// La consommation d'électricité (GET /api/energy) : 400 jours jusqu'à la veille (date locale), plus en hiver, et
+// la courbe à la demi-heure des 7 derniers jours (nuit basse, pics le matin et le soir). Déterministe.
+const pad2 = (n) => String(n).padStart(2, "0");
+const localKey = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+function seedElectricity(scenario, nowMs) {
+  if (scenario !== "energie" && scenario !== "energie-jeton-refuse") {
+    return { enabled: false, state: "off", yesterday: null, daily: [], curve: [], last_ok: null, backfilling: false, curve_unavailable: false };
+  }
+  const today = new Date(nowMs);
+  today.setHours(12, 0, 0, 0);
+  const daily = [];
+  for (let k = 400; k >= 1; k--) {
+    const d = new Date(today);
+    d.setDate(d.getDate() - k);
+    const doy = Math.floor((d - new Date(d.getFullYear(), 0, 0)) / 86400000);
+    const kwh = 9 + 4.5 * Math.cos((2 * Math.PI * (doy - 15)) / 365) + 1.8 * Math.sin(k * 1.7) + 0.7 * Math.cos(k * 0.37);
+    daily.push([localKey(d), Math.round(kwh * 1000) / 1000]);
+  }
+  const midnight = new Date(nowMs);
+  midnight.setHours(0, 0, 0, 0);
+  const end = midnight.getTime() / 1000;
+  const bump = (h, c, w, a) => a * Math.exp(-(((h - c) / w) ** 2));
+  const curve = [];
+  for (let t = end - 7 * 86400; t < end; t += 1800) {
+    const h = new Date(t * 1000).getHours() + new Date(t * 1000).getMinutes() / 60 + 0.5;
+    const w = 180 + bump(h, 7.5, 1, 1400) + bump(h, 12.5, 1.2, 700) + bump(h, 19.5, 1.6, 2100) + 120 * Math.abs(Math.sin(t / 1800 * 0.9));
+    curve.push([t, Math.round(w) / 1000]);
+  }
+  const last = daily[daily.length - 1];
+  return {
+    enabled: true,
+    state: scenario === "energie" ? "ok" : "rejected",
+    yesterday: { date: last[0], kwh: last[1] },
+    daily,
+    curve,
+    last_ok: Math.floor(nowMs / 1000) - (scenario === "energie" ? 3 * 3600 : 3 * 86400),
+    backfilling: false,
+    curve_unavailable: false,
+  };
+}
+
+// Le gaz (GET /api/energy, « gas ») : 400 jours jusqu'à la veille (« gaz ») ou jusqu'à l'avant-veille
+// (« gaz-identifiants-refuses » : GRDF ne répond plus), le chauffage l'hiver, m³ entiers et kWh = m³ × 11,2. Déterministe.
+function seedGas(scenario, nowMs) {
+  if (scenario !== "gaz" && scenario !== "gaz-identifiants-refuses") {
+    return { enabled: false, state: "off", yesterday: null, latest: null, daily: [], volume: [], last_ok: null, backfilling: false };
+  }
+  const refused = scenario === "gaz-identifiants-refuses";
+  const today = new Date(nowMs);
+  today.setHours(12, 0, 0, 0);
+  const daily = [];
+  const volume = [];
+  for (let k = 400; k >= (refused ? 2 : 1); k--) {
+    const d = new Date(today);
+    d.setDate(d.getDate() - k);
+    const doy = Math.floor((d - new Date(d.getFullYear(), 0, 0)) / 86400000);
+    const heating = Math.max(0, 4.5 * Math.cos((2 * Math.PI * (doy - 20)) / 365) + 2.5);
+    const m3 = Math.round(0.8 + heating + 1.2 * Math.abs(Math.sin(k * 1.3)));
+    daily.push([localKey(d), Math.round(m3 * 11.2)]);
+    volume.push([localKey(d), m3]);
+  }
+  const last = daily.length - 1;
+  const lastDay = { date: daily[last][0], kwh: daily[last][1], m3: volume[last][1] };
+  return {
+    enabled: true,
+    state: refused ? "rejected" : "ok",
+    yesterday: refused ? null : lastDay,
+    latest: lastDay,
+    daily,
+    volume,
+    last_ok: Math.floor(nowMs / 1000) - (refused ? 2 * 86400 : 4 * 3600),
+    backfilling: false,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Images factices (aucune vidéo réelle) : un dégradé par caméra
+// ---------------------------------------------------------------------------
+const pngCache = new Map();
+// La vignette d'un événement : un aplat gris sombre uni (#141414), comme le « carré » de la planche Mob-Evenements.
+function eventPng() {
+  if (!pngCache.has("evenement")) pngCache.set("evenement", paintPng(320, 180, () => [20, 20, 20]));
+  return pngCache.get("evenement");
+}
+function placeholderPng(seed) {
+  if (!pngCache.has(seed)) {
+    const hue = [[22, 46, 58], [38, 52, 40], [54, 42, 36], [30, 36, 62]][seed % 4];
+    pngCache.set(seed, paintPng(320, 180, (x, y) => {
+      const k = 0.55 + 0.45 * (y / 180);
+      const bar = ((x >> 5) + (y >> 5)) % 2 ? 6 : 0;
+      return hue.map((c) => Math.min(255, Math.round(c * k) + bar));
+    }));
+  }
+  return pngCache.get(seed);
+}
+
+// ---------------------------------------------------------------------------
+// WebSocket minimal (le serveur HTTP de node n'en a pas) : trames texte, ping, fermeture
+// ---------------------------------------------------------------------------
+const GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+function textFrame(text) {
+  const payload = Buffer.from(text, "utf8");
+  const n = payload.length;
+  const head = n < 126 ? Buffer.from([0x81, n]) : n < 65536 ? Buffer.from([0x81, 126, n >> 8, n & 255]) : (() => { const b = Buffer.alloc(10); b[0] = 0x81; b[1] = 127; b.writeBigUInt64BE(BigInt(n), 2); return b; })();
+  return Buffer.concat([head, payload]);
+}
+const controlFrame = (opcode, payload = Buffer.alloc(0)) => Buffer.concat([Buffer.from([0x80 | opcode, payload.length]), payload]);
+
+function readFrames(socket, onFrame) {
+  let buffer = Buffer.alloc(0);
+  socket.on("data", (chunk) => {
+    buffer = Buffer.concat([buffer, chunk]);
+    for (;;) {
+      if (buffer.length < 2) return;
+      const opcode = buffer[0] & 15;
+      const masked = (buffer[1] & 128) !== 0;
+      let length = buffer[1] & 127;
+      let offset = 2;
+      if (length === 126) { if (buffer.length < 4) return; length = buffer.readUInt16BE(2); offset = 4; }
+      else if (length === 127) { if (buffer.length < 10) return; length = Number(buffer.readBigUInt64BE(2)); offset = 10; }
+      if (buffer.length < offset + (masked ? 4 : 0) + length) return;
+      const mask = masked ? buffer.subarray(offset, offset + 4) : null;
+      offset += masked ? 4 : 0;
+      const payload = Buffer.from(buffer.subarray(offset, offset + length));
+      if (mask) for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i & 3];
+      buffer = buffer.subarray(offset + length);
+      onFrame(opcode, payload);
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Le serveur
+// ---------------------------------------------------------------------------
+export function start({ port = 0, scenario = "normal", quiet = true, web = WEB } = {}) {
+  if (Number(port) === 8443) return Promise.reject(new Error("Le port 8443 est celui du vrai serveur Ostal : refusé."));
+  if (!(scenario in SCENARIOS)) return Promise.reject(new Error(`Scénario inconnu : ${scenario}`));
+  let S = seedState(scenario);
+  const sockets = new Set(); // toutes les connexions TCP, pour les couper à l'arrêt
+  const held = new Set(); // les requêtes laissées ouvertes (scénario « froid »)
+  const wsClients = new Set(); // les WebSocket /api/ws
+  const streams = new Set(); // les flux de caméra (muets)
+  const timers = new Set();
+  let closed = false;
+  const log = (...args) => { if (!quiet) console.error("[mock]", ...args); };
+
+  const later = (ms, fn) => {
+    const timer = setTimeout(() => { timers.delete(timer); if (!closed) fn(); }, ms);
+    timer.unref?.();
+    timers.add(timer);
+  };
+
+  const setScenario = (name) => {
+    S = seedState(name);
+    for (const t of timers) clearTimeout(t);
+    timers.clear();
+    for (const c of wsClients) c.destroy();
+    wsClients.clear();
+    for (const c of streams) c.destroy();
+    streams.clear();
+    for (const s of held) s.destroy();
+    held.clear();
+    log("scénario", name);
+  };
+
+  const broadcast = (event) => {
+    S.seq += 1;
+    const frame = textFrame(JSON.stringify({ type: "event", seq: S.seq, event }));
+    for (const c of wsClients) c.write(frame);
+  };
+
+  const sendJson = (res, status, body, headers = {}) => {
+    const payload = body === undefined ? "" : JSON.stringify(body);
+    res.writeHead(status, { ...SECURITY, "Content-Type": "application/json", ...headers });
+    res.end(status === 204 ? undefined : payload);
+  };
+  const apiError = (res, status, code, detail, extra = {}) => sendJson(res, status, { error: { code, ...(detail ? { detail } : {}), ...extra } });
+
+  const snapshot = () => ({
+    type: "snapshot", seq: S.seq, server_time: Date.now() / 1000, devices: S.devices, plan: S.plan, rules: { rules: [] },
+    rule_runs: [], pairing_busy: false, cameras: S.cameras, mode: S.mode,
+  });
+
+  // ---- l'API ----
+  const dev = (id) => S.devices.find((d) => d.device.node_id === id);
+  const setReading = (d, metric, value) => {
+    const at = Date.now() / 1000;
+    const existing = d.latest.find((r) => r.metric === metric);
+    if (existing) { existing.value = value; existing.at = at; } else d.latest.push({ metric, value, at });
+    broadcast({ type: "reading", node_id: d.device.node_id, metric, value, at });
+  };
+  const setMotion = (d, motion) => { d.cover_motion = motion; broadcast({ type: "cover_motion", node_id: d.device.node_id, motion }); };
+
+  function api(req, res, url, body) {
+    const { pathname, searchParams } = url;
+    const method = req.method;
+    const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1] ?? null;
+    let m;
+
+    if (method === "POST" && pathname === "/api/login") {
+      if (S.scenario === "erreur-connexion") return apiError(res, 401, "invalid_credentials", "Identifiant ou mot de passe incorrect.");
+      if (S.scenario === "trop-d-essais") return apiError(res, 429, "too_many_attempts", "Trop d'essais.", { retry_after_s: 30 });
+      if (!body?.username || !body?.password) return apiError(res, 400, "bad_request", "Identifiant et mot de passe requis.");
+      if (body.protocol_version !== 4) return apiError(res, 400, "version_incompatible", "Version du protocole différente.");
+      const token = `mock-${crypto.randomBytes(8).toString("hex")}`;
+      S.tokens.add(token);
+      return sendJson(res, 200, { token });
+    }
+    // Tout le reste exige un jeton (n'importe lequel, sauf en scénario « connexion »).
+    const authorized = bearer !== null && (S.scenario !== "connexion" || S.tokens.has(bearer));
+    if (!authorized) return apiError(res, 401, "unauthorized", "Jeton absent, invalide ou expiré.");
+
+    if (method === "POST" && pathname === "/api/logout") { S.tokens.delete(bearer); return sendJson(res, 204); }
+    if (method === "GET" && pathname === "/api/cameras") return sendJson(res, 200, { cameras: S.cameras });
+    if (method === "GET" && (m = /^\/api\/cameras\/(\d+)\/snapshot$/.exec(pathname))) {
+      const cam = S.cameras.find((c) => c.id === m[1]);
+      if (!cam) return apiError(res, 404, "not_found", "Caméra inconnue.");
+      if (cam.status.state !== "online") return apiError(res, 502, "device_unreachable", "La caméra ne répond pas.");
+      res.writeHead(200, { ...SECURITY, "Content-Type": "image/png" });
+      return res.end(placeholderPng(Number(BigInt(cam.id) - CAM_BASE)));
+    }
+    if (method === "GET" && pathname === "/api/events") {
+      const limit = Number(searchParams.get("limit") ?? 100);
+      return sendJson(res, 200, {
+        events: S.events.slice(0, limit),
+        detection: { available: true, engine: "démo", watched: S.cameras.filter((c) => c.status.state === "online").map((c) => c.id), paused: false, paused_cameras: [], pause_reason: null },
+      });
+    }
+    if ((m = /^\/api\/events\/([0-9a-z-]+)(\/snapshot|\/clip)?$/.exec(pathname))) {
+      const event = S.events.find((e) => e.id === m[1]);
+      if (!event) return apiError(res, 404, "not_found", "Événement inconnu.");
+      if (m[2] === "/snapshot" && method === "GET") {
+        res.writeHead(200, { ...SECURITY, "Content-Type": "image/png" });
+        return res.end(eventPng());
+      }
+      if (m[2] === "/clip") return apiError(res, 404, "not_found", "Pas de clip dans le serveur de test.");
+      if (method === "GET") return sendJson(res, 200, event);
+      if (method === "DELETE") { S.events = S.events.filter((e) => e.id !== event.id); return sendJson(res, 204); }
+    }
+    if (method === "GET" && pathname === "/api/presence/people") return sendJson(res, 200, { people: S.presence, auto_mode: false, box_link: "ok", updated_at: Date.now() / 1000 });
+    if (method === "GET" && pathname === "/api/wifi/phones") return sendJson(res, 200, S.phones);
+    if (method === "POST" && pathname === "/api/wifi/refresh") return sendJson(res, 200, S.phones);
+    if (method === "PUT" && pathname === "/api/wifi/phone") {
+      if (!S.phones.free.includes(body?.phone) && S.phones.mine !== body?.phone) return apiError(res, 404, "not_found", "Ce téléphone n'est plus vu sur le Wi-Fi.");
+      S.phones = { ...S.phones, mine: body.phone, free: S.phones.free.filter((n) => n !== body.phone) };
+      return sendJson(res, 200, S.phones);
+    }
+    if (method === "GET" && pathname === "/api/weather") return sendJson(res, 200, S.weather);
+    if (method === "GET" && pathname === "/api/energy") return sendJson(res, 200, S.energy);
+    if (method === "GET" && pathname === "/api/extensions") {
+      return sendJson(res, 200, {
+        extensions: [
+          { id: "weather", name: "Météo extérieure", description: "La température dehors, relevée sur Open-Meteo.", disclosure: "Ostal appelle open-meteo.com avec le lieu choisi.", enabled: true, status: { place: S.weather.place, reading: S.weather.reading, failing: false } },
+          { id: "somfy", name: "Volets Somfy", description: "Les volets RTS, par le cloud de Somfy.", disclosure: "Ostal appelle le cloud de Somfy avec le compte TaHoma.", enabled: false, status: { state: "off", devices: 0 } },
+          { id: "bbox", name: "Bbox", description: "La présence par le Wi-Fi de la box.", disclosure: "Ostal interroge la box sur le réseau de la maison.", enabled: false, status: { state: "off", devices: 0 } },
+          { id: "gazpar", name: "Gaz (GRDF)", description: "La consommation de gaz jour par jour (kWh et m³), relevée par le compteur Gazpar.", disclosure: "Ostal se connecte à l'espace client GRDF (monespace.grdf.fr) avec l'identifiant et le mot de passe, une fois par jour.", enabled: S.energy.gas.enabled, status: { state: S.energy.gas.state, yesterday: S.energy.gas.yesterday, latest: S.energy.gas.latest, days: S.energy.gas.daily.length, last_ok: S.energy.gas.last_ok, backfilling: false } },
+          { id: "linky", name: "Électricité (Linky)", description: "La consommation d'électricité de la veille, relevée chez Enedis.", disclosure: "Ostal interroge Conso API (conso.boris.sh) avec le jeton et le numéro de compteur, une fois par jour.", enabled: S.energy.electricity.enabled, status: { state: S.energy.electricity.state, yesterday: S.energy.electricity.yesterday, days: S.energy.electricity.daily.length, last_ok: S.energy.electricity.last_ok, backfilling: false, curve_unavailable: false } },
+        ],
+      });
+    }
+    // Notifications : l'état du serveur, et les abonnements (un abonnement par appareil, créé par POST, comme le vrai serveur).
+    const pushView = () => ({ enabled: S.pushEnabled, public_key: PUSH_KEY, subscriptions: S.pushSubs.map(({ endpoint, ...vue }) => vue) });
+    if (method === "GET" && pathname === "/api/push") return sendJson(res, 200, pushView());
+    if (method === "PUT" && pathname === "/api/push") { S.pushEnabled = Boolean(body?.enabled); return sendJson(res, 200, pushView()); }
+    if (method === "POST" && pathname === "/api/push/subscriptions") {
+      let sub = S.pushSubs.find((p) => p.endpoint === body?.endpoint);
+      if (!sub) {
+        sub = { id: `mock-abonnement-${S.pushSubs.length + 1}`, endpoint: body?.endpoint, label: String(body?.label ?? "iPhone"), service: "Apple", created_at: Math.floor(Date.now() / 1000) - 86400 * 3, last_error: null,
+          categories: { detections: true, battery: true, unreachable: true, agent_requests: false, rules: true } };
+        S.pushSubs.push(sub);
+      }
+      const { endpoint, ...vue } = sub;
+      return sendJson(res, 200, vue);
+    }
+    if ((m = /^\/api\/push\/subscriptions\/([\w-]+)(\/test)?$/.exec(pathname))) {
+      const sub = S.pushSubs.find((p) => p.id === m[1]);
+      if (!sub) return apiError(res, 404, "not_found");
+      if (m[2] && method === "POST") return sendJson(res, 204);
+      if (method === "PUT") { sub.categories = { ...sub.categories, ...(body?.categories ?? {}) }; const { endpoint, ...vue } = sub; return sendJson(res, 200, vue); }
+      if (method === "DELETE") { S.pushSubs = S.pushSubs.filter((p) => p.id !== sub.id); return sendJson(res, 204); }
+    }
+    if (method === "GET" && pathname === "/api/me/installations") return sendJson(res, 200, { connections: S.connections });
+    if (method === "DELETE" && (m = /^\/api\/me\/installations\/([\w-]+)$/.exec(pathname))) {
+      if (!S.connections.some((c) => c.id === m[1])) return apiError(res, 404, "not_found");
+      S.connections = S.connections.filter((c) => c.id !== m[1]);
+      return sendJson(res, 204);
+    }
+    if (method === "GET" && pathname === "/api/tokens") return sendJson(res, 200, { mode: { exists: false }, read: { exists: false }, items: [], label: "iPhone", public_origin: null });
+    if (method === "GET" && pathname === "/api/agent-requests") return sendJson(res, 200, { requests: [] });
+    if (method === "PUT" && pathname === "/api/mode") {
+      if (!["present", "absent", "nuit", "vacances"].includes(body?.mode)) return apiError(res, 400, "bad_request", "Mode inconnu.");
+      const changed = body.mode !== S.mode;
+      S.mode = body.mode;
+      if (changed) broadcast({ type: "mode_changed", mode: S.mode, source: body.source ?? { kind: "web" } });
+      return sendJson(res, 200, { mode: S.mode });
+    }
+    if (method === "POST" && (m = /^\/api\/devices\/(\d+)\/(on-off|cover)$/.exec(pathname))) {
+      if (S.scenario === "commande-erreur") return apiError(res, 500, "internal", "Erreur interne (scénario commande-erreur).");
+      const d = dev(m[1]);
+      if (!d) return apiError(res, 404, "not_found", "Appareil inconnu.");
+      if (d.status.state !== "online") return apiError(res, 502, "device_unreachable", "L'appareil ne répond pas.");
+      const command = body?.command;
+      if (m[2] === "on-off") {
+        const current = (d.latest.find((r) => r.metric === "on_off")?.value ?? 0) > 0.5;
+        const on = command === "On" ? true : command === "Off" ? false : !current;
+        setReading(d, "on_off", on ? 1 : 0);
+        if (d.device.caps.power) setReading(d, "power", on ? (d.device.node_id === "4" ? 86 : 9) : 0);
+        return sendJson(res, 204);
+      }
+      if (command === "Stop") { setMotion(d, "stopped"); return sendJson(res, 204); }
+      const opening = command === "Open";
+      setMotion(d, opening ? "opening" : "closing");
+      later(700, () => { setReading(d, "position", opening ? 100 : 0); setMotion(d, "stopped"); });
+      return sendJson(res, 204);
+    }
+    if (method === "POST" && (m = /^\/api\/devices\/(\d+)\/retry$/.exec(pathname))) {
+      // « Vérifier maintenant » : le serveur accepte, l'appareil ne revient pas (la fiche reste « Ne répond plus »).
+      return dev(m[1]) ? sendJson(res, 202) : apiError(res, 404, "not_found", "Appareil inconnu.");
+    }
+    if (method === "GET" && (m = /^\/api\/devices\/(\d+)\/history$/.exec(pathname))) {
+      if (!dev(m[1])) return apiError(res, 404, "not_found", "Appareil inconnu.");
+      if (S.scenario === "historique-vide") return sendJson(res, 200, { points: [] });
+      const until = Number(searchParams.get("until")) || Math.floor(Date.now() / 1000);
+      const since = Number(searchParams.get("since")) || until - 86400;
+      const wanted = (searchParams.get("metrics") ?? "temperature").split(",");
+      return sendJson(res, 200, { points: wanted.includes("temperature") ? historyPoints(m[1], since, until) : [] });
+    }
+    log("404 (route non simulée)", method, pathname);
+    return apiError(res, 404, "not_found");
+  }
+
+  // ---- les fichiers de l'app, sous /app/ ----
+  function serveStatic(res, name) {
+    if (name === "") name = "index.html";
+    if (!/^[\w.-]+$/.test(name) || name === "sw.js") { log("404", name); return apiError(res, 404, "not_found"); }
+    // Toujours relu : l'app change pendant qu'on la mesure.
+    const file = OUTSIDE[name] ?? path.join(web, name);
+    let data;
+    try { data = fs.readFileSync(file); } catch { log("404", name); return apiError(res, 404, "not_found"); }
+    res.writeHead(200, { ...SECURITY, "Content-Type": TYPES[path.extname(name)] ?? "application/octet-stream" });
+    res.end(data);
+  }
+
+  const server = http.createServer((req, res) => {
+    let url;
+    try { url = new URL(req.url, "http://127.0.0.1"); } catch { res.writeHead(400); return res.end(); }
+    const forced = url.searchParams.get("scenario");
+    if (forced) {
+      if (!(forced in SCENARIOS)) return sendJson(res, 400, { error: { code: "bad_request", detail: `Scénario inconnu : ${forced}` } });
+      if (forced !== S.scenario) setScenario(forced);
+    }
+    const { pathname } = url;
+    if (pathname === "/" || pathname === "/app") { res.writeHead(302, { Location: `/app/${url.search}` }); return res.end(); }
+    if (pathname === "/__mock/scenarios") return sendJson(res, 200, { scenario: S.scenario, scenarios: SCENARIOS });
+    if (pathname === "/__mock/etat") return sendJson(res, 200, { scenario: S.scenario, seq: S.seq, devices: S.devices.length, mode: S.mode, clients: wsClients.size });
+    if ((req.method === "GET") && (pathname.startsWith("/__mock/scenario/"))) {
+      const name = decodeURIComponent(pathname.slice("/__mock/scenario/".length));
+      if (!(name in SCENARIOS)) return sendJson(res, 404, { error: { code: "not_found", detail: `Scénario inconnu : ${name}` } });
+      setScenario(name);
+      return sendJson(res, 200, { scenario: name });
+    }
+    if (pathname.startsWith("/app/")) return serveStatic(res, pathname.slice(5));
+    if (pathname.startsWith("/api/")) {
+      if (S.scenario === "hors-ligne") { req.socket.destroy(); return; }
+      if (S.scenario === "froid") { held.add(req.socket); return; }
+      const chunks = [];
+      let size = 0;
+      req.on("data", (c) => { size += c.length; if (size <= 1_000_000) chunks.push(c); });
+      req.on("end", () => {
+        let body;
+        if (chunks.length) { try { body = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { return apiError(res, 400, "bad_request", "JSON illisible."); } }
+        try { api(req, res, url, body); } catch (error) { console.error("[mock] erreur", error); apiError(res, 500, "internal"); }
+      });
+      return;
+    }
+    log("404", req.method, pathname);
+    apiError(res, 404, "not_found");
+  });
+
+  server.on("connection", (socket) => { sockets.add(socket); socket.on("close", () => sockets.delete(socket)); });
+
+  server.on("upgrade", (req, socket) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    if (S.scenario === "hors-ligne") { socket.destroy(); return; }
+    if (S.scenario === "froid") { held.add(socket); return; }
+    const offered = String(req.headers["sec-websocket-protocol"] ?? "").split(",").map((p) => p.trim());
+    const bearer = offered.find((p) => p.startsWith("bearer."))?.slice(7) ?? null;
+    const key = req.headers["sec-websocket-key"];
+    const refuse = (status, text) => { socket.end(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`); };
+    if (!key || !offered.includes("ostal.v1")) return refuse(400, "Bad Request");
+    if (bearer === null || (S.scenario === "connexion" && !S.tokens.has(bearer))) return refuse(401, "Unauthorized");
+    const isEvents = url.pathname === "/api/ws";
+    const stream = /^\/api\/cameras\/(\d+)\/stream$/.exec(url.pathname);
+    if (!isEvents && !stream) { log("404 WebSocket", url.pathname); return refuse(404, "Not Found"); }
+    socket.write([
+      "HTTP/1.1 101 Switching Protocols", "Upgrade: websocket", "Connection: Upgrade",
+      `Sec-WebSocket-Accept: ${crypto.createHash("sha1").update(key + GUID).digest("base64")}`,
+      "Sec-WebSocket-Protocol: ostal.v1", "", "",
+    ].join("\r\n"));
+    socket.setNoDelay(true);
+    readFrames(socket, (opcode, payload) => {
+      if (opcode === 8) { socket.end(controlFrame(8)); } else if (opcode === 9) socket.write(controlFrame(10, payload));
+    });
+    socket.on("error", () => {});
+    socket.on("close", () => { wsClients.delete(socket); streams.delete(socket); });
+    if (isEvents) {
+      wsClients.add(socket);
+      socket.write(textFrame(JSON.stringify({ type: "hello", protocol_version: 4, server_version: "mock" })));
+      socket.write(textFrame(JSON.stringify(snapshot())));
+    } else {
+      // Un flux de caméra : aucune image, seulement l'état annoncé.
+      const cam = S.cameras.find((c) => c.id === stream[1]);
+      if (!cam || cam.status.state !== "online" || S.scenario === "camera-connexion") return; // reste ouvert, muet
+      streams.add(socket); // coupé avec les autres au changement de scénario
+      socket.write(textFrame(JSON.stringify(S.scenario === "camera-codec" ? { state: "unsupported", codec: "h265" } : { state: "live" })));
+    }
+  });
+
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(Number(port), "127.0.0.1", () => {
+      const actual = server.address().port;
+      resolve({
+        port: actual,
+        url: `http://127.0.0.1:${actual}/app/`,
+        setScenario,
+        get scenario() { return S.scenario; },
+        close() {
+          closed = true;
+          for (const t of timers) clearTimeout(t);
+          for (const s of sockets) s.destroy();
+          return new Promise((done) => server.close(() => done()));
+        },
+      });
+    });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// En ligne de commande
+// ---------------------------------------------------------------------------
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2);
+  const scenario = args.find((a) => a.startsWith("--scenario="))?.slice(11) ?? "normal";
+  const port = args.find((a) => /^\d+$/.test(a)) ?? 0;
+  const web = args.find((a) => a.startsWith("--web="))?.slice(6);
+  try {
+    const server = await start({ port, scenario, quiet: false, ...(web ? { web: path.resolve(web) } : {}) });
+    console.log(`Serveur de test d'Ostal : ${server.url}  (scénario « ${scenario} », 127.0.0.1 seulement, Ctrl-C pour arrêter)`);
+    console.log(`Changer de scénario : ${server.url.replace("/app/", "")}/__mock/scenario/<nom>  ou  ?scenario=<nom>\n  ${Object.keys(SCENARIOS).join(", ")}`);
+    const stop = () => server.close().then(() => process.exit(0));
+    process.on("SIGINT", stop);
+    process.on("SIGTERM", stop);
+  } catch (error) {
+    console.error(error.message);
+    process.exit(1);
+  }
+}

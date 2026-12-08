@@ -64,7 +64,16 @@ pub struct Reading {
     pub pressure: Option<f64>,
     /// Quand Ostal l'a relevé (secondes Unix).
     pub at: f64,
+    /// La température des 7 derniers jours, une valeur par heure : paires `[t, °C]` (t en secondes
+    /// Unix), triées, passées seulement. Venue du même appel que le relevé ; **jamais** sérialisée
+    /// avec lui (`Weather` la garde à part, `GET /api/weather` la montre dans `hourly`).
+    #[serde(skip)]
+    pub hourly: Vec<(f64, f64)>,
 }
+
+/// Sept jours d'historique horaire, et un plafond de points : Open-Meteo en donne ~170.
+const HOURLY_DAYS: f64 = 7.0;
+const HOURLY_MAX: usize = 200;
 
 /// Pourquoi un appel n'a rien donné.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,9 +209,40 @@ pub fn parse_current(body: &[u8], now: f64) -> Option<Reading> {
         humidity: pick("relative_humidity_2m", 0.0, 100.0),
         pressure: pick("surface_pressure", 300.0, 1100.0),
         at: now,
+        hourly: Vec::new(),
     };
     (reading.temperature.is_some() || reading.humidity.is_some() || reading.pressure.is_some())
         .then_some(reading)
+}
+
+/// La série horaire d'une réponse de prévision (`hourly.time` en secondes Unix et
+/// `hourly.temperature_2m`, d'où `timeformat=unixtime`). Écarte les valeurs nulles ou absurdes (mêmes
+/// bornes que le relevé), le futur (`t > now`) et ce qui a plus de 7 jours ; trie par heure, arrondit
+/// à 0,1 °C et garde au plus les 200 dernières heures. Pas la bonne forme : série vide, jamais d'erreur.
+pub fn parse_hourly(body: &[u8], now: f64) -> Vec<(f64, f64)> {
+    let Ok(value) = serde_json::from_slice::<Value>(body) else {
+        return Vec::new();
+    };
+    let list = |key: &str| value.pointer(&format!("/hourly/{key}"))?.as_array();
+    let (Some(times), Some(temps)) = (list("time"), list("temperature_2m")) else {
+        return Vec::new();
+    };
+    let oldest = now - HOURLY_DAYS * 86400.0;
+    let mut series: Vec<(f64, f64)> = times
+        .iter()
+        .zip(temps)
+        .filter_map(|(t, c)| Some((t.as_f64()?, c.as_f64()?)))
+        .filter(|(t, c)| {
+            t.is_finite()
+                && (oldest..=now).contains(t)
+                && c.is_finite()
+                && (-90.0..=65.0).contains(c)
+        })
+        .map(|(t, c)| (t, (c * 10.0).round() / 10.0))
+        .collect();
+    series.sort_by(|a, b| a.0.total_cmp(&b.0));
+    series.drain(..series.len().saturating_sub(HOURLY_MAX));
+    series
 }
 
 // ---- le vrai Open-Meteo, par curl ------------------------------------------------------------
@@ -241,10 +281,32 @@ impl WeatherApi for CurlWeather {
     fn current(&self, latitude: f64, longitude: f64, now: f64) -> Result<Reading, WeatherError> {
         let url = format!(
             "https://api.open-meteo.com/v1/forecast?latitude={latitude:.2}&longitude={longitude:.2}\
-&current=temperature_2m,relative_humidity_2m,surface_pressure&timeformat=unixtime"
+&current=temperature_2m,relative_humidity_2m,surface_pressure\
+&hourly=temperature_2m&past_days=7&forecast_days=1&timeformat=unixtime"
         );
-        parse_current(&Self::get(&url)?, now).ok_or(WeatherError::BadReply)
+        // Un seul appel : le relevé et la série horaire viennent de la même réponse.
+        let body = Self::get(&url)?;
+        let mut reading = parse_current(&body, now).ok_or(WeatherError::BadReply)?;
+        reading.hourly = parse_hourly(&body, now);
+        Ok(reading)
     }
+}
+
+/// Une série plausible et déterministe : une sinusoïde jour/nuit (maximum vers 15 h UTC, 8 à 16 °C)
+/// sur les 7 derniers jours, une valeur par heure pleine passée.
+fn demo_hourly(now: f64) -> Vec<(f64, f64)> {
+    let last = (now / 3600.0).floor() * 3600.0;
+    (0..HOURLY_DAYS as usize * 24)
+        .rev()
+        .map(|k| {
+            let t = last - k as f64 * 3600.0;
+            let day = (t / 86400.0).fract() - 0.375;
+            (
+                t,
+                ((12.0 + 4.0 * (std::f64::consts::TAU * day).sin()) * 10.0).round() / 10.0,
+            )
+        })
+        .collect()
 }
 
 /// La démonstration : jamais de réseau, des valeurs fixes.
@@ -265,6 +327,7 @@ impl WeatherApi for DemoWeather {
             humidity: Some(70.0),
             pressure: Some(1015.0),
             at: now,
+            hourly: demo_hourly(now),
         })
     }
 }
@@ -278,11 +341,16 @@ struct Saved {
     /// Le lieu du relevé : un relevé d'un autre lieu ne se relit jamais.
     #[serde(default)]
     place: Option<Place>,
+    /// La série horaire (champ ajouté après coup : un ancien fichier sans elle se relit).
+    #[serde(default)]
+    hourly: Vec<(f64, f64)>,
 }
 
 #[derive(Default)]
 struct Inner {
     reading: Option<Reading>,
+    /// Comme le relevé : gardée telle quelle quand un appel échoue, oubliée avec lui.
+    hourly: Vec<(f64, f64)>,
     place: Option<Place>,
     /// Le dernier relevé a échoué : la valeur gardée est donc périmée.
     failing: bool,
@@ -316,6 +384,10 @@ pub struct Status {
     pub reading: Option<Reading>,
     /// Le dernier relevé a échoué : `reading` est la dernière valeur connue, à son heure.
     pub failing: bool,
+    /// La série horaire des 7 derniers jours, pour `hourly` de `GET /api/weather`. Absente de
+    /// `status` des extensions (`skip`) : elle pèse ~4 Ko.
+    #[serde(skip)]
+    pub hourly: Vec<(f64, f64)>,
 }
 
 pub struct Weather {
@@ -337,6 +409,12 @@ impl Weather {
             api,
             inner: Mutex::new(Inner {
                 reading: saved.reading,
+                hourly: {
+                    let mut hourly = saved.hourly;
+                    hourly.retain(|(t, c)| t.is_finite() && c.is_finite());
+                    hourly.drain(..hourly.len().saturating_sub(HOURLY_MAX));
+                    hourly
+                },
                 place: saved.place,
                 ..Inner::default()
             }),
@@ -360,6 +438,7 @@ impl Weather {
                 place: None,
                 reading: None,
                 failing: false,
+                hourly: Vec::new(),
             };
         };
         let same = inner.place.as_ref() == Some(place);
@@ -367,6 +446,11 @@ impl Weather {
             place: Some(place.name.clone()),
             reading: inner.reading.clone().filter(|_| same),
             failing: inner.failing && same,
+            hourly: if same {
+                inner.hourly.clone()
+            } else {
+                Vec::new()
+            },
         }
     }
 
@@ -376,6 +460,7 @@ impl Weather {
         let mut inner = self.lock();
         if !enabled || inner.place.as_ref() != place {
             inner.reading = None;
+            inner.hourly.clear();
         }
         inner.place = place.cloned();
         inner.failing = false;
@@ -455,7 +540,8 @@ impl Weather {
         let was_failing = inner.failing;
         let ok = result.is_ok();
         match result {
-            Ok(reading) => {
+            Ok(mut reading) => {
+                inner.hourly = std::mem::take(&mut reading.hourly);
                 inner.reading = Some(reading);
                 inner.failing = false;
                 self.save(&inner);
@@ -479,6 +565,7 @@ impl Weather {
             serde_json::to_vec(&Saved {
                 reading: inner.reading.clone(),
                 place: inner.place.clone(),
+                hourly: inner.hourly.clone(),
             })
             .map_err(anyhow::Error::from)
             .and_then(|b| write_secret(&path, &b))
@@ -523,6 +610,98 @@ mod tests {
         assert_eq!(r.humidity, Some(82.0));
         assert_eq!(r.pressure, Some(1013.6));
         assert_eq!(r.at, 42.0);
+    }
+
+    #[test]
+    fn parses_the_recorded_hourly_series() {
+        // 9 heures dans la fixture : une nulle (écartée) et deux dans le futur (écartées).
+        let now = 1764250800.0;
+        let series = parse_hourly(FORECAST.as_bytes(), now);
+        assert_eq!(
+            series,
+            vec![
+                (1764226800.0, 5.0),
+                (1764230400.0, 5.5),
+                (1764237600.0, 6.3),
+                (1764241200.0, 7.0),
+                (1764244800.0, 7.4),
+                (1764248400.0, 9.9),
+            ]
+        );
+        // Une heure plus tard, le futur d'avant est passé : il entre.
+        assert_eq!(parse_hourly(FORECAST.as_bytes(), 1764252000.0).len(), 7);
+        // Le relevé courant, lui, ne porte pas la série à l'extérieur.
+        assert!(parse_current(FORECAST.as_bytes(), now)
+            .unwrap()
+            .hourly
+            .is_empty());
+    }
+
+    #[test]
+    fn hourly_series_is_sorted_bounded_and_forgiving() {
+        let now = 1_000_000.0;
+        let body = format!(
+            r#"{{"hourly":{{"time":[{t3},{t1},{old},{t2},{t4},{t5},{t6}],"temperature_2m":[3.0,1.04,9.0,2.0,"x",200,-100]}}}}"#,
+            t1 = 900_000,
+            t2 = 950_000,
+            t3 = 990_000,
+            t4 = 960_000,
+            t5 = 970_000,
+            t6 = 980_000,
+            old = 1_000_000.0 as i64 - 8 * 86400,
+        );
+        // Triée, arrondie à 0,1 ; l'ancienne (8 jours), le texte et les absurdes (200, -100) sont écartés.
+        assert_eq!(
+            parse_hourly(body.as_bytes(), now),
+            vec![(900_000.0, 1.0), (950_000.0, 2.0), (990_000.0, 3.0)]
+        );
+        // Pas la bonne forme, ou séries de longueurs différentes : jamais de panique.
+        for bad in [
+            &b"<html>"[..],
+            b"[]",
+            b"{}",
+            br#"{"hourly":{"time":3}}"#,
+            br#"{"hourly":{"time":[1],"temperature_2m":null}}"#,
+            br#"{"hourly":{"time":[],"temperature_2m":[]}}"#,
+        ] {
+            assert!(parse_hourly(bad, now).is_empty());
+        }
+        let ragged = br#"{"hourly":{"time":[900000,950000],"temperature_2m":[1.0]}}"#;
+        assert_eq!(parse_hourly(ragged, now), vec![(900_000.0, 1.0)]);
+        // Plafond : au plus 200 points, les plus récents.
+        let times: Vec<String> = (0..300)
+            .map(|i| (now as i64 - 3600 * (300 - i)).to_string())
+            .collect();
+        let temps = vec!["5"; 300].join(",");
+        let long = format!(
+            r#"{{"hourly":{{"time":[{}],"temperature_2m":[{temps}]}}}}"#,
+            times.join(",")
+        );
+        let capped = parse_hourly(long.as_bytes(), now);
+        assert_eq!(capped.len(), 168, "7 jours seulement, sous le plafond");
+        let wide: Vec<String> = (0..300)
+            .map(|i| (now as i64 - 1800 * (300 - i)).to_string())
+            .collect();
+        let wide = format!(
+            r#"{{"hourly":{{"time":[{}],"temperature_2m":[{temps}]}}}}"#,
+            wide.join(",")
+        );
+        assert_eq!(parse_hourly(wide.as_bytes(), now).len(), 200);
+    }
+
+    #[test]
+    fn the_demo_series_is_plausible_and_deterministic() {
+        let now = 1764250800.0;
+        let a = demo_hourly(now);
+        assert_eq!(a, demo_hourly(now));
+        assert_eq!(a.len(), 168);
+        assert!(a.windows(2).all(|w| w[1].0 - w[0].0 == 3600.0));
+        assert!(a.last().unwrap().0 <= now && now - a.last().unwrap().0 < 3600.0);
+        assert!(a.iter().all(|(_, c)| (8.0..=16.0).contains(c)));
+        let (lo, hi) = a.iter().fold((99.0_f64, -99.0_f64), |(l, h), (_, c)| {
+            (l.min(*c), h.max(*c))
+        });
+        assert!(hi - lo > 6.0, "un vrai cycle jour/nuit");
     }
 
     #[test]
@@ -665,6 +844,61 @@ mod tests {
         assert_eq!(w.record(generation, 9.0, Ok(late)), None);
         assert_eq!(w.view(true, Some(&lyon())).reading, None);
         assert!(!dir.join(STATE_FILE).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_hourly_series_is_kept_apart_and_follows_the_reading() {
+        let dir = temp("hourly");
+        let w = Weather::new(Some(&dir), Arc::new(Fake::default()));
+        w.reset(true, Some(&lyon()));
+        assert!(
+            w.view(true, Some(&lyon())).hourly.is_empty(),
+            "rien avant le relevé"
+        );
+        assert!(w.poll(1_764_250_800.0, true, Some(&lyon())));
+        let status = w.view(true, Some(&lyon()));
+        assert_eq!(status.hourly.len(), 168);
+        // Ni dans le relevé, ni dans le statut des extensions (taille) : seulement dans `hourly`.
+        assert!(status.reading.as_ref().unwrap().hourly.is_empty());
+        let json = serde_json::to_value(&status).unwrap();
+        assert!(json.get("hourly").is_none() && json["reading"].get("hourly").is_none());
+        // Gardée sur disque, relue au redémarrage, mais jamais pour un autre lieu.
+        let again = Weather::new(Some(&dir), Arc::new(Fake::default()));
+        again.reconcile(true, Some(&lyon()));
+        assert_eq!(again.view(true, Some(&lyon())).hourly, status.hourly);
+        let paris = Place {
+            name: "Paris".into(),
+            ..lyon()
+        };
+        assert!(again.view(true, Some(&paris)).hourly.is_empty());
+        // Hors ligne : la dernière série reste avec le dernier relevé.
+        let offline = Arc::new(Fake::default());
+        let w2 = Weather::new(Some(&dir), offline.clone());
+        w2.reconcile(true, Some(&lyon()));
+        offline.offline.store(true, Ordering::SeqCst);
+        assert!(w2.poll(1_764_250_800.0 + POLL_EVERY_S, true, Some(&lyon())));
+        assert_eq!(w2.view(true, Some(&lyon())).hourly, status.hourly);
+        // Éteinte ou autre lieu : remise à zéro, fichier effacé.
+        w2.reset(true, Some(&paris));
+        assert!(w2.view(true, Some(&paris)).hourly.is_empty());
+        again.reset(false, Some(&lyon()));
+        assert!(again.view(true, Some(&lyon())).hourly.is_empty());
+        assert!(!dir.join(STATE_FILE).exists());
+        assert!(w.view(false, Some(&lyon())).hourly.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_old_state_file_without_the_series_is_still_read() {
+        let dir = temp("old-file");
+        let old = br#"{"reading":{"temperature":7.4,"humidity":82.0,"pressure":1013.6,"at":42.0},"place":{"name":"Lyon","latitude":45.75,"longitude":4.85}}"#;
+        std::fs::write(dir.join(STATE_FILE), old).unwrap();
+        let w = Weather::new(Some(&dir), Arc::new(Fake::default()));
+        w.reconcile(true, Some(&lyon()));
+        let status = w.view(true, Some(&lyon()));
+        assert_eq!(status.reading.unwrap().temperature, Some(7.4));
+        assert!(status.hourly.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
