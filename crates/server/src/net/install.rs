@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 
 use protocol::wire::{ApiError, ErrorCode};
 
-use super::routes::{ApiErr, ApiJson};
+use super::routes::{blocking, ApiErr, ApiJson};
 use super::AppState;
 use crate::security::network::PublicAddress;
 use crate::security::sessions::SessionInfo;
@@ -470,15 +470,6 @@ async fn download(
     }
     super::webapp::security_headers(headers);
     response
-}
-
-async fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
-) -> Result<T, ApiErr> {
-    match tokio::task::spawn_blocking(work).await {
-        Ok(result) => result.map_err(ApiErr),
-        Err(_) => Err(ApiErr(ApiError::new(ErrorCode::Internal))),
-    }
 }
 
 #[cfg(test)]

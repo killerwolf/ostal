@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 
 use protocol::wire::{DetectedClass, DetectionSettings};
 
-use super::detector::Detection;
+use super::detector::{iou, Detection};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrackerConfig {
@@ -57,19 +57,6 @@ pub fn accept(detections: &[Detection], settings: &DetectionSettings) -> Vec<Det
         })
         .copied()
         .collect()
-}
-
-pub fn iou(a: &[f32; 4], b: &[f32; 4]) -> f32 {
-    let w = (a[2].min(b[2]) - a[0].max(b[0])).max(0.0);
-    let h = (a[3].min(b[3]) - a[1].max(b[1])).max(0.0);
-    let inter = w * h;
-    let area = |r: &[f32; 4]| (r[2] - r[0]).max(0.0) * (r[3] - r[1]).max(0.0);
-    let union = area(a) + area(b) - inter;
-    if union <= 0.0 {
-        0.0
-    } else {
-        inter / union
-    }
 }
 
 /// Un objet suivi.

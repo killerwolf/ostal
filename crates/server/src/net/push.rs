@@ -13,7 +13,7 @@ use protocol::wire::{
     PushSubscriptionView, PushUpdateRequest,
 };
 
-use super::routes::{require, ApiErr, ApiJson};
+use super::routes::{blocking, require, ApiErr, ApiJson};
 use super::AppState;
 use crate::push::PushError;
 use crate::rights::Capability;
@@ -54,16 +54,6 @@ fn checked(id: &str) -> Result<&str, ApiErr> {
     }
 }
 
-/// Les écritures sur disque ne tournent pas sur les fils du réseau.
-async fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, PushError> + Send + 'static,
-) -> Result<T, ApiErr> {
-    match tokio::task::spawn_blocking(work).await {
-        Ok(result) => result.map_err(error),
-        Err(_) => Err(ApiErr(ApiError::new(ErrorCode::Internal))),
-    }
-}
-
 /// Chaque personne ne voit, n'abonne, ne règle et ne révoque que ses propres appareils.
 async fn status(
     State(state): State<AppState>,
@@ -83,7 +73,7 @@ async fn settings(
 ) -> Result<Json<PushStatus>, ApiErr> {
     require(&state, &session.user_id, Capability::EditAutomations)?;
     let push = state.hub.push().clone();
-    blocking(move || push.set_enabled(request.enabled)).await?;
+    blocking(move || push.set_enabled(request.enabled).map_err(|e| error(e).0)).await?;
     Ok(Json(state.hub.push().status_for(&session.user_id)))
 }
 
@@ -100,7 +90,11 @@ async fn subscribe(
         .to_string();
     let push = state.hub.push().clone();
     Ok(Json(
-        blocking(move || push.subscribe_for(&session.user_id, request, &user_agent)).await?,
+        blocking(move || {
+            push.subscribe_for(&session.user_id, request, &user_agent)
+                .map_err(|e| error(e).0)
+        })
+        .await?,
     ))
 }
 
@@ -113,7 +107,11 @@ async fn update(
     let id = checked(&id)?.to_string();
     let push = state.hub.push().clone();
     Ok(Json(
-        blocking(move || push.update_for(&session.user_id, &id, request)).await?,
+        blocking(move || {
+            push.update_for(&session.user_id, &id, request)
+                .map_err(|e| error(e).0)
+        })
+        .await?,
     ))
 }
 
@@ -124,7 +122,11 @@ async fn remove(
 ) -> Result<Response, ApiErr> {
     let id = checked(&id)?.to_string();
     let push = state.hub.push().clone();
-    blocking(move || push.remove_for(&session.user_id, &id)).await?;
+    blocking(move || {
+        push.remove_for(&session.user_id, &id)
+            .map_err(|e| error(e).0)
+    })
+    .await?;
     Ok((
         StatusCode::ACCEPTED,
         Json(wire::Accepted { accepted: true }),
