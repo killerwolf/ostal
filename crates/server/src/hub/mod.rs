@@ -1487,19 +1487,24 @@ impl Hub {
         document: Document,
     ) -> (MutexGuard<'a, HubState>, ApiResult<()>) {
         // Copie de ce qui s'écrit, prise sous le verrou ; le verrou est rendu avant l'écriture.
-        let (plan, rules) = match document {
-            Document::Plan => (Some(st.plan.clone()), None),
-            Document::Rules => (None, Some(st.rules.clone())),
+        enum Payload {
+            Plan(HomePlan),
+            Rules(RuleSet),
+        }
+        let payload = match document {
+            Document::Plan => Payload::Plan(st.plan.clone()),
+            Document::Rules => Payload::Rules(st.rules.clone()),
         };
         drop(st);
         let saved = if self.demo {
             Ok(())
-        } else if let Some(plan) = &plan {
-            persistence::save_json(&self.data_dir.join(PLAN_FILE), plan)
-        } else if let Some(rules) = &rules {
-            persistence::save_json(&self.data_dir.join(RULES_FILE), rules)
         } else {
-            Ok(())
+            match &payload {
+                Payload::Plan(plan) => persistence::save_json(&self.data_dir.join(PLAN_FILE), plan),
+                Payload::Rules(rules) => {
+                    persistence::save_json(&self.data_dir.join(RULES_FILE), rules)
+                }
+            }
         };
         let mut st = self.lock();
         // Diffusé même si l'écriture échoue : la mémoire fait foi tant que le serveur tourne.
