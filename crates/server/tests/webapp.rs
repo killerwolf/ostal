@@ -83,8 +83,14 @@ fn plan_page_is_wired_into_the_shell_and_cached_by_the_service_worker() {
     runtime().block_on(async {
         let html = client.request("GET", "/app/", None, None).await.text();
         // Plus d'onglet Plan (décision du 8/12) : le Plan est une vue de Maison (segment Liste · Plan).
-        assert!(!html.contains(r#"data-tab="plan""#), "l'onglet Plan doit avoir disparu");
-        assert!(html.contains(r#"data-vue="plan""#), "segment Liste · Plan absent");
+        assert!(
+            !html.contains(r#"data-tab="plan""#),
+            "l'onglet Plan doit avoir disparu"
+        );
+        assert!(
+            html.contains(r#"data-vue="plan""#),
+            "segment Liste · Plan absent"
+        );
         assert!(html.contains("Plan</span>"));
         let app = client
             .request("GET", "/app/app.js", None, None)
