@@ -1,0 +1,2140 @@
+//! Extension « Gaz (GRDF) » : la consommation de gaz par jour (kWh et m³), relevée par le
+//! compteur Gazpar et lue dans l'espace client **monespace.grdf.fr**, comme le fait la bibliothèque
+//! libre pygazpar. GRDF n'ouvre son API (ADICT) qu'aux entreprises : un particulier n'a que son
+//! compte. C'est **fragile** : GRDF peut changer sa page de connexion à tout moment.
+//!
+//! - **Désactivée par défaut** ; tant qu'elle l'est, ou sans identifiant ni mot de passe, aucun
+//!   appel ne part. L'identifiant (`config.login`, privé), le PCE facultatif (`config.pce`, privé)
+//!   et le mot de passe (un secret) se règlent **seulement** dans Ostal Server, sur le Mac. Ni
+//!   l'un ni l'autre ne va au journal, dans l'API ou dans `gazpar.json` (des empreintes seulement).
+//! - **Connexion** (une par relevé, jamais plus de [`MAX_LOGINS_PER_DAY`] par jour) : la page
+//!   d'accueil de monespace.grdf.fr renvoie vers la page de connexion Okta de connexion.grdf.fr, qui
+//!   porte un `stateToken` ; `POST /idp/idx/identify` (l'identifiant), puis
+//!   `POST /idp/idx/challenge/answer` (le mot de passe) rendent `success.href`, suivi jusqu'à
+//!   monespace.grdf.fr qui pose le cookie de session. Les redirections sont suivies à la main
+//!   (au plus [`MAX_REDIRECTS`], https et `*.grdf.fr` seulement) avec un petit bocal à cookies en
+//!   mémoire ; cookies, mot de passe et adresses passent à `curl` par son entrée standard.
+//! - **Relevés** : `GET /api/e-conso/pce/consommation/informatives` (données « informatives »,
+//!   journalières, 24 à 48 h de retard, 3 ans au plus). À l'activation, la reprise de l'historique
+//!   par tranches de 365 jours, toutes dans la même session ; puis un relevé par jour à une heure
+//!   fixe propre au compte entre 6 h 10 et 7 h 50 (rien après 10 h), seulement s'il manque la veille.
+//! - **Erreurs** : identifiants refusés ⇒ plus aucun appel tant que l'identifiant ou le mot de
+//!   passe ne change pas, même après un redémarrage ; CAPTCHA ou vérification supplémentaire (code
+//!   par e-mail…) ⇒ pareil ; PCE inconnu du compte ⇒ pareil tant que le PCE ne change pas ; 429, 5xx,
+//!   page HTML au lieu des données ou pas de réponse ⇒ nouvel essai après 10 puis 20 minutes, dans
+//!   la limite de 3 connexions par jour ; réponse d'une forme inattendue ⇒ plus rien ce jour-là.
+//!   Aucune boucle de réessais.
+//! - Les séries restent quand on l'éteint (masquées) ; « Délier » ou un autre compte les efface.
+//!
+//! L'analyse des réponses (page de connexion, étapes Okta, liste des PCE, relevés) est faite par
+//! des fonctions pures, essayées sur des exemples inventés dans la forme des fichiers d'essai
+//! publics de pygazpar (`fixtures/gazpar-*`). Ce qui reste à vérifier avec un vrai compte est dans
+//! `docs/energie.md`.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use chrono::{Duration as Days, NaiveDate, NaiveDateTime, Timelike};
+use serde::Serialize;
+use serde_json::{json, Value};
+
+use super::conso::{self, Saved};
+use super::{Changes, Descriptor, Extension, SecretField, Settings};
+
+pub const ID: &str = "gazpar";
+pub const STATE_FILE: &str = "gazpar.json";
+pub const PASSWORD: &str = "password";
+const START_URL: &str = "https://monespace.grdf.fr/";
+const ANSWER_URL: &str = "https://connexion.grdf.fr/idp/idx/challenge/answer";
+const IDENTIFY_URL: &str = "https://connexion.grdf.fr/idp/idx/identify";
+const API: &str = "https://monespace.grdf.fr/api/e-conso/pce";
+/// L'en-tête d'un navigateur, comme pygazpar : la page de connexion de GRDF est faite pour eux.
+const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
+const OKTA_ACCEPT: &str = "Accept: application/json; okta-version=1.0.0";
+/// Au moins une minute entre deux relevés.
+pub const MIN_GAP_S: f64 = 60.0;
+/// Jamais plus de connexions que cela par jour (relevé, reprise et nouveaux essais compris).
+pub const MAX_LOGINS_PER_DAY: u8 = 3;
+/// Les redirections suivies au plus, par appel.
+pub const MAX_REDIRECTS: usize = 10;
+/// L'historique que GRDF donne (3 ans : 1 095 jours, d'après pygazpar).
+const HISTORY_DAYS: i64 = 1095;
+/// Une tranche de reprise (jours).
+const CHUNK_DAYS: i64 = 365;
+/// Le relevé du jour redemande la dernière semaine (corrections, retard de 24 à 48 h).
+const REFRESH_DAYS: i64 = 7;
+/// Recul après une erreur passagère : 10, puis 20 minutes (60 au plus).
+const RETRY_MIN_S: f64 = 600.0;
+const RETRY_MAX_S: f64 = 3600.0;
+const TIMEOUT: Duration = Duration::from_secs(20);
+const MAX_BYTES: usize = 4 * 1024 * 1024;
+
+pub static DESCRIPTOR: Descriptor = Descriptor {
+    id: ID,
+    name: "Gaz (GRDF)",
+    description: "Votre consommation de gaz jour par jour (kWh et m³), relevée par le compteur \
+Gazpar : page Consommation et rangée « Hier » dans l'app web.",
+    disclosure:
+        "Une fois activée, Ostal se connecte à votre espace client GRDF (monespace.grdf.fr, \
+connexion par connexion.grdf.fr) avec votre identifiant et votre mot de passe, une fois par jour \
+entre 6 h et 10 h, et à l'activation pour reprendre l'historique (3 ans). Rien d'autre ne part. \
+GRDF peut changer sa page de connexion ou demander un CAPTCHA : Ostal s'arrête alors et vous le \
+dit. Désactivée, plus aucun appel.",
+    secrets: &[SecretField {
+        key: PASSWORD,
+        label: "Mot de passe GRDF",
+        help:
+            "Celui de votre espace client monespace.grdf.fr. Il reste sur ce Mac et n'est jamais \
+réaffiché.",
+    }],
+    private_config: &["login", "pce"],
+    normalize,
+};
+
+/// Valide la configuration `{"login": "", "pce": "" | "<14 chiffres>" | "GI<6 chiffres>"}` (les
+/// espaces du PCE sont retirés) ; rien d'autre n'est gardé.
+fn normalize(value: &Value) -> Result<Value, &'static str> {
+    const BAD: &str = "Réglages du gaz invalides.";
+    let obj = value.as_object().ok_or(BAD)?;
+    if obj.keys().any(|k| k != "login" && k != "pce") {
+        return Err(BAD);
+    }
+    let text = |key: &str| -> Result<String, &'static str> {
+        match obj.get(key) {
+            None | Some(Value::Null) => Ok(String::new()),
+            Some(v) => Ok(v.as_str().ok_or(BAD)?.to_string()),
+        }
+    };
+    let login = text("login")?.trim().to_string();
+    if login.chars().count() > 254 || login.chars().any(char::is_control) {
+        return Err("Identifiant GRDF invalide.");
+    }
+    let pce: String = text("pce")?
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .to_ascii_uppercase();
+    if !pce.is_empty() && !pce_ok(&pce) {
+        return Err("Numéro de PCE invalide : 14 chiffres (ou GI suivi de 6 chiffres).");
+    }
+    Ok(json!({ "login": login, "pce": pce }))
+}
+
+/// Un PCE : 14 chiffres (compteurs Gazpar) ou `GI` et 6 chiffres (anciens compteurs).
+pub fn pce_ok(pce: &str) -> bool {
+    let digits = |s: &str, n: usize| s.len() == n && s.chars().all(|c| c.is_ascii_digit());
+    digits(pce, 14) || pce.strip_prefix("GI").is_some_and(|rest| digits(rest, 6))
+}
+
+fn config_of(config: &Value) -> (String, String) {
+    let c = normalize(config).unwrap_or_else(|_| json!({"login": "", "pce": ""}));
+    let get = |k: &str| c[k].as_str().unwrap_or("").to_string();
+    (get("login"), get("pce"))
+}
+
+/// Changer d'identifiant **sans redonner le mot de passe** efface le mot de passe : il ne part
+/// jamais pour un autre compte. Appelée par `Extensions::update` avant l'écriture.
+pub fn guard_login_change(update: &mut super::Update, current: &Value) {
+    let Some(new) = update.config.as_ref().and_then(|c| normalize(c).ok()) else {
+        return; // refusée plus loin
+    };
+    if config_of(&new).0 != config_of(current).0 && !update.secrets.contains_key(PASSWORD) {
+        update.secrets.insert(PASSWORD.to_string(), None);
+    }
+}
+
+// ---- l'appel ---------------------------------------------------------------------------------
+
+/// Pourquoi une connexion ou un relevé n'a rien donné.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FetchError {
+    /// Identifiant ou mot de passe refusés par GRDF.
+    Rejected,
+    /// Un CAPTCHA, ou une vérification que Ostal ne sait pas faire (code par e-mail ou SMS…).
+    Verification,
+    /// Le PCE n'est pas dans ce compte, ou le compte en a plusieurs et aucun n'est choisi.
+    UnknownPce,
+    /// La demande elle-même (dates) : jamais rejouée.
+    BadRequest,
+    /// 429, 5xx, ou une page HTML au lieu des données : plus tard.
+    Busy,
+    /// Pas de réponse (hors ligne, délai, curl absent).
+    Unreachable,
+    /// Une réponse d'une forme inattendue (GRDF a changé sa page ?) : pas aujourd'hui.
+    Unexpected,
+}
+
+/// Le résultat d'une session : le PCE lu et, pour chaque tranche demandée dans l'ordre, le corps
+/// de la réponse (200) ou l'erreur ; la session s'arrête à la première erreur.
+pub struct Fetched {
+    pub pce: String,
+    pub bodies: Vec<Result<Vec<u8>, FetchError>>,
+}
+
+/// Qui parle à GRDF : le vrai (`CurlGazpar`), la démonstration ou un faux (essais).
+pub trait GazparApi: Send + Sync {
+    /// Une connexion, puis les relevés informatifs de chaque tranche `[from, to)` (dates locales),
+    /// dans la même session. `pce` : `None` pour prendre le seul PCE du compte. Bloquant.
+    fn fetch(
+        &self,
+        login: &str,
+        password: &str,
+        pce: Option<&str>,
+        ranges: &[(NaiveDate, NaiveDate)],
+    ) -> Result<Fetched, FetchError>;
+    /// L'écart minimal entre deux relevés.
+    fn min_gap_s(&self) -> f64 {
+        MIN_GAP_S
+    }
+}
+
+// ---- analyse de la connexion (fonctions pures) -----------------------------------------------
+
+/// Le `stateToken` de la page de connexion (`"stateToken" : "02.id.…"`, les `-` écrits `\x2D`).
+/// `None` : absent, ou des caractères inattendus.
+pub fn state_token(html: &str) -> Option<String> {
+    let at = html.find("\"stateToken\"")? + "\"stateToken\"".len();
+    let rest = html[at..].trim_start().strip_prefix(':')?.trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let raw = &rest[..rest.find('"')?];
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if chars.next()? != 'x' {
+                return None;
+            }
+            let hex: String = chars.by_ref().take(2).collect();
+            let b = u8::from_str_radix(&hex, 16).ok()?;
+            out.push(char::from(b));
+        } else {
+            out.push(c);
+        }
+    }
+    let fine = !out.is_empty()
+        && out.len() <= 4096
+        && out
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-._~".contains(c));
+    fine.then_some(out)
+}
+
+/// La réponse parle d'un CAPTCHA (une clé `captcha…` non nulle, ou un champ qui s'appelle ainsi).
+pub fn mentions_captcha(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => map.iter().any(|(k, v)| {
+            (k.to_ascii_lowercase().contains("captcha") && !v.is_null())
+                || (k == "name"
+                    && v.as_str()
+                        .is_some_and(|s| s.to_ascii_lowercase().contains("captcha")))
+                || mentions_captcha(v)
+        }),
+        Value::Array(list) => list.iter().any(mentions_captcha),
+        _ => false,
+    }
+}
+
+fn remediations(value: &Value) -> Vec<&Value> {
+    value["remediation"]["value"]
+        .as_array()
+        .map(|l| l.iter().collect())
+        .unwrap_or_default()
+}
+
+fn remediation<'a>(value: &'a Value, name: &str) -> Option<&'a Value> {
+    remediations(value)
+        .into_iter()
+        .find(|r| r["name"].as_str() == Some(name))
+}
+
+/// Le `stateHandle` d'une étape : au premier niveau, sinon dans le formulaire de l'étape.
+fn state_handle(value: &Value, step: Option<&Value>) -> Option<String> {
+    let from_step = || {
+        step?["value"]
+            .as_array()?
+            .iter()
+            .find(|f| f["name"].as_str() == Some("stateHandle"))?["value"]
+            .as_str()
+    };
+    value["stateHandle"]
+        .as_str()
+        .or_else(from_step)
+        .filter(|s| !s.is_empty() && s.len() <= 4096 && !s.chars().any(char::is_control))
+        .map(str::to_string)
+}
+
+/// Les clés d'erreur d'Okta (`errors.E0000004`…) des messages d'une réponse.
+fn error_keys(value: &Value) -> Vec<String> {
+    value["messages"]["value"]
+        .as_array()
+        .map(|l| {
+            l.iter()
+                .filter_map(|m| m["i18n"]["key"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// L'étape « identifiant » d'Okta : `(stateHandle, adresse où envoyer le mot de passe)`, ou
+/// pourquoi on s'arrête. Un identifiant inconnu répond aussi 200 (le refus vient au mot de passe).
+pub fn read_identify(status: u16, body: &[u8]) -> Result<(String, String), FetchError> {
+    if status == 429 || (500..600).contains(&status) {
+        return Err(FetchError::Busy);
+    }
+    let value: Value = serde_json::from_slice(body).map_err(|_| FetchError::Unexpected)?;
+    if mentions_captcha(&value) || status == 403 {
+        return Err(FetchError::Verification);
+    }
+    match status {
+        200 => {}
+        400 | 401 if error_keys(&value).iter().any(|k| k.ends_with("E0000004")) => {
+            return Err(FetchError::Rejected)
+        }
+        401 => return Err(FetchError::Rejected),
+        _ => return Err(FetchError::Unexpected),
+    }
+    let enrollment = value["currentAuthenticatorEnrollment"]["value"]["type"].as_str();
+    if let Some(challenge) = remediation(&value, "challenge-authenticator") {
+        if enrollment.is_some_and(|t| t != "password") {
+            // Un code par e-mail ou par SMS : Ostal ne sait pas y répondre.
+            return Err(FetchError::Verification);
+        }
+        let handle = state_handle(&value, Some(challenge)).ok_or(FetchError::Unexpected)?;
+        let href = challenge["href"]
+            .as_str()
+            .filter(|h| allowed(h))
+            .unwrap_or(ANSWER_URL)
+            .to_string();
+        return Ok((handle, href));
+    }
+    let names: Vec<&str> = remediations(&value)
+        .iter()
+        .filter_map(|r| r["name"].as_str())
+        .collect();
+    if names
+        .iter()
+        .any(|n| n.contains("authenticator") || n.contains("challenge"))
+    {
+        Err(FetchError::Verification)
+    } else {
+        Err(FetchError::Unexpected)
+    }
+}
+
+/// L'étape « mot de passe » d'Okta : l'adresse `success.href` à suivre, ou pourquoi on s'arrête.
+pub fn read_answer(status: u16, body: &[u8]) -> Result<String, FetchError> {
+    if status == 429 || (500..600).contains(&status) {
+        return Err(FetchError::Busy);
+    }
+    let value: Value = serde_json::from_slice(body).map_err(|_| match status {
+        400 | 401 | 403 => FetchError::Rejected,
+        _ => FetchError::Unexpected,
+    })?;
+    if mentions_captcha(&value) {
+        return Err(FetchError::Verification);
+    }
+    match status {
+        200 => {}
+        // E0000004 (« Authentication failed »), compte verrouillé, mot de passe expiré… : refusé.
+        400 | 401 | 403 => return Err(FetchError::Rejected),
+        _ => return Err(FetchError::Unexpected),
+    }
+    if let Some(href) = value["success"]["href"].as_str() {
+        return if allowed(href) {
+            Ok(href.to_string())
+        } else {
+            Err(FetchError::Unexpected)
+        };
+    }
+    if !remediations(&value).is_empty() {
+        // Une étape de plus est demandée (second facteur, mot de passe à changer…).
+        return Err(FetchError::Verification);
+    }
+    Err(FetchError::Unexpected)
+}
+
+/// La réponse d'un appel aux données : le corps si c'est du JSON.
+pub fn read_api(status: u16, body: &[u8]) -> Result<Vec<u8>, FetchError> {
+    match status {
+        200 => {
+            let first = body.iter().find(|b| !b.is_ascii_whitespace());
+            match first {
+                Some(b'{') | Some(b'[') => Ok(body.to_vec()),
+                // Une page HTML (session perdue, maintenance) : plus tard.
+                _ => Err(FetchError::Busy),
+            }
+        }
+        400 | 404 | 422 => Err(FetchError::BadRequest),
+        403 => Err(FetchError::UnknownPce),
+        429 | 500..=599 => Err(FetchError::Busy),
+        _ => Err(FetchError::Unexpected),
+    }
+}
+
+/// Les PCE d'un compte (`[{"idObject": "…"}]`). `None` : pas la forme attendue.
+pub fn parse_pce_list(body: &[u8]) -> Option<Vec<String>> {
+    let value: Value = serde_json::from_slice(body).ok()?;
+    Some(
+        value
+            .as_array()?
+            .iter()
+            .filter_map(|p| {
+                ["idObject", "idPce", "pce"]
+                    .iter()
+                    .find_map(|k| p.get(*k).and_then(Value::as_str))
+            })
+            .map(|s| s.trim().to_ascii_uppercase())
+            .filter(|s| pce_ok(s))
+            .collect(),
+    )
+}
+
+/// Le PCE à relever : celui des réglages, sinon le seul du compte.
+pub fn choose_pce(configured: Option<&str>, list: &[String]) -> Result<String, FetchError> {
+    match (configured, list) {
+        (Some(p), _) => Ok(p.to_string()),
+        (None, [one]) => Ok(one.clone()),
+        _ => Err(FetchError::UnknownPce),
+    }
+}
+
+// ---- analyse des relevés ---------------------------------------------------------------------
+
+/// Un jour de gaz : kWh et, si GRDF le donne, m³.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GasDay {
+    pub date: NaiveDate,
+    pub kwh: f64,
+    pub m3: Option<f64>,
+}
+
+fn number(v: &Value) -> Option<f64> {
+    let n = match v {
+        Value::Number(n) => n.as_f64()?,
+        Value::String(s) => s.trim().replace(',', ".").parse::<f64>().ok()?,
+        _ => return None,
+    };
+    n.is_finite().then_some(n)
+}
+
+/// La journée gazière d'un relevé : `journeeGaziere`, sinon le début d'un relevé d'un jour.
+/// Un relevé de plusieurs jours (données publiées) n'est pas une journée : écarté.
+fn day_of(r: &Value) -> Option<NaiveDate> {
+    if let Some(d) = r["journeeGaziere"].as_str().and_then(conso::parse_date) {
+        return Some(d);
+    }
+    let start = r["dateDebutReleve"].as_str().and_then(conso::parse_date)?;
+    let end = r["dateFinReleve"].as_str().and_then(conso::parse_date)?;
+    (end - start == Days::days(1)).then_some(start)
+}
+
+/// Les relevés journaliers d'une réponse `consommation/informatives` pour ce PCE : `{"<PCE>":
+/// {"releves": [{journeeGaziere, energieConsomme (kWh), volumeBrutConsomme (m³), coeffConversion…}]}}`.
+/// `None` : pas la forme attendue (pas d'objet pour ce PCE, pas de liste `releves`). Une liste vide
+/// est une réponse valide. Un jour sans énergie (« Absence de données ») est écarté ; sans
+/// `energieConsomme`, l'énergie est `volume × coefficient`. Les valeurs absurdes sont écartées.
+pub fn parse_informatives(body: &[u8], pce: &str) -> Option<Vec<GasDay>> {
+    let value: Value = serde_json::from_slice(body).ok()?;
+    let obj = value.as_object()?;
+    let entry = obj.get(pce).or_else(|| {
+        // Un seul PCE dans la réponse, et c'est le bon (clé écrite autrement).
+        let mut values = obj.values();
+        let only = values.next()?;
+        (values.next().is_none() && only["idPce"].as_str() == Some(pce)).then_some(only)
+    })?;
+    let releves = entry.get("releves")?.as_array()?;
+    let mut out: Vec<GasDay> = Vec::new();
+    for r in releves {
+        let Some(date) = day_of(r) else { continue };
+        let m3 =
+            number(&r["volumeBrutConsomme"]).filter(|v| (0.0..=conso::DAILY_MAX_M3).contains(v));
+        let kwh = number(&r["energieConsomme"]).or_else(|| {
+            let coeff = number(&r["coeffConversion"]).filter(|c| (5.0..=15.0).contains(c))?;
+            Some(m3? * coeff)
+        });
+        let Some(kwh) = kwh.map(conso::round3) else {
+            continue;
+        };
+        if !(0.0..=conso::DAILY_MAX_KWH).contains(&kwh) {
+            continue;
+        }
+        out.push(GasDay { date, kwh, m3 });
+    }
+    out.sort_by_key(|d| d.date);
+    out.dedup_by_key(|d| d.date);
+    Some(out)
+}
+
+// ---- le vrai GRDF ----------------------------------------------------------------------------
+
+/// L'hôte d'une adresse `https://hôte/…`, en minuscules. `None` : un autre schéma, un port, un
+/// identifiant dans l'adresse.
+pub fn host_of(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://")?;
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let host = &rest[..end];
+    let fine = !host.is_empty()
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+    fine.then(|| host.to_ascii_lowercase())
+}
+
+/// Une adresse où Ostal accepte d'aller : https, chez GRDF seulement.
+pub fn allowed(url: &str) -> bool {
+    host_of(url).is_some_and(|h| h == "grdf.fr" || h.ends_with(".grdf.fr"))
+        && !url.chars().any(|c| c.is_control() || c == ' ')
+}
+
+/// L'adresse d'une redirection (`Location`), lue depuis `base`.
+pub fn resolve(base: &str, location: &str) -> Option<String> {
+    let location = location.trim();
+    if location.starts_with("https://") || location.starts_with("http://") {
+        return Some(location.to_string());
+    }
+    if let Some(rest) = location.strip_prefix("//") {
+        return Some(format!("https://{rest}"));
+    }
+    let host = host_of(base)?;
+    if location.starts_with('/') {
+        return Some(format!("https://{host}{location}"));
+    }
+    let path = base.strip_prefix("https://")?;
+    let path = &path[path.find('/').unwrap_or(path.len())..];
+    let path = &path[..path.find(['?', '#']).unwrap_or(path.len())];
+    let dir = &path[..path.rfind('/').map(|i| i + 1).unwrap_or(0)];
+    let dir = if dir.is_empty() { "/" } else { dir };
+    Some(format!("https://{host}{dir}{location}"))
+}
+
+#[derive(Clone)]
+struct Cookie {
+    domain: String,
+    host_only: bool,
+    name: String,
+    value: String,
+}
+
+/// Les cookies d'une session, en mémoire seulement (jamais un fichier) ; ni `Path` ni `Secure`
+/// (tout est en https, sous `/`).
+#[derive(Default)]
+pub struct Jar(Vec<Cookie>);
+
+fn cookie_safe(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 4096 && !s.chars().any(|c| c.is_control() || c == ';')
+}
+
+impl Jar {
+    /// Pose un cookie (`Set-Cookie` reçu de `host`) ; un `Domain` étranger à l'hôte est refusé,
+    /// une date passée ou `Max-Age=0` l'efface.
+    pub fn store(&mut self, host: &str, line: &str) {
+        let mut parts = line.split(';');
+        let Some((name, value)) = parts.next().and_then(|p| p.trim().split_once('=')) else {
+            return;
+        };
+        let (name, value) = (name.trim(), value.trim());
+        if !cookie_safe(name) || name.contains([' ', '=']) {
+            return;
+        }
+        let mut domain = None;
+        let mut gone = false;
+        for attr in parts {
+            let (k, v) = attr
+                .split_once('=')
+                .map(|(k, v)| (k.trim(), v.trim()))
+                .unwrap_or((attr.trim(), ""));
+            if k.eq_ignore_ascii_case("domain") {
+                let d = v.trim_start_matches('.').to_ascii_lowercase();
+                if !d.is_empty() {
+                    domain = Some(d);
+                }
+            } else if k.eq_ignore_ascii_case("max-age") {
+                gone |= v.parse::<i64>().is_ok_and(|n| n <= 0);
+            } else if k.eq_ignore_ascii_case("expires") {
+                gone |= v.contains("1970");
+            }
+        }
+        let (domain, host_only) = match domain {
+            Some(d) if host == d || host.ends_with(&format!(".{d}")) => (d, false),
+            Some(_) => return,
+            None => (host.to_string(), true),
+        };
+        self.0.retain(|c| !(c.name == name && c.domain == domain));
+        if !gone && cookie_safe(value) {
+            self.0.push(Cookie {
+                domain,
+                host_only,
+                name: name.to_string(),
+                value: value.to_string(),
+            });
+        }
+    }
+
+    /// L'en-tête `Cookie:` pour `host`, s'il y a des cookies.
+    pub fn header(&self, host: &str) -> Option<String> {
+        let pairs: Vec<String> = self
+            .0
+            .iter()
+            .filter(|c| {
+                c.domain == host || (!c.host_only && host.ends_with(&format!(".{}", c.domain)))
+            })
+            .map(|c| format!("{}={}", c.name, c.value))
+            .collect();
+        (!pairs.is_empty()).then(|| format!("Cookie: {}", pairs.join("; ")))
+    }
+
+    /// Un cookie posé par Ostal pour tout `grdf.fr` (comme pygazpar, l'identifiant dans `ln`).
+    fn set_for_grdf(&mut self, name: &str, value: &str) {
+        if cookie_safe(value) && !value.contains([' ', ',', '"', '\\']) {
+            self.0.push(Cookie {
+                domain: "grdf.fr".into(),
+                host_only: false,
+                name: name.into(),
+                value: value.into(),
+            });
+        }
+    }
+}
+
+/// Une session chez GRDF : des appels `curl` successifs qui partagent le bocal à cookies.
+struct Session {
+    jar: Jar,
+}
+
+impl Session {
+    fn call(
+        &mut self,
+        method: &str,
+        url: &str,
+        extra: &[String],
+        body: Option<&str>,
+    ) -> Result<crate::curl::Reply, FetchError> {
+        if !allowed(url) {
+            return Err(FetchError::Unexpected);
+        }
+        let host = host_of(url).ok_or(FetchError::Unexpected)?;
+        let mut headers = vec![format!("User-Agent: {USER_AGENT}")];
+        headers.extend(extra.iter().cloned());
+        headers.extend(self.jar.header(&host));
+        let config = crate::curl::Call {
+            method,
+            url,
+            headers: &headers,
+            body,
+        }
+        .config()
+        .ok_or(FetchError::Unexpected)?;
+        let reply = crate::curl::run(&config, TIMEOUT, "=https", MAX_BYTES)
+            .map_err(|_| FetchError::Unreachable)?;
+        for line in &reply.set_cookies {
+            self.jar.store(&host, line);
+        }
+        Ok(reply)
+    }
+
+    /// Un `GET` qui suit les redirections (https, chez GRDF, [`MAX_REDIRECTS`] au plus).
+    fn get(&mut self, url: &str, extra: &[String]) -> Result<crate::curl::Reply, FetchError> {
+        let mut url = url.to_string();
+        for _ in 0..=MAX_REDIRECTS {
+            let reply = self.call("GET", &url, extra, None)?;
+            if !matches!(reply.status, 301 | 302 | 303 | 307 | 308) {
+                return Ok(reply);
+            }
+            let next = reply
+                .location
+                .as_deref()
+                .and_then(|l| resolve(&url, l))
+                .filter(|u| allowed(u))
+                .ok_or(FetchError::Unexpected)?;
+            url = next;
+        }
+        Err(FetchError::Unexpected)
+    }
+
+    fn login(&mut self, login: &str, password: &str) -> Result<(), FetchError> {
+        self.jar.set_for_grdf("ln", login);
+        let page = self.get(START_URL, &[])?;
+        match page.status {
+            200 => {}
+            429 | 500..=599 => return Err(FetchError::Busy),
+            _ => return Err(FetchError::Unexpected),
+        }
+        let token =
+            state_token(&String::from_utf8_lossy(&page.body)).ok_or(FetchError::Unexpected)?;
+        let okta = [
+            OKTA_ACCEPT.to_string(),
+            "Content-Type: application/json".to_string(),
+        ];
+        let body = json!({ "identifier": login, "stateHandle": token }).to_string();
+        let reply = self.call("POST", IDENTIFY_URL, &okta, Some(&body))?;
+        let (handle, answer_url) = read_identify(reply.status, &reply.body)?;
+        let body =
+            json!({ "credentials": { "passcode": password }, "stateHandle": handle }).to_string();
+        let reply = self.call("POST", &answer_url, &okta, Some(&body))?;
+        let href = read_answer(reply.status, &reply.body)?;
+        let end = self.get(&href, &[])?;
+        match end.status {
+            200 => Ok(()),
+            429 | 500..=599 => Err(FetchError::Busy),
+            _ => Err(FetchError::Unexpected),
+        }
+    }
+
+    fn api(&mut self, url: &str) -> Result<Vec<u8>, FetchError> {
+        let reply = self.get(url, &["Accept: application/json".to_string()])?;
+        read_api(reply.status, &reply.body)
+    }
+}
+
+/// L'adresse des relevés informatifs d'un PCE, de `from` à `to`.
+pub fn informatives_url(pce: &str, from: NaiveDate, to: NaiveDate) -> Option<String> {
+    pce_ok(pce).then(|| {
+        format!(
+            "{API}/consommation/informatives?dateDebut={}&dateFin={}&pceList%5B%5D={pce}",
+            from.format("%Y-%m-%d"),
+            to.format("%Y-%m-%d")
+        )
+    })
+}
+
+/// Le vrai GRDF, par le `curl` du système. Jamais appelé par les essais.
+#[derive(Default)]
+pub struct CurlGazpar;
+
+impl GazparApi for CurlGazpar {
+    fn fetch(
+        &self,
+        login: &str,
+        password: &str,
+        pce: Option<&str>,
+        ranges: &[(NaiveDate, NaiveDate)],
+    ) -> Result<Fetched, FetchError> {
+        if login.is_empty() || password.is_empty() || pce.is_some_and(|p| !pce_ok(p)) {
+            return Err(FetchError::Rejected);
+        }
+        let mut s = Session {
+            jar: Jar::default(),
+        };
+        s.login(login, password)?;
+        let pce = match pce {
+            Some(p) => p.to_string(),
+            None => {
+                let body = s.api(&format!("{API}?details=false"))?;
+                let list = parse_pce_list(&body).ok_or(FetchError::Unexpected)?;
+                choose_pce(None, &list)?
+            }
+        };
+        let mut bodies = Vec::new();
+        for (from, to) in ranges {
+            let url = informatives_url(&pce, *from, *to).ok_or(FetchError::UnknownPce)?;
+            let result = s.api(&url);
+            let stop = result.is_err();
+            bodies.push(result);
+            if stop {
+                break;
+            }
+        }
+        Ok(Fetched { pce, bodies })
+    }
+}
+
+// ---- la démonstration ------------------------------------------------------------------------
+
+/// La démonstration : jamais de réseau ; des relevés plausibles et déterministes, dans la forme de
+/// GRDF (m³ entiers, kWh = m³ × 11,2), jusqu'à la veille.
+pub struct DemoGazpar;
+
+pub const DEMO_PCE: &str = "00000000000000";
+
+/// m³ d'un jour de démonstration : le chauffage l'hiver, l'eau chaude toute l'année.
+fn demo_m3(day: NaiveDate) -> f64 {
+    use chrono::Datelike;
+    let doy = f64::from(day.ordinal());
+    let n = day.num_days_from_ce() as f64;
+    let heating = (4.5 * (std::f64::consts::TAU * (doy - 20.0) / 365.0).cos() + 2.5).max(0.0);
+    (0.8 + heating + 1.2 * (n * 1.3).sin().abs()).round()
+}
+
+impl GazparApi for DemoGazpar {
+    fn fetch(
+        &self,
+        _login: &str,
+        _password: &str,
+        pce: Option<&str>,
+        ranges: &[(NaiveDate, NaiveDate)],
+    ) -> Result<Fetched, FetchError> {
+        let pce = pce.unwrap_or(DEMO_PCE).to_string();
+        let bodies = ranges
+            .iter()
+            .map(|(from, to)| {
+                let mut releves = Vec::new();
+                let mut day = *from;
+                while day < *to {
+                    let m3 = demo_m3(day);
+                    releves.push(json!({
+                        "journeeGaziere": day.format("%Y-%m-%d").to_string(),
+                        "dateDebutReleve": format!("{}T06:00:00+00:00", day.format("%Y-%m-%d")),
+                        "dateFinReleve": format!("{}T06:00:00+00:00", (day + Days::days(1)).format("%Y-%m-%d")),
+                        "volumeBrutConsomme": m3,
+                        "energieConsomme": (m3 * 11.2).round(),
+                        "coeffConversion": 11.2,
+                        "qualificationReleve": "Mesuré",
+                    }));
+                    day += Days::days(1);
+                }
+                Ok(serde_json::to_vec(&json!({ pce.clone(): { "idPce": pce, "releves": releves } }))
+                    .unwrap_or_default())
+            })
+            .collect();
+        Ok(Fetched { pce, bodies })
+    }
+
+    fn min_gap_s(&self) -> f64 {
+        0.0
+    }
+}
+
+// ---- l'état ----------------------------------------------------------------------------------
+
+/// Le compte en mémoire : jamais montré (`Debug` le masque).
+#[derive(Clone, PartialEq)]
+struct Account {
+    login: String,
+    password: String,
+    pce: String,
+}
+
+impl std::fmt::Debug for Account {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Account { .. }")
+    }
+}
+
+/// Pourquoi les appels sont arrêtés (gardé dans `gazpar.json`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Block {
+    Rejected,
+    Verification,
+    Pce,
+}
+
+impl Block {
+    fn key(self) -> &'static str {
+        match self {
+            Block::Rejected => "rejected",
+            Block::Verification => "verification",
+            Block::Pce => "pce",
+        }
+    }
+    fn from_key(key: &str) -> Option<Block> {
+        match key {
+            "rejected" => Some(Block::Rejected),
+            "verification" => Some(Block::Verification),
+            "pce" => Some(Block::Pce),
+            _ => None,
+        }
+    }
+    fn of(error: FetchError) -> Option<Block> {
+        match error {
+            FetchError::Rejected => Some(Block::Rejected),
+            FetchError::Verification => Some(Block::Verification),
+            FetchError::UnknownPce => Some(Block::Pce),
+            _ => None,
+        }
+    }
+}
+
+impl Account {
+    /// L'empreinte qui lève le blocage quand elle change : identifiant et mot de passe pour un
+    /// refus ou une vérification, et le PCE en plus pour un PCE inconnu.
+    fn fingerprint(&self, block: Block) -> String {
+        match block {
+            Block::Pce => conso::fingerprint(
+                "ostal-gazpar-pce",
+                &[&self.login, &self.password, &self.pce],
+            ),
+            _ => conso::fingerprint("ostal-gazpar", &[&self.login, &self.password]),
+        }
+    }
+}
+
+/// L'empreinte du compteur des séries : l'identifiant (sans casse) et le PCE.
+fn point_of(login: &str, pce: &str) -> String {
+    if login.is_empty() {
+        String::new()
+    } else {
+        conso::fingerprint("ostal-gazpar-point", &[&login.to_lowercase(), pce])
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Health {
+    Waiting,
+    Ok,
+    Offline,
+    BadReply,
+    Blocked(Block),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Backfill,
+    Refresh,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Job {
+    ranges: Vec<(NaiveDate, NaiveDate)>,
+    purpose: Purpose,
+}
+
+#[derive(Debug)]
+struct Inner {
+    saved: Saved,
+    account: Option<Account>,
+    enabled: bool,
+    health: Health,
+    generation: u64,
+    last_call: Option<f64>,
+    failures: u32,
+    retry_at: f64,
+    /// Le jour et le nombre de connexions faites ce jour-là.
+    login_day: Option<NaiveDate>,
+    logins: u8,
+    /// Le jour où le relevé est fait (ou sauté) : plus d'appel ce jour-là.
+    done_day: Option<NaiveDate>,
+}
+
+/// Un jour de gaz pour l'app web.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Day {
+    pub date: String,
+    pub kwh: f64,
+    pub m3: Option<f64>,
+}
+
+/// Ce que `GET /api/energy` montre du gaz : jamais l'identifiant, le mot de passe ni le PCE.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Gas {
+    pub enabled: bool,
+    /// `off`, `unconfigured`, `waiting`, `ok`, `offline`, `unexpected`, `rejected`,
+    /// `verification` (CAPTCHA ou code demandé), `pce` (PCE inconnu ou à choisir).
+    pub state: &'static str,
+    /// La veille, si GRDF l'a déjà (24 à 48 h de retard).
+    pub yesterday: Option<Day>,
+    /// Le dernier jour relevé.
+    pub latest: Option<Day>,
+    /// `[date locale, kWh]`, triées.
+    pub daily: Vec<(String, f64)>,
+    /// `[date locale, m³]`, triées (les jours où GRDF donne le volume).
+    pub volume: Vec<(String, f64)>,
+    pub last_ok: Option<f64>,
+    /// La reprise de l'historique est en cours.
+    pub backfilling: bool,
+}
+
+pub struct Gazpar {
+    dir: Option<PathBuf>,
+    api: Arc<dyn GazparApi>,
+    inner: Mutex<Inner>,
+    /// Un relevé à la fois.
+    poll_lock: Mutex<()>,
+}
+
+fn backoff(failures: u32) -> f64 {
+    (RETRY_MIN_S * 2f64.powi(failures.saturating_sub(1).min(8) as i32)).min(RETRY_MAX_S)
+}
+
+impl Gazpar {
+    pub fn new(dir: Option<&Path>, api: Arc<dyn GazparApi>) -> Self {
+        let saved = dir
+            .and_then(|d| conso::load(&d.join(STATE_FILE)))
+            .unwrap_or_default();
+        Self {
+            dir: dir.map(Path::to_path_buf),
+            api,
+            inner: Mutex::new(Inner {
+                saved,
+                account: None,
+                enabled: false,
+                health: Health::Waiting,
+                generation: 0,
+                last_call: None,
+                failures: 0,
+                retry_at: 0.0,
+                login_day: None,
+                logins: 0,
+                done_day: None,
+            }),
+            poll_lock: Mutex::new(()),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn path(&self) -> Option<PathBuf> {
+        self.dir.as_ref().map(|d| d.join(STATE_FILE))
+    }
+
+    /// Écrit `gazpar.json` ; appelé sous le verrou de l'état.
+    fn save(&self, inner: &Inner) {
+        let Some(path) = self.path() else { return };
+        let result = if inner.saved.point.is_empty() && inner.saved.rejected.is_none() {
+            conso::remove(&path).map_err(anyhow::Error::from)
+        } else {
+            conso::save(&path, &inner.saved)
+        };
+        if let Err(e) = result {
+            log::warn!("gazpar : relevés non gardés sur disque : {e:#}");
+        }
+    }
+
+    /// Le blocage gardé, s'il vaut encore pour ce compte.
+    fn blocked(saved: &Saved, account: Option<&Account>) -> Option<Block> {
+        let block = Block::from_key(saved.blocked.as_deref()?)?;
+        let a = account?;
+        (saved.rejected.as_deref() == Some(a.fingerprint(block).as_str())).then_some(block)
+    }
+
+    /// Prend les réglages en compte (démarrage : `fresh = false`).
+    fn apply(&self, settings: &Settings, fresh: bool) {
+        let (login, pce) = config_of(settings.config);
+        let password = settings.secret(PASSWORD).map(str::to_string);
+        let account = match (login.is_empty(), password) {
+            (false, Some(password)) => Some(Account {
+                login: login.clone(),
+                password,
+                pce: pce.clone(),
+            }),
+            _ => None,
+        };
+        let mut inner = self.lock();
+        let point = point_of(&login, &pce);
+        let mut dirty = false;
+        if inner.saved.point != point {
+            // Un autre compte ou un autre PCE : ses séries ne valent plus ; le blocage, lui, est
+            // relu plus bas (un refus d'identifiants ne se lève pas en changeant de PCE).
+            let (rejected, blocked) = (inner.saved.rejected.take(), inner.saved.blocked.take());
+            inner.saved = Saved::new(&point);
+            inner.saved.rejected = rejected;
+            inner.saved.blocked = blocked;
+            dirty = true;
+        }
+        let block = Self::blocked(&inner.saved, account.as_ref());
+        if inner.saved.rejected.is_some() && block.is_none() && account.is_some() {
+            inner.saved.rejected = None;
+            inner.saved.blocked = None;
+            dirty = true;
+        }
+        if fresh || inner.account != account || inner.enabled != settings.enabled {
+            inner.generation += 1;
+            inner.failures = 0;
+            inner.retry_at = 0.0;
+            inner.last_call = None;
+            if inner.account != account {
+                inner.done_day = None;
+            }
+        }
+        inner.health = match block {
+            Some(b) => Health::Blocked(b),
+            None if inner.account != account || matches!(inner.health, Health::Blocked(_)) => {
+                Health::Waiting
+            }
+            None => inner.health,
+        };
+        inner.account = account;
+        inner.enabled = settings.enabled;
+        if dirty {
+            self.save(&inner);
+        }
+    }
+
+    /// « Délier » : séries et blocage oubliés, fichier effacé.
+    pub fn forget(&self) {
+        let mut inner = self.lock();
+        inner.saved = Saved::default();
+        inner.generation += 1;
+        inner.health = Health::Waiting;
+        inner.done_day = None;
+        self.save(&inner);
+    }
+
+    /// Le prochain relevé, s'il y en a un à faire maintenant (`today`, `minute` : la date et
+    /// l'heure locales du Mac).
+    fn next_job(
+        inner: &mut Inner,
+        today: NaiveDate,
+        minute: u32,
+        now: f64,
+        gap: f64,
+    ) -> Option<Job> {
+        inner.account.as_ref()?;
+        if !inner.enabled || matches!(inner.health, Health::Blocked(_)) {
+            return None;
+        }
+        if inner.done_day == Some(today) {
+            return None;
+        }
+        if inner.login_day == Some(today) && inner.logins >= MAX_LOGINS_PER_DAY {
+            return None;
+        }
+        if let Some(last) = inner.last_call {
+            if now >= last && now - last < gap {
+                return None;
+            }
+        }
+        // Une horloge qui recule ne bloque rien.
+        if now < inner.retry_at && now >= inner.retry_at - RETRY_MAX_S {
+            return None;
+        }
+        let s = &mut inner.saved;
+        // 1. À l'activation, quelle que soit l'heure : tout l'historique, par tranches, en remontant.
+        if !s.backfill_done {
+            let oldest = today - Days::days(HISTORY_DAYS);
+            let mut until = s
+                .backfill_until
+                .as_deref()
+                .and_then(conso::parse_date)
+                .unwrap_or(today);
+            let mut ranges = Vec::new();
+            while until > oldest {
+                let from = (until - Days::days(CHUNK_DAYS)).max(oldest);
+                ranges.push((from, until));
+                until = from;
+            }
+            if !ranges.is_empty() {
+                return Some(Job {
+                    ranges,
+                    purpose: Purpose::Backfill,
+                });
+            }
+            s.backfill_done = true;
+        }
+        // 2. Le relevé du jour : à l'heure du compte, dans la fenêtre, s'il manque la veille.
+        let (first, _) = conso::slots(&s.point);
+        if minute < first || minute >= conso::WINDOW_END {
+            return None;
+        }
+        if s.day(today - Days::days(1)).is_some() {
+            return None;
+        }
+        let from = s
+            .last_day()
+            .map(|d| d + Days::days(1))
+            .unwrap_or(today)
+            .min(today - Days::days(REFRESH_DAYS))
+            .max(today - Days::days(CHUNK_DAYS));
+        Some(Job {
+            ranges: vec![(from, today)],
+            purpose: Purpose::Refresh,
+        })
+    }
+
+    /// Un relevé s'il est temps. Bloquant. `true` : une connexion est partie. Ne panique jamais.
+    fn poll(&self, now: f64, local: NaiveDateTime) -> bool {
+        let _one_at_a_time = match self.poll_lock.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return false,
+        };
+        let today = local.date();
+        let minute = local.hour() * 60 + local.minute();
+        let (job, account, generation) = {
+            let mut inner = self.lock();
+            let done_before = inner.saved.backfill_done;
+            let job = Self::next_job(&mut inner, today, minute, now, self.api.min_gap_s());
+            if inner.saved.backfill_done != done_before {
+                self.save(&inner);
+            }
+            let (Some(job), Some(account)) = (job, inner.account.clone()) else {
+                return false;
+            };
+            inner.last_call = Some(now);
+            if inner.login_day != Some(today) {
+                inner.login_day = Some(today);
+                inner.logins = 0;
+            }
+            inner.logins = inner.logins.saturating_add(1);
+            (job, account, inner.generation)
+        };
+        let pce = (!account.pce.is_empty()).then_some(account.pce.as_str());
+        let result = self
+            .api
+            .fetch(&account.login, &account.password, pce, &job.ranges);
+        self.record(generation, &account, &job, result, now, today);
+        true
+    }
+
+    /// Note le résultat d'une session partie à la génération `generation` (jeté si les réglages ont
+    /// changé entre-temps).
+    fn record(
+        &self,
+        generation: u64,
+        account: &Account,
+        job: &Job,
+        result: Result<Fetched, FetchError>,
+        now: f64,
+        today: NaiveDate,
+    ) {
+        let mut inner = self.lock();
+        if inner.generation != generation || inner.account.as_ref() != Some(account) {
+            return;
+        }
+        let before = inner.health;
+        // L'erreur qui arrête la session (connexion ou relevé), et si tout est arrivé.
+        let mut error = None;
+        match result {
+            Err(e) => error = Some(e),
+            Ok(fetched) => {
+                for (body, (from, _)) in fetched.bodies.into_iter().zip(&job.ranges) {
+                    let body = match body {
+                        Ok(b) => b,
+                        Err(e) => {
+                            error = Some(e);
+                            break;
+                        }
+                    };
+                    let Some(days) = parse_informatives(&body, &fetched.pce) else {
+                        error = Some(FetchError::Unexpected);
+                        break;
+                    };
+                    let kwh: Vec<_> = days.iter().map(|d| (d.date, d.kwh)).collect();
+                    let m3: Vec<_> = days.iter().filter_map(|d| Some((d.date, d.m3?))).collect();
+                    inner.saved.merge_daily(&kwh, today);
+                    inner.saved.merge_volume(&m3, today);
+                    inner.saved.last_ok = Some(now);
+                    inner.health = Health::Ok;
+                    inner.failures = 0;
+                    if job.purpose == Purpose::Backfill {
+                        if days.is_empty() && !inner.saved.daily.is_empty() {
+                            // Plus rien avant : l'historique de GRDF s'arrête là.
+                            inner.saved.backfill_done = true;
+                            break;
+                        }
+                        inner.saved.backfill_until = Some(from.format("%Y-%m-%d").to_string());
+                    }
+                }
+            }
+        }
+        match error {
+            None => {
+                if job.purpose == Purpose::Backfill {
+                    inner.saved.backfill_done = true;
+                }
+                inner.done_day = Some(today);
+            }
+            Some(e) => match Block::of(e) {
+                Some(block) => {
+                    inner.health = Health::Blocked(block);
+                    inner.saved.rejected = Some(account.fingerprint(block));
+                    inner.saved.blocked = Some(block.key().to_string());
+                }
+                None => match e {
+                    FetchError::Busy | FetchError::Unreachable => {
+                        inner.failures = inner.failures.saturating_add(1);
+                        inner.retry_at = now + backoff(inner.failures);
+                        inner.health = Health::Offline;
+                    }
+                    FetchError::BadRequest if job.purpose == Purpose::Backfill => {
+                        // Avant la mise en service du compteur : la reprise s'arrête là.
+                        inner.saved.backfill_done = true;
+                        inner.done_day = Some(today);
+                    }
+                    _ => {
+                        // Rejouer ne changerait rien aujourd'hui.
+                        inner.health = Health::BadReply;
+                        inner.done_day = Some(today);
+                    }
+                },
+            },
+        }
+        self.save(&inner);
+        // Une ligne au journal seulement quand l'état change (jamais l'identifiant, le PCE, le
+        // mot de passe ni une réponse de GRDF).
+        if inner.health != before {
+            match inner.health {
+                Health::Ok => log::info!("gazpar : relevés reçus de GRDF"),
+                Health::Offline => log::warn!(
+                    "gazpar : GRDF ne répond pas, nouvel essai dans {} s (au plus {MAX_LOGINS_PER_DAY} connexions par jour)",
+                    backoff(inner.failures) as u64
+                ),
+                Health::BadReply => log::warn!(
+                    "gazpar : réponse inattendue de GRDF (page de connexion changée ?), nouvel essai demain"
+                ),
+                Health::Blocked(Block::Rejected) => log::warn!(
+                    "gazpar : identifiant ou mot de passe refusés par GRDF, plus aucun appel tant qu'ils ne changent pas"
+                ),
+                Health::Blocked(Block::Verification) => log::warn!(
+                    "gazpar : GRDF demande un CAPTCHA ou une vérification, plus aucun appel tant que les identifiants ne changent pas"
+                ),
+                Health::Blocked(Block::Pce) => log::warn!(
+                    "gazpar : PCE inconnu de ce compte (ou à choisir), plus aucun appel tant qu'il ne change pas"
+                ),
+                Health::Waiting => {}
+            }
+        }
+    }
+
+    fn state(inner: &Inner, enabled: bool) -> &'static str {
+        if !enabled {
+            "off"
+        } else if inner.account.is_none() {
+            "unconfigured"
+        } else {
+            match inner.health {
+                Health::Waiting => "waiting",
+                Health::Ok => "ok",
+                Health::Offline => "offline",
+                Health::BadReply => "unexpected",
+                Health::Blocked(Block::Rejected) => "rejected",
+                Health::Blocked(Block::Verification) => "verification",
+                Health::Blocked(Block::Pce) => "pce",
+            }
+        }
+    }
+
+    /// Ce que montre `GET /api/energy` (`today` : la date locale du Mac). Rien tant qu'elle est
+    /// éteinte ou sans compte.
+    pub fn gas_at(&self, enabled: bool, today: NaiveDate) -> Gas {
+        let inner = self.lock();
+        let state = Self::state(&inner, enabled);
+        let shown = enabled && inner.account.is_some();
+        let s = &inner.saved;
+        let day = |date: NaiveDate| -> Option<Day> {
+            Some(Day {
+                date: date.format("%Y-%m-%d").to_string(),
+                kwh: s.day(date)?,
+                m3: s.volume_of(date),
+            })
+        };
+        let yesterday = today - Days::days(1);
+        Gas {
+            enabled,
+            state,
+            yesterday: shown.then(|| day(yesterday)).flatten(),
+            latest: shown.then(|| s.last_day().and_then(day)).flatten(),
+            daily: if shown { s.daily.clone() } else { Vec::new() },
+            volume: if shown { s.volume.clone() } else { Vec::new() },
+            last_ok: if shown { s.last_ok } else { None },
+            backfilling: shown && !s.backfill_done,
+        }
+    }
+
+    pub fn gas(&self, enabled: bool) -> Gas {
+        self.gas_at(enabled, chrono::Local::now().date_naive())
+    }
+}
+
+impl Extension for Gazpar {
+    /// Visible de tous les comptes : l'état, la veille, le dernier jour, le nombre de jours connus.
+    /// Ni identifiant, ni mot de passe, ni PCE.
+    fn status(&self, enabled: bool, _config: &Value) -> Value {
+        let g = self.gas(enabled);
+        json!({
+            "state": g.state,
+            "yesterday": g.yesterday,
+            "latest": g.latest,
+            "days": g.daily.len(),
+            "last_ok": g.last_ok,
+            "backfilling": g.backfilling,
+        })
+    }
+
+    fn start(&self, settings: &Settings) {
+        self.apply(settings, false);
+    }
+
+    fn on_change(&self, settings: &Settings, _changes: &Changes) {
+        self.apply(settings, true);
+    }
+
+    fn tick(&self, now: f64, _settings: &Settings) -> bool {
+        self.poll(now, chrono::Local::now().naive_local())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const LOGIN: &str = "personne@exemple.invalid";
+    const PASSWORD_VALUE: &str = "MOT-DE-PASSE-SECRET";
+    const PCE: &str = "01234567890123";
+
+    const PAGE: &str = include_str!("fixtures/gazpar-connexion.html");
+    const IDENTIFY: &str = include_str!("fixtures/gazpar-identify.json");
+    const IDENTIFY_CAPTCHA: &str = include_str!("fixtures/gazpar-identify-captcha.json");
+    const IDENTIFY_CODE: &str = include_str!("fixtures/gazpar-identify-code.json");
+    const ANSWER_OK: &str = include_str!("fixtures/gazpar-answer-ok.json");
+    const ANSWER_REFUSED: &str = include_str!("fixtures/gazpar-answer-refuse.json");
+    const PCE_LIST: &str = include_str!("fixtures/gazpar-pce.json");
+    const INFORMATIVES: &str = include_str!("fixtures/gazpar-informatives.json");
+
+    fn day(s: &str) -> NaiveDate {
+        conso::parse_date(s).unwrap()
+    }
+    fn at(date: &str, h: u32, m: u32) -> NaiveDateTime {
+        day(date).and_hms_opt(h, m, 0).unwrap()
+    }
+    fn secs(t: NaiveDateTime) -> f64 {
+        t.and_utc().timestamp() as f64
+    }
+
+    // ---- analyse ----
+
+    #[test]
+    fn the_state_token_is_read_from_the_login_page() {
+        assert_eq!(
+            state_token(PAGE).as_deref(),
+            Some("02.id.FICTIF-JETON-DETAT-0000")
+        );
+        assert_eq!(state_token("<html>pas de jeton</html>"), None);
+        assert_eq!(state_token(r#""stateToken":"""#), None);
+        assert_eq!(
+            state_token(r#""stateToken":"a\x22b""#),
+            None,
+            "un guillemet échappé"
+        );
+        assert_eq!(state_token(r#""stateToken": "abc def""#), None);
+        assert_eq!(state_token(r#""stateToken":"abc\x2"#), None);
+    }
+
+    #[test]
+    fn the_identify_step_is_classified() {
+        let (handle, href) = read_identify(200, IDENTIFY.as_bytes()).unwrap();
+        assert_eq!(handle, "02.id.FICTIF-ETAT-APRES-IDENTIFIANT");
+        assert_eq!(href, ANSWER_URL);
+        assert_eq!(
+            read_identify(200, IDENTIFY_CAPTCHA.as_bytes()),
+            Err(FetchError::Verification)
+        );
+        assert_eq!(
+            read_identify(200, IDENTIFY_CODE.as_bytes()),
+            Err(FetchError::Verification),
+            "un code par e-mail"
+        );
+        assert_eq!(read_identify(503, b""), Err(FetchError::Busy));
+        assert_eq!(read_identify(429, b"{}"), Err(FetchError::Busy));
+        assert_eq!(read_identify(403, b"{}"), Err(FetchError::Verification));
+        assert_eq!(read_identify(401, b"{}"), Err(FetchError::Rejected));
+        assert_eq!(read_identify(200, b"<html>"), Err(FetchError::Unexpected));
+        assert_eq!(read_identify(200, b"{}"), Err(FetchError::Unexpected));
+        // Sans `stateHandle` au premier niveau, celui du formulaire.
+        let mut v: Value = serde_json::from_str(IDENTIFY).unwrap();
+        v.as_object_mut().unwrap().remove("stateHandle");
+        let body = serde_json::to_vec(&v).unwrap();
+        assert_eq!(
+            read_identify(200, &body).unwrap().0,
+            "02.id.FICTIF-ETAT-APRES-IDENTIFIANT"
+        );
+        // Une adresse hors de GRDF pour le mot de passe n'est jamais suivie.
+        let odd = IDENTIFY.replace(
+            "https://connexion.grdf.fr/idp/idx/challenge/answer",
+            "https://ailleurs.invalid/answer",
+        );
+        assert_eq!(read_identify(200, odd.as_bytes()).unwrap().1, ANSWER_URL);
+        // `"captcha": null` n'est pas un CAPTCHA.
+        let null = IDENTIFY.replacen('{', "{\"captcha\": null,", 1);
+        assert!(read_identify(200, null.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn the_password_step_is_classified() {
+        assert_eq!(
+            read_answer(200, ANSWER_OK.as_bytes()).unwrap(),
+            "https://connexion.grdf.fr/login/token/redirect?stateToken=02.id.FICTIF-ETAT-FINAL"
+        );
+        assert_eq!(
+            read_answer(401, ANSWER_REFUSED.as_bytes()),
+            Err(FetchError::Rejected)
+        );
+        assert_eq!(read_answer(400, b"pas du json"), Err(FetchError::Rejected));
+        assert_eq!(read_answer(502, b""), Err(FetchError::Busy));
+        assert_eq!(
+            read_answer(200, IDENTIFY_CODE.as_bytes()),
+            Err(FetchError::Verification),
+            "une étape de plus demandée"
+        );
+        assert_eq!(
+            read_answer(401, IDENTIFY_CAPTCHA.as_bytes()),
+            Err(FetchError::Verification)
+        );
+        let away = ANSWER_OK.replace(
+            "https://connexion.grdf.fr",
+            "https://grdf.fr.ailleurs.invalid",
+        );
+        assert_eq!(
+            read_answer(200, away.as_bytes()),
+            Err(FetchError::Unexpected)
+        );
+        assert_eq!(read_answer(200, b"{}"), Err(FetchError::Unexpected));
+    }
+
+    #[test]
+    fn api_replies_are_classified() {
+        assert_eq!(read_api(200, b" {\"a\":1}").unwrap(), b" {\"a\":1}");
+        assert_eq!(read_api(200, b"[]").unwrap(), b"[]");
+        assert_eq!(read_api(200, b"<!DOCTYPE html>"), Err(FetchError::Busy));
+        assert_eq!(read_api(400, b"{}"), Err(FetchError::BadRequest));
+        assert_eq!(read_api(403, b"{}"), Err(FetchError::UnknownPce));
+        assert_eq!(read_api(500, b""), Err(FetchError::Busy));
+        assert_eq!(read_api(302, b""), Err(FetchError::Unexpected));
+    }
+
+    #[test]
+    fn the_pce_is_read_and_chosen() {
+        let list = parse_pce_list(PCE_LIST.as_bytes()).unwrap();
+        assert_eq!(list, vec![PCE.to_string()]);
+        assert_eq!(choose_pce(None, &list).unwrap(), PCE);
+        assert_eq!(choose_pce(Some("GI123456"), &list).unwrap(), "GI123456");
+        assert_eq!(choose_pce(None, &[]), Err(FetchError::UnknownPce));
+        let two = vec![PCE.to_string(), "99999999999999".to_string()];
+        assert_eq!(choose_pce(None, &two), Err(FetchError::UnknownPce));
+        assert_eq!(parse_pce_list(b"{}"), None);
+        assert_eq!(
+            parse_pce_list(br#"[{"idObject":"123"},{"x":1},3]"#),
+            Some(vec![])
+        );
+    }
+
+    #[test]
+    fn daily_readings_keep_kwh_and_m3() {
+        let days = parse_informatives(INFORMATIVES.as_bytes(), PCE).unwrap();
+        // « Absence de données », un relevé d'un mois (publié) et 9 000 kWh sont écartés ;
+        // sans `journeeGaziere`, la date de début d'un relevé d'un jour ; « 78,5 » est lu.
+        assert_eq!(
+            days,
+            vec![
+                GasDay {
+                    date: day("2026-12-03"),
+                    kwh: 67.0,
+                    m3: Some(6.0)
+                },
+                GasDay {
+                    date: day("2026-12-05"),
+                    kwh: 89.0,
+                    m3: Some(8.0)
+                },
+                GasDay {
+                    date: day("2026-12-06"),
+                    kwh: 78.5,
+                    m3: Some(7.0)
+                },
+            ]
+        );
+        // Sans énergie, volume × coefficient ; sans volume, l'énergie seule.
+        let derived = br#"{"01234567890123":{"releves":[
+            {"journeeGaziere":"2026-12-01","volumeBrutConsomme":5,"coeffConversion":11.2},
+            {"journeeGaziere":"2026-12-02","energieConsomme":40}]}}"#;
+        assert_eq!(
+            parse_informatives(derived, PCE).unwrap(),
+            vec![
+                GasDay {
+                    date: day("2026-12-01"),
+                    kwh: 56.0,
+                    m3: Some(5.0)
+                },
+                GasDay {
+                    date: day("2026-12-02"),
+                    kwh: 40.0,
+                    m3: None
+                },
+            ]
+        );
+        // Un autre PCE, une forme inconnue : `None` (jamais deviné) ; une liste vide est valide.
+        assert_eq!(
+            parse_informatives(INFORMATIVES.as_bytes(), "99999999999999"),
+            None
+        );
+        for bad in [
+            &b"<html>"[..],
+            b"",
+            b"[]",
+            b"{}",
+            b"null",
+            br#"{"01234567890123":{"releves":3}}"#,
+        ] {
+            assert!(
+                parse_informatives(bad, PCE).is_none(),
+                "{:?}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+        assert_eq!(
+            parse_informatives(br#"{"x":{"idPce":"01234567890123","releves":[]}}"#, PCE),
+            Some(vec![])
+        );
+        let odd = br#"{"01234567890123":{"releves":[3,{"journeeGaziere":"hier","energieConsomme":1},{"journeeGaziere":"2026-12-01","energieConsomme":{"a":1}}]}}"#;
+        assert_eq!(parse_informatives(odd, PCE), Some(vec![]));
+    }
+
+    #[test]
+    fn redirects_stay_at_grdf_over_https() {
+        assert!(allowed("https://monespace.grdf.fr/"));
+        assert!(allowed(
+            "https://connexion.grdf.fr/oauth2/x/v1/authorize?a=1"
+        ));
+        assert!(allowed("https://grdf.fr"));
+        for bad in [
+            "http://monespace.grdf.fr/",
+            "https://monespace.grdf.fr.ailleurs.invalid/",
+            "https://grdf.fr@ailleurs.invalid/",
+            "https://monespace.grdf.fr:8443/",
+            "https://ailleursgrdf.fr/",
+            "https://monespace.grdf.fr/a b",
+            "file:///etc/passwd",
+        ] {
+            assert!(!allowed(bad), "{bad}");
+        }
+        let base = "https://connexion.grdf.fr/oauth2/v1/authorize?x=1";
+        assert_eq!(
+            resolve(base, "/_codexch?code=1").unwrap(),
+            "https://connexion.grdf.fr/_codexch?code=1"
+        );
+        assert_eq!(
+            resolve(base, "https://monespace.grdf.fr/").unwrap(),
+            "https://monespace.grdf.fr/"
+        );
+        assert_eq!(
+            resolve(base, "//monespace.grdf.fr/a").unwrap(),
+            "https://monespace.grdf.fr/a"
+        );
+        assert_eq!(
+            resolve(base, "suite").unwrap(),
+            "https://connexion.grdf.fr/oauth2/v1/suite"
+        );
+        assert_eq!(
+            resolve("https://monespace.grdf.fr", "a").unwrap(),
+            "https://monespace.grdf.fr/a"
+        );
+        assert_eq!(
+            informatives_url(PCE, day("2025-12-08"), day("2026-12-08")).unwrap(),
+            "https://monespace.grdf.fr/api/e-conso/pce/consommation/informatives?dateDebut=2025-12-08&dateFin=2026-12-08&pceList%5B%5D=01234567890123"
+        );
+        assert_eq!(
+            informatives_url("12&x=1", day("2026-01-01"), day("2026-01-02")),
+            None
+        );
+    }
+
+    #[test]
+    fn cookies_go_back_only_where_they_belong() {
+        let mut jar = Jar::default();
+        jar.store(
+            "monespace.grdf.fr",
+            "auth_nonce=abc; Path=/; Secure; HttpOnly",
+        );
+        jar.store("connexion.grdf.fr", "JSESSIONID=s1; Path=/");
+        jar.store("connexion.grdf.fr", "DT=d1; Domain=.grdf.fr; Path=/");
+        jar.store("connexion.grdf.fr", "pirate=1; Domain=ailleurs.invalid");
+        jar.store("connexion.grdf.fr", "vide=; Path=/");
+        jar.set_for_grdf("ln", LOGIN);
+        assert_eq!(
+            jar.header("monespace.grdf.fr").unwrap(),
+            format!("Cookie: auth_nonce=abc; DT=d1; ln={LOGIN}")
+        );
+        assert_eq!(
+            jar.header("connexion.grdf.fr").unwrap(),
+            format!("Cookie: JSESSIONID=s1; DT=d1; ln={LOGIN}")
+        );
+        // Remplacé, puis effacé.
+        jar.store("connexion.grdf.fr", "JSESSIONID=s2");
+        assert!(jar
+            .header("connexion.grdf.fr")
+            .unwrap()
+            .contains("JSESSIONID=s2"));
+        jar.store(
+            "connexion.grdf.fr",
+            "JSESSIONID=x; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+        );
+        jar.store("connexion.grdf.fr", "DT=x; Domain=grdf.fr; Max-Age=0");
+        assert_eq!(
+            jar.header("connexion.grdf.fr").unwrap(),
+            format!("Cookie: ln={LOGIN}")
+        );
+        assert_eq!(jar.header("ailleurs.invalid"), None);
+        // Un identifiant qui casserait l'en-tête ne part pas en cookie.
+        let mut other = Jar::default();
+        other.set_for_grdf("ln", "a;b");
+        assert_eq!(other.header("monespace.grdf.fr"), None);
+    }
+
+    #[test]
+    fn config_is_checked_and_private() {
+        assert_eq!(
+            normalize(&json!({})).unwrap(),
+            json!({"login": "", "pce": ""})
+        );
+        assert_eq!(
+            normalize(&json!({"login": "  a@b.fr ", "pce": "0123 4567 8901 23"})).unwrap(),
+            json!({"login": "a@b.fr", "pce": PCE})
+        );
+        assert_eq!(
+            normalize(&json!({"pce": "gi123456"})).unwrap()["pce"],
+            "GI123456"
+        );
+        for bad in [
+            json!({"pce": "123"}),
+            json!({"pce": "GI12345"}),
+            json!({"login": "a\nb"}),
+            json!({"login": 3}),
+            json!({"autre": 1}),
+            json!("x"),
+        ] {
+            assert!(normalize(&bad).is_err(), "{bad}");
+        }
+        assert_eq!(DESCRIPTOR.private_config, &["login", "pce"]);
+        assert_eq!(DESCRIPTOR.secrets[0].key, PASSWORD);
+        let mut update = super::super::Update {
+            config: Some(json!({"login": "autre@b.fr", "pce": ""})),
+            ..Default::default()
+        };
+        guard_login_change(&mut update, &json!({"login": "a@b.fr", "pce": ""}));
+        assert_eq!(update.secrets.get(PASSWORD), Some(&None));
+        let mut same = super::super::Update {
+            config: Some(json!({"login": "a@b.fr", "pce": PCE})),
+            ..Default::default()
+        };
+        guard_login_change(&mut same, &json!({"login": "a@b.fr", "pce": ""}));
+        assert!(
+            same.secrets.is_empty(),
+            "un autre PCE garde le mot de passe"
+        );
+    }
+
+    // ---- planification ----
+
+    /// Rend, dans l'ordre, les résultats prévus ; la démonstration ensuite. Note chaque session.
+    #[derive(Default)]
+    struct Fake {
+        calls: Mutex<Vec<Vec<(NaiveDate, NaiveDate)>>>,
+        script: Mutex<Vec<Result<Fetched, FetchError>>>,
+        count: AtomicUsize,
+    }
+    impl Fake {
+        fn then(&self, r: Result<Fetched, FetchError>) {
+            self.script.lock().unwrap().push(r);
+        }
+        fn calls(&self) -> Vec<Vec<(NaiveDate, NaiveDate)>> {
+            self.calls.lock().unwrap().clone()
+        }
+        fn n(&self) -> usize {
+            self.count.load(Ordering::SeqCst)
+        }
+    }
+    impl GazparApi for Fake {
+        fn fetch(
+            &self,
+            login: &str,
+            password: &str,
+            pce: Option<&str>,
+            ranges: &[(NaiveDate, NaiveDate)],
+        ) -> Result<Fetched, FetchError> {
+            assert_eq!(login, LOGIN);
+            assert!(password == PASSWORD_VALUE || password == "nouveau");
+            self.count.fetch_add(1, Ordering::SeqCst);
+            self.calls.lock().unwrap().push(ranges.to_vec());
+            let mut script = self.script.lock().unwrap();
+            if script.is_empty() {
+                DemoGazpar.fetch(login, password, pce, ranges)
+            } else {
+                script.remove(0)
+            }
+        }
+    }
+
+    struct Setup {
+        enabled: bool,
+        config: Value,
+        secrets: BTreeMap<String, String>,
+    }
+    impl Setup {
+        fn on() -> Self {
+            let mut secrets = BTreeMap::new();
+            secrets.insert(PASSWORD.to_string(), PASSWORD_VALUE.to_string());
+            Setup {
+                enabled: true,
+                config: json!({ "login": LOGIN, "pce": "" }),
+                secrets,
+            }
+        }
+        fn settings(&self) -> Settings<'_> {
+            Settings::new(self.enabled, &self.config, &self.secrets)
+        }
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ostal-gazpar-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn gazpar(fake: &Arc<Fake>, dir: Option<&Path>) -> Gazpar {
+        let g = Gazpar::new(dir, fake.clone());
+        g.apply(&Setup::on().settings(), true);
+        g
+    }
+
+    /// Joue les tours toutes les 30 s de `from` jusqu'à `until`, rend le nombre de connexions.
+    fn run(g: &Gazpar, from: NaiveDateTime, until: NaiveDateTime) -> usize {
+        let mut t = from;
+        let mut n = 0;
+        while t <= until {
+            n += usize::from(g.poll(secs(t), t));
+            t += Days::seconds(30);
+        }
+        n
+    }
+
+    fn slot(g: &Gazpar, date: &str) -> NaiveDateTime {
+        let (first, _) = conso::slots(&g.lock().saved.point);
+        at(date, first / 60, first % 60)
+    }
+
+    #[test]
+    fn nothing_is_called_while_off_or_incomplete() {
+        let fake = Arc::new(Fake::default());
+        let g = Gazpar::new(None, fake.clone());
+        let mut s = Setup::on();
+        s.enabled = false;
+        g.apply(&s.settings(), true);
+        assert_eq!(run(&g, at("2026-12-07", 6, 0), at("2026-12-07", 10, 0)), 0);
+        let mut s = Setup::on();
+        s.secrets.clear();
+        g.apply(&s.settings(), true);
+        assert_eq!(run(&g, at("2026-12-07", 6, 0), at("2026-12-07", 10, 0)), 0);
+        let mut s = Setup::on();
+        s.config = json!({"login": ""});
+        g.apply(&s.settings(), true);
+        assert_eq!(run(&g, at("2026-12-07", 6, 0), at("2026-12-07", 10, 0)), 0);
+        assert_eq!(fake.n(), 0);
+        assert_eq!(g.gas_at(false, day("2026-12-07")).state, "off");
+        assert_eq!(g.gas_at(true, day("2026-12-07")).state, "unconfigured");
+    }
+
+    #[test]
+    fn activation_takes_three_years_by_chunks_in_one_login_then_once_a_day() {
+        let fake = Arc::new(Fake::default());
+        let g = gazpar(&fake, None);
+        let start = at("2026-12-07", 23, 15);
+        assert!(g.poll(secs(start), start), "à l'activation, même à 23 h");
+        let calls = fake.calls();
+        assert_eq!(calls.len(), 1, "une seule connexion pour toute la reprise");
+        assert_eq!(
+            calls[0],
+            vec![
+                (day("2025-12-07"), day("2026-12-07")),
+                (day("2024-12-07"), day("2025-12-07")),
+                (day("2023-12-08"), day("2024-12-07")),
+            ],
+            "des tranches de 365 jours, jointives, en remontant, 1 095 jours au plus"
+        );
+        let e = g.gas_at(true, day("2026-12-07"));
+        assert_eq!(e.state, "ok");
+        assert!(!e.backfilling);
+        assert!(e.daily.len() > 1000 && e.daily.len() <= conso::DAILY_MAX);
+        assert_eq!(e.daily.len(), e.volume.len());
+        assert_eq!(e.yesterday.as_ref().unwrap().date, "2026-12-06");
+        assert_eq!(e.latest, e.yesterday);
+        assert!(e.yesterday.unwrap().m3.is_some());
+        // Rien de plus ce soir : la veille est là.
+        assert_eq!(run(&g, start, at("2026-12-07", 23, 59)), 0);
+        // Le lendemain, un relevé à l'heure du compte, la dernière semaine.
+        let s = slot(&g, "2026-12-08");
+        assert_eq!(run(&g, at("2026-12-08", 0, 0), s - Days::seconds(30)), 0);
+        assert_eq!(run(&g, s, at("2026-12-08", 23, 59)), 1);
+        assert_eq!(
+            fake.calls()[1],
+            vec![(day("2026-12-01"), day("2026-12-08"))]
+        );
+    }
+
+    /// Un compte dont l'historique est déjà repris.
+    fn caught_up(fake: &Arc<Fake>, dir: Option<&Path>, today: &str) -> Gazpar {
+        let g = Gazpar::new(dir, fake.clone());
+        g.apply(&Setup::on().settings(), true);
+        {
+            let mut inner = g.lock();
+            inner.saved.backfill_done = true;
+            let t = day(today);
+            let days: Vec<_> = (3..30).map(|k| (t - Days::days(k), 50.0)).collect();
+            inner.saved.merge_daily(&days, t);
+        }
+        g
+    }
+
+    fn empty() -> Result<Fetched, FetchError> {
+        Ok(Fetched {
+            pce: PCE.into(),
+            bodies: vec![Ok(format!(r#"{{"{PCE}":{{"releves":[]}}}}"#).into_bytes())],
+        })
+    }
+
+    #[test]
+    fn one_daily_login_even_when_grdf_is_late() {
+        let fake = Arc::new(Fake::default());
+        let g = caught_up(&fake, None, "2026-12-07");
+        // GRDF n'a pas encore la veille (24 à 48 h de retard) : une connexion, pas de second essai.
+        fake.then(empty());
+        assert_eq!(run(&g, at("2026-12-07", 0, 0), at("2026-12-07", 23, 59)), 1);
+        let e = g.gas_at(true, day("2026-12-07"));
+        assert_eq!(e.state, "ok");
+        assert_eq!(e.yesterday, None);
+        assert_eq!(
+            e.latest.unwrap().date,
+            "2026-12-04",
+            "le dernier jour relevé"
+        );
+        // Le lendemain, la fenêtre glissante reprend les jours manquants.
+        assert_eq!(run(&g, at("2026-12-08", 0, 0), at("2026-12-08", 23, 59)), 1);
+        assert_eq!(
+            fake.calls()[1],
+            vec![(day("2026-12-01"), day("2026-12-08"))]
+        );
+        assert!(g.gas_at(true, day("2026-12-08")).yesterday.is_some());
+    }
+
+    #[test]
+    fn busy_grdf_is_retried_twice_spaced_then_left_for_tomorrow() {
+        let fake = Arc::new(Fake::default());
+        let g = caught_up(&fake, None, "2026-12-07");
+        for _ in 0..10 {
+            fake.then(Err(FetchError::Busy));
+        }
+        let n = run(&g, at("2026-12-07", 0, 0), at("2026-12-07", 23, 59));
+        assert_eq!(
+            n, MAX_LOGINS_PER_DAY as usize,
+            "3 connexions par jour au plus"
+        );
+        assert_eq!(g.gas_at(true, day("2026-12-07")).state, "offline");
+        // Une page HTML au lieu des données (session perdue) : de même.
+        let fake = Arc::new(Fake::default());
+        let g = caught_up(&fake, None, "2026-12-07");
+        fake.then(Ok(Fetched {
+            pce: PCE.into(),
+            bodies: vec![Err(FetchError::Busy)],
+        }));
+        let s = slot(&g, "2026-12-07");
+        assert!(g.poll(secs(s), s));
+        // Pas avant 10 minutes.
+        assert_eq!(run(&g, s + Days::seconds(30), s + Days::seconds(570)), 0);
+        assert_eq!(run(&g, s + Days::seconds(600), s + Days::seconds(630)), 1);
+        assert_eq!(g.gas_at(true, day("2026-12-07")).state, "ok");
+    }
+
+    #[test]
+    fn refused_credentials_or_a_captcha_stop_every_call_until_they_change() {
+        for (error, state) in [
+            (FetchError::Rejected, "rejected"),
+            (FetchError::Verification, "verification"),
+        ] {
+            let dir = temp(state);
+            let fake = Arc::new(Fake::default());
+            let g = gazpar(&fake, Some(&dir));
+            fake.then(Err(error));
+            let t = at("2026-12-07", 8, 0);
+            assert!(g.poll(secs(t), t));
+            assert_eq!(g.gas_at(true, day("2026-12-07")).state, state);
+            assert_eq!(run(&g, t, at("2026-12-09", 10, 0)), 0);
+            // Au redémarrage, rien ; le fichier n'a ni identifiant ni mot de passe.
+            let file = std::fs::read_to_string(dir.join(STATE_FILE)).unwrap();
+            assert!(!file.contains(LOGIN) && !file.contains("SECRET"), "{file}");
+            let again = Gazpar::new(Some(&dir), fake.clone());
+            again.apply(&Setup::on().settings(), false);
+            assert_eq!(again.gas_at(true, day("2026-12-09")).state, state);
+            assert_eq!(
+                run(&again, at("2026-12-09", 6, 0), at("2026-12-09", 10, 0)),
+                0
+            );
+            // Un autre PCE ne suffit pas…
+            let mut s = Setup::on();
+            s.config = json!({"login": LOGIN, "pce": PCE});
+            again.apply(&s.settings(), true);
+            assert_eq!(again.gas_at(true, day("2026-12-09")).state, state);
+            assert_eq!(
+                run(&again, at("2026-12-09", 6, 0), at("2026-12-09", 10, 0)),
+                0
+            );
+            // … un autre mot de passe, si.
+            let mut s = Setup::on();
+            s.secrets.insert(PASSWORD.into(), "nouveau".into());
+            again.apply(&s.settings(), true);
+            assert_eq!(again.gas_at(true, day("2026-12-09")).state, "waiting");
+            assert!(again.lock().saved.rejected.is_none());
+            assert_eq!(fake.n(), 1);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn an_unknown_pce_stops_until_the_pce_changes() {
+        let fake = Arc::new(Fake::default());
+        let g = gazpar(&fake, None);
+        fake.then(Err(FetchError::UnknownPce));
+        let t = at("2026-12-07", 8, 0);
+        assert!(g.poll(secs(t), t));
+        assert_eq!(g.gas_at(true, day("2026-12-07")).state, "pce");
+        assert_eq!(run(&g, t, at("2026-12-08", 10, 0)), 0);
+        let mut s = Setup::on();
+        s.config = json!({"login": LOGIN, "pce": PCE});
+        g.apply(&s.settings(), true);
+        assert_eq!(g.gas_at(true, day("2026-12-08")).state, "waiting");
+        assert_eq!(run(&g, at("2026-12-08", 12, 0), at("2026-12-08", 12, 0)), 1);
+    }
+
+    #[test]
+    fn an_unexpected_reply_waits_for_tomorrow_without_replay() {
+        let fake = Arc::new(Fake::default());
+        let g = gazpar(&fake, None);
+        fake.then(Err(FetchError::Unexpected));
+        assert_eq!(
+            run(&g, at("2026-12-07", 12, 0), at("2026-12-07", 23, 59)),
+            1
+        );
+        let e = g.gas_at(true, day("2026-12-07"));
+        assert_eq!(e.state, "unexpected");
+        assert!(e.backfilling, "la reprise reprendra demain");
+        assert_eq!(run(&g, at("2026-12-08", 0, 0), at("2026-12-08", 0, 0)), 1);
+        assert_eq!(g.gas_at(true, day("2026-12-08")).state, "ok");
+    }
+
+    #[test]
+    fn backfill_keeps_its_progress_and_stops_at_the_start_of_the_history() {
+        let fake = Arc::new(Fake::default());
+        let g = gazpar(&fake, None);
+        // La première tranche arrive, la deuxième est vide : l'historique s'arrête là.
+        let first = DemoGazpar
+            .fetch(
+                LOGIN,
+                "",
+                Some(PCE),
+                &[(day("2025-12-07"), day("2026-12-07"))],
+            )
+            .unwrap();
+        let mut bodies = first.bodies;
+        bodies.push(empty().unwrap().bodies.remove(0));
+        fake.then(Ok(Fetched {
+            pce: PCE.into(),
+            bodies,
+        }));
+        let t = at("2026-12-07", 12, 0);
+        assert!(g.poll(secs(t), t));
+        assert!(!g.gas_at(true, day("2026-12-07")).backfilling);
+        // Une erreur au milieu : la tranche reçue est gardée, la suite reprend là.
+        let fake = Arc::new(Fake::default());
+        let g = gazpar(&fake, None);
+        let mut ok = DemoGazpar
+            .fetch(
+                LOGIN,
+                "",
+                Some(PCE),
+                &[(day("2025-12-07"), day("2026-12-07"))],
+            )
+            .unwrap();
+        ok.bodies.push(Err(FetchError::Busy));
+        fake.then(Ok(ok));
+        assert!(g.poll(secs(t), t));
+        assert_eq!(g.lock().saved.backfill_until.as_deref(), Some("2025-12-07"));
+        let t = t + Days::minutes(10);
+        assert!(g.poll(secs(t), t));
+        assert_eq!(fake.calls()[1][0], (day("2024-12-07"), day("2025-12-07")));
+        assert!(!g.gas_at(true, day("2026-12-07")).backfilling);
+    }
+
+    #[test]
+    fn series_survive_a_restart_and_unlinking_forgets_them() {
+        let dir = temp("restart");
+        let fake = Arc::new(Fake::default());
+        let g = gazpar(&fake, Some(&dir));
+        let t = at("2026-12-07", 12, 0);
+        assert!(g.poll(secs(t), t));
+        let before = g.gas_at(true, day("2026-12-07"));
+        assert!(!before.daily.is_empty());
+        let again = Gazpar::new(Some(&dir), fake.clone());
+        again.apply(&Setup::on().settings(), false);
+        let after = again.gas_at(true, day("2026-12-07"));
+        assert_eq!(
+            (after.daily, after.volume),
+            (before.daily.clone(), before.volume)
+        );
+        let mut off = Setup::on();
+        off.enabled = false;
+        again.apply(&off.settings(), true);
+        assert!(again.gas_at(false, day("2026-12-07")).daily.is_empty());
+        assert!(dir.join(STATE_FILE).exists());
+        again.forget();
+        let mut none = Setup::on();
+        none.config = json!({"login": ""});
+        none.secrets.clear();
+        none.enabled = false;
+        again.apply(&none.settings(), true);
+        assert!(!dir.join(STATE_FILE).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_result_in_flight_is_dropped_when_the_settings_change() {
+        let fake = Arc::new(Fake::default());
+        let g = gazpar(&fake, None);
+        let generation = g.lock().generation;
+        let account = g.lock().account.clone().unwrap();
+        let mut off = Setup::on();
+        off.enabled = false;
+        g.apply(&off.settings(), true);
+        let job = Job {
+            ranges: vec![(day("2026-12-01"), day("2026-12-07"))],
+            purpose: Purpose::Refresh,
+        };
+        let r = DemoGazpar.fetch(LOGIN, "", None, &job.ranges);
+        g.record(generation, &account, &job, r, 1.0, day("2026-12-07"));
+        assert!(g.lock().saved.daily.is_empty());
+    }
+
+    #[test]
+    fn neither_debug_nor_status_shows_the_account() {
+        let fake = Arc::new(Fake::default());
+        let g = Gazpar::new(None, fake.clone());
+        let mut s = Setup::on();
+        s.config = json!({"login": LOGIN, "pce": PCE});
+        g.apply(&s.settings(), true);
+        let t = at("2026-12-07", 12, 0);
+        assert!(g.poll(secs(t), t));
+        let debug = format!("{:?}", g.lock());
+        let status = g
+            .status(true, &json!({"login": LOGIN, "pce": PCE}))
+            .to_string();
+        let gas = serde_json::to_string(&g.gas(true)).unwrap();
+        for text in [debug, status, gas] {
+            assert!(
+                !text.contains(LOGIN) && !text.contains("SECRET") && !text.contains(PCE),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_demo_is_plausible_and_parses() {
+        let r = DemoGazpar
+            .fetch("", "", None, &[(day("2026-01-01"), day("2026-12-31"))])
+            .unwrap();
+        let days = parse_informatives(r.bodies[0].as_ref().unwrap(), &r.pce).unwrap();
+        assert_eq!(days.len(), 364);
+        assert!(
+            days.iter()
+                .all(|d| (5.0..=150.0).contains(&d.kwh) && d.m3.is_some()),
+            "{days:?}"
+        );
+        let jan = days[10].kwh;
+        let jul = days[190].kwh;
+        assert!(jan > 3.0 * jul, "plus en hiver : {jan} / {jul}");
+        // Un compte mal réglé ne part jamais chez GRDF.
+        assert!(CurlGazpar.fetch("", "x", None, &[]).is_err());
+        assert!(CurlGazpar.fetch("a@b.fr", "x", Some("12"), &[]).is_err());
+    }
+}

@@ -1,0 +1,25 @@
+{
+  "version": "1.0.0",
+  "stateHandle": "02.id.FICTIF-ETAT-CODE",
+  "intent": "LOGIN",
+  "remediation": {
+    "type": "array",
+    "value": [
+      {
+        "rel": ["create-form"],
+        "name": "challenge-authenticator",
+        "relatesTo": ["$.currentAuthenticatorEnrollment"],
+        "href": "https://connexion.grdf.fr/idp/idx/challenge/answer",
+        "method": "POST",
+        "value": [
+          {"name": "credentials", "type": "object", "form": {"value": [{"name": "passcode", "label": "Saisissez le code"}]}, "required": true},
+          {"name": "stateHandle", "required": true, "value": "02.id.FICTIF-ETAT-CODE", "visible": false}
+        ]
+      }
+    ]
+  },
+  "currentAuthenticatorEnrollment": {
+    "type": "object",
+    "value": {"type": "email", "key": "okta_email", "displayName": "Email", "methods": [{"type": "email"}]}
+  }
+}
