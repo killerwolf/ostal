@@ -368,7 +368,7 @@ function seedOutside(scenario, nowMs) {
 // hors des scénarios d'énergie. Comme le vrai serveur : seulement le mode, jamais qui.
 function modeHistory(scenario, nowMs, since) {
   const oldest = mockDay(nowMs, 183).key;
-  const from = /^\d{4}-\d{2}-\d{2}$/.test(since ?? "") && since > oldest ? since : oldest;
+  const from = /^\d{4}-\d{2}-\d{2}$/.test(since ?? "") ? (since > oldest ? since : oldest) : mockDay(nowMs, 29).key;
   const known = ENERGY_SCENARIOS.has(scenario);
   const intervals = [];
   const daily = [];

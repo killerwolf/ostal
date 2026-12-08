@@ -847,10 +847,11 @@ impl Weather {
                 inner.daily = Daily::new(place);
             }
             let d = &inner.daily;
-            let wait = if d.failed {
-                ARCHIVE_RETRY_S
-            } else if d.backfill_done {
+            // Après la reprise, une tranche de trous par jour au plus, même après un échec.
+            let wait = if d.backfill_done {
                 GAP_EVERY_S
+            } else if d.failed {
+                ARCHIVE_RETRY_S
             } else {
                 0.0
             };
@@ -1383,6 +1384,22 @@ mod tests {
         }
         let calls = down.archives.load(Ordering::SeqCst);
         assert!(calls <= 26, "{calls}");
+        // Reprise finie, puis l'archive tombe : au plus une tranche de trous par jour (50 heures ici).
+        let later = Arc::new(Fake::default());
+        later.archive_mode.store(1, Ordering::SeqCst);
+        let w = Weather::new(None, later.clone());
+        w.reset(true, Some(&lyon()));
+        for k in 0..6 {
+            w.poll(NOW + POLL_EVERY_S * f64::from(k), true, Some(&lyon()));
+        }
+        assert!(w.lock().daily.backfill_done);
+        let before = later.archives.load(Ordering::SeqCst);
+        later.archive_mode.store(2, Ordering::SeqCst);
+        for k in 6..206 {
+            w.poll(NOW + POLL_EVERY_S * f64::from(k), true, Some(&lyon()));
+        }
+        let extra = later.archives.load(Ordering::SeqCst) - before;
+        assert!(extra <= 3, "{extra}");
         // Un relevé raté n'appelle pas l'archive ; éteinte, rien du tout.
         let off = Arc::new(Fake::default());
         off.offline.store(true, Ordering::SeqCst);

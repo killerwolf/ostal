@@ -341,7 +341,8 @@ impl WifiWatcher {
 }
 
 /// Le fil des extensions : à chaque réveil, chaque extension active relève si c'est l'heure. Il
-/// s'arrête dans la seconde qui suit la demande (sauf pendant un appel réseau, au plus 10 s).
+/// s'arrête dans la seconde qui suit la demande (sauf pendant les appels réseau d'un tour : au plus 10 s
+/// chacun, deux de suite pour la météo quand une tranche de son archive suit le relevé).
 pub struct ExtensionsWatcher {
     stop: Arc<AtomicBool>,
     thread: JoinHandle<()>,
