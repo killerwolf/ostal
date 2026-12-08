@@ -122,6 +122,13 @@ fn a_failed_save_leaves_the_cameras_unchanged() {
     assert!(hub.delete_camera(id).is_err());
     assert_eq!(hub.cameras().len(), 1);
     assert_eq!(hub.cameras()[0].name, "Garage");
+    // Aucun état complet (instantané ou nouvel abonné) ne contient la caméra refusée.
+    let fresh = hub.current_snapshot();
+    assert_eq!(fresh.cameras.len(), 1);
+    assert_eq!(fresh.cameras[0].name, "Garage");
+    let joined = hub.subscribe();
+    assert!(!joined.snapshot.contains("Jardin") && !joined.snapshot.contains("Renommée"));
+    assert!(joined.snapshot.contains("Garage"));
     assert!(
         drain(&mut sub).is_empty(),
         "rien n'est diffusé si rien n'a changé"

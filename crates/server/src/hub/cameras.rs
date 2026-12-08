@@ -63,11 +63,11 @@ impl Hub {
 
     pub fn add_camera(&self, draft: &CameraDraft) -> Result<u64, CameraError> {
         let _write = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut st = self.lock();
-        let backup = st.cameras.clone();
+        let st = self.lock();
+        let mut book = st.cameras.clone();
         let taken = self.device_ids_taken(&st);
-        let id = st.cameras.add_avoiding(draft, &taken)?;
-        drop(self.commit_cameras(st, backup)?);
+        let id = book.add_avoiding(draft, &taken)?;
+        drop(self.commit_cameras(st, book)?);
         self.wake_cameras(Wake::Camera(id));
         self.detection().wake();
         log::info!("caméra ajoutée : {id:#x}");
@@ -76,10 +76,10 @@ impl Hub {
 
     pub fn update_camera(&self, id: u64, draft: &CameraDraft) -> Result<(), CameraError> {
         let _write = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut st = self.lock();
-        let backup = st.cameras.clone();
-        st.cameras.update(id, draft)?;
-        drop(self.commit_cameras(st, backup)?);
+        let st = self.lock();
+        let mut book = st.cameras.clone();
+        book.update(id, draft)?;
+        drop(self.commit_cameras(st, book)?);
         self.wake_cameras(Wake::Camera(id));
         self.detection().wake();
         log::info!("caméra modifiée : {id:#x}");
@@ -95,10 +95,10 @@ impl Hub {
     /// `write_lock`.
     pub fn delete_camera(&self, id: u64) -> Result<(), CameraError> {
         let _write = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut st = self.lock();
-        let backup = st.cameras.clone();
-        st.cameras.remove(id)?;
-        let mut st = self.commit_cameras(st, backup)?;
+        let st = self.lock();
+        let mut book = st.cameras.clone();
+        book.remove(id)?;
+        let mut st = self.commit_cameras(st, book)?;
         // --- Emplacement du plan (#6) ---
         if st.plan.remove_camera(id) {
             // Diffusé même si l'écriture échoue : la mémoire fait foi, comme pour tout le plan.
@@ -111,35 +111,35 @@ impl Hub {
         Ok(())
     }
 
-    /// Enregistre `cameras.json` et diffuse la liste. Si l'enregistrement échoue, la modification
-    /// est annulée (`backup`) : la fenêtre du serveur ne doit pas montrer une caméra qui
-    /// n'existera plus au prochain lancement. Appelé avec `write_lock` pris.
+    /// Enregistre `book` dans `cameras.json`, puis le met en place et diffuse la liste. Si
+    /// l'enregistrement échoue, rien n'a changé ni en mémoire ni chez les clients : la fenêtre du
+    /// serveur ne montre jamais une caméra qui n'existera plus au prochain lancement. Appelé avec
+    /// `write_lock` pris.
     ///
-    /// L'écriture (fsync) se fait **sans** le verrou de l'état (comme `Hub::change_mode_with`) :
-    /// le garde est rendu, puis repris pour diffuser ou annuler, et rendu à l'appelant. Personne
-    /// d'autre ne touche aux caméras entre-temps (`write_lock`) ; la diffusion, elle, n'a lieu
-    /// qu'après l'écriture réussie.
+    /// Même schéma que `Hub::change_mode_with` : `book` est une copie modifiée, l'écriture (fsync)
+    /// se fait **sans** le verrou de l'état, puis le verrou est repris pour remplacer la mémoire et
+    /// diffuser. Personne d'autre ne modifie le carnet entre-temps (tous ses écrivains tiennent
+    /// `write_lock`, `record_camera_probe` compris) ; les lecteurs voient l'ancienne liste jusqu'à
+    /// ce que l'écriture ait réussi. Rend le garde de l'état.
     fn commit_cameras<'a>(
         &'a self,
-        mut st: MutexGuard<'a, HubState>,
-        backup: CameraBook,
+        st: MutexGuard<'a, HubState>,
+        book: CameraBook,
     ) -> Result<MutexGuard<'a, HubState>, CameraError> {
-        if self.demo {
-            self.publish_cameras(&mut st);
-            return Ok(st);
-        }
-        let stored = st.cameras.cameras().to_vec();
-        drop(st);
-        let saved = cameras::save(&self.data_dir, &stored);
-        let mut st = self.lock();
-        if let Err(e) = saved {
-            log::error!("enregistrement des caméras : {e:#}");
-            st.cameras = backup;
-            return Err(CameraError(
-                "Les caméras n'ont pas pu être enregistrées (droits ou espace disque) : rien n'a changé."
-                    .into(),
-            ));
-        }
+        let mut st = if self.demo {
+            st
+        } else {
+            drop(st);
+            if let Err(e) = cameras::save(&self.data_dir, book.cameras()) {
+                log::error!("enregistrement des caméras : {e:#}");
+                return Err(CameraError(
+                    "Les caméras n'ont pas pu être enregistrées (droits ou espace disque) : rien n'a changé."
+                        .into(),
+                ));
+            }
+            self.lock()
+        };
+        st.cameras = book;
         self.publish_cameras(&mut st);
         Ok(st)
     }
