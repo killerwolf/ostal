@@ -8,6 +8,22 @@ pub const NAL_IDR: u8 = 5;
 pub const NAL_SPS: u8 = 7;
 pub const NAL_PPS: u8 = 8;
 
+/// Taille minimale d'un SPS : l'en-tête de NAL, puis le profil, la compatibilité et le niveau, que
+/// l'enregistrement `avcC` recopie.
+pub const MIN_SPS_LEN: usize = 4;
+/// Taille minimale d'un PPS : l'en-tête de NAL et au moins un octet de contenu.
+pub const MIN_PPS_LEN: usize = 2;
+
+/// Un SPS et un PPS assez longs pour un `avcC` et pour le décodeur, et du bon type.
+fn valid_parameter_sets(sps: &[u8], pps: &[u8]) -> bool {
+    sps.len() >= MIN_SPS_LEN
+        && pps.len() >= MIN_PPS_LEN
+        && sps.len() <= usize::from(u16::MAX)
+        && pps.len() <= usize::from(u16::MAX)
+        && nal_type(sps) == NAL_SPS
+        && nal_type(pps) == NAL_PPS
+}
+
 /// Les jeux de paramètres d'un flux (NAL complètes, en-tête compris, sans longueur).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ParameterSets {
@@ -69,10 +85,7 @@ pub fn parse_avcc(record: &[u8]) -> Result<ParameterSets, NalError> {
         at += 2 + len;
     }
     match (sps, pps) {
-        (Some(sps), Some(pps))
-            if sps.first().is_some_and(|b| b & 0x1f == NAL_SPS)
-                && pps.first().is_some_and(|b| b & 0x1f == NAL_PPS) =>
-        {
+        (Some(sps), Some(pps)) if valid_parameter_sets(&sps, &pps) => {
             Ok(ParameterSets { sps, pps })
         }
         _ => Err(NalError::BadConfig),
@@ -125,7 +138,8 @@ pub struct Sample {
     pub idr: bool,
 }
 
-/// Valide une image AVCC et la sépare de ses jeux de paramètres.
+/// Valide une image AVCC et la sépare de ses jeux de paramètres. Un SPS ou un PPS trop court fait
+/// refuser l'image : il ne doit atteindre ni l'`avcC` d'un clip ni le décodeur.
 pub fn prepare_sample(data: &[u8]) -> Result<Sample, NalError> {
     let nals = split_avcc(data)?;
     let mut sps = None;
@@ -135,9 +149,15 @@ pub fn prepare_sample(data: &[u8]) -> Result<Sample, NalError> {
     for nal in nals {
         match nal_type(nal) {
             NAL_SPS => {
+                if nal.len() < MIN_SPS_LEN {
+                    return Err(NalError::BadHeader);
+                }
                 sps.get_or_insert(nal.to_vec());
             }
             NAL_PPS => {
+                if nal.len() < MIN_PPS_LEN {
+                    return Err(NalError::BadHeader);
+                }
                 pps.get_or_insert(nal.to_vec());
             }
             kind => {
@@ -191,15 +211,19 @@ pub fn annex_b_to_avcc_frames(data: &[u8]) -> Vec<Vec<u8>> {
     frames
 }
 
-/// Un `avcC` à partir d'un SPS et d'un PPS.
-pub fn build_avcc(sps: &[u8], pps: &[u8]) -> Vec<u8> {
+/// Un `avcC` à partir d'un SPS et d'un PPS. Refuse des jeux de paramètres trop courts, trop longs
+/// ou du mauvais type plutôt que de paniquer.
+pub fn build_avcc(sps: &[u8], pps: &[u8]) -> Result<Vec<u8>, NalError> {
+    if !valid_parameter_sets(sps, pps) {
+        return Err(NalError::BadConfig);
+    }
     let mut out = vec![1, sps[1], sps[2], sps[3], 0xff, 0xe1];
     out.extend_from_slice(&(sps.len() as u16).to_be_bytes());
     out.extend_from_slice(sps);
     out.push(1);
     out.extend_from_slice(&(pps.len() as u16).to_be_bytes());
     out.extend_from_slice(pps);
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -220,7 +244,7 @@ mod tests {
 
     #[test]
     fn avcc_record_gives_the_parameter_sets() {
-        let record = build_avcc(&SPS, &PPS);
+        let record = build_avcc(&SPS, &PPS).unwrap();
         assert_eq!(
             parse_avcc(&record),
             Ok(ParameterSets {
@@ -232,7 +256,7 @@ mod tests {
 
     #[test]
     fn a_bad_avcc_record_is_refused() {
-        let good = build_avcc(&SPS, &PPS);
+        let good = build_avcc(&SPS, &PPS).unwrap();
         assert_eq!(parse_avcc(&[]), Err(NalError::BadConfig));
         assert_eq!(
             parse_avcc(&good[..good.len() - 1]),
@@ -251,8 +275,14 @@ mod tests {
         no_sps[5] = 0xe0;
         assert_eq!(parse_avcc(&no_sps), Err(NalError::BadConfig));
         // Un « SPS » qui n'en est pas un.
-        let wrong = build_avcc(&[0x68, 0x42, 0xc0, 0x1e], &PPS);
+        let mut wrong = good.clone();
+        wrong[8] = 0x68;
         assert_eq!(parse_avcc(&wrong), Err(NalError::BadConfig));
+        // Un SPS trop court dans l'enregistrement.
+        let short = [
+            1, 0x42, 0xc0, 0x1e, 0xff, 0xe1, 0, 2, 0x67, 0x42, 1, 0, 2, 0x68, 0xce,
+        ];
+        assert_eq!(parse_avcc(&short), Err(NalError::BadConfig));
     }
 
     #[test]
@@ -300,6 +330,26 @@ mod tests {
         assert_eq!(sample.data, avcc_of(&[&delta]));
         // Que des jeux de paramètres : ce n'est pas une image.
         assert!(prepare_sample(&avcc_of(&[&SPS, &PPS])).is_err());
+    }
+
+    #[test]
+    fn a_too_short_sps_or_pps_is_refused_without_panicking() {
+        let idr = [0x65, 0x88, 0x84, 0x80];
+        for short_sps in [&[0x67][..], &[0x67, 0x42], &[0x67, 0x42, 0xc0]] {
+            assert_eq!(
+                prepare_sample(&avcc_of(&[short_sps, &PPS, &idr])),
+                Err(NalError::BadHeader)
+            );
+            assert_eq!(build_avcc(short_sps, &PPS), Err(NalError::BadConfig));
+        }
+        assert_eq!(
+            prepare_sample(&avcc_of(&[&SPS, &[0x68], &idr])),
+            Err(NalError::BadHeader)
+        );
+        assert_eq!(build_avcc(&SPS, &[0x68]), Err(NalError::BadConfig));
+        assert_eq!(build_avcc(&[], &[]), Err(NalError::BadConfig));
+        // Un PPS à la place du SPS.
+        assert_eq!(build_avcc(&PPS, &PPS), Err(NalError::BadConfig));
     }
 
     #[test]

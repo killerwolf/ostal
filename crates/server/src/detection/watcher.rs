@@ -880,7 +880,11 @@ pub fn clip_to_mp4(clip: &Clip) -> Option<(Vec<u8>, f64)> {
         .collect();
     let configured = nal::parse_avcc(&clip.avcc).ok();
     let avcc = match in_band {
-        Some(ps) if configured.as_ref() != Some(&ps) => nal::build_avcc(&ps.sps, &ps.pps),
+        // `prepare_sample` a déjà écarté les jeux de paramètres trop courts ; par prudence, un
+        // `avcC` impossible à construire laisse la configuration annoncée.
+        Some(ps) if configured.as_ref() != Some(&ps) => {
+            nal::build_avcc(&ps.sps, &ps.pps).unwrap_or_else(|_| clip.avcc.clone())
+        }
         _ => clip.avcc.clone(),
     };
     let bytes = mp4::mux(&avcc, clip.width, clip.height, &samples).ok()?;

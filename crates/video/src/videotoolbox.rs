@@ -92,6 +92,12 @@ impl Drop for Session {
 fn format_description(
     parameters: &ParameterSets,
 ) -> Result<CFRetained<CMVideoFormatDescription>, BackendError> {
+    // Des jeux de paramètres vides ou trop courts : refusés ici plutôt qu'une panique.
+    if parameters.sps.len() < crate::nal::MIN_SPS_LEN
+        || parameters.pps.len() < crate::nal::MIN_PPS_LEN
+    {
+        return Err(BackendError::BadData);
+    }
     let pointers = [
         NonNull::from(&parameters.sps[0]),
         NonNull::from(&parameters.pps[0]),

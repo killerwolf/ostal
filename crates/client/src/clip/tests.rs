@@ -151,7 +151,7 @@ fn real_clip() -> Vec<u8> {
     for (n, frame) in annex_b_to_avcc_frames(H264).iter().enumerate() {
         let sample = prepare_sample(frame).unwrap();
         if let Some(p) = &sample.parameters {
-            avcc = build_avcc(&p.sps, &p.pps);
+            avcc = build_avcc(&p.sps, &p.pps).unwrap();
         }
         if sample.idr {
             keys.push(n as u32 + 1);
