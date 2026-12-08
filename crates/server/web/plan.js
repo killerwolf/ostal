@@ -15,9 +15,9 @@ export const EMPTY_TEXT = "Dessinez-le sur le Mac.";
 
 const R = 18; // rayon d'une pastille d'appareil (ronde, 36 pt ; la cible tactile, invisible, en fait 48)
 const HIT = 24; // rayon de la cible tactile
-// Marge autour du plan à l'ajustement (px). Variante « une boîte » : les pièces touchent le bord de la boîte arrondie (une
-// seule ligne de contour) ; les pastilles, elles, sont ramenées dedans (voir EDGE).
-export const PAD = 0;
+// Marge autour du plan à l'ajustement (px) : le plan, sans cadre, va presque d'un bord à l'autre ; une pastille posée sur
+// un mur du bord (volet, fenêtre) et son nom restent entiers à l'écran.
+export const PAD = R + 8;
 const EDGE = R + 2; // une pastille garde au moins 2 px entre son bord et le bord du cadre
 const GAP = 4; // écart minimal entre deux pastilles voisines (px)
 const MAX_SHIFT = 3 * R; // une pastille n'est jamais écartée de plus de 54 px de sa vraie place
@@ -405,7 +405,7 @@ export function mountPlan(root, ctx) {
       const lines = hasValue ? 2 : 1;
       let nameY = R + NAME_OFF;
       if (y + R + NAME_OFF + (lines - 1) * 14 + 4 > size.h - 2 && y - R - 6 - (lines - 1) * 14 - 12 >= 2) nameY = -R - 6 - (lines - 1) * 14;
-      const blockBox = { x0: cx - half, y0: y + nameY - 12, x1: cx + half, y1: y + nameY + (lines - 1) * 14 + 4 };
+      const blockBox = { x0: cx - half - 3, y0: y + nameY - 12, x1: cx + half + 3, y1: y + nameY + (lines - 1) * 14 + 4 }; // 3 px d'air de chaque côté
       const nameBox = lines === 1 ? blockBox : { ...blockBox, y1: y + nameY + 4 };
       const nameOk = !placed.some((o) => hit(o, nameBox));
       for (const [node, dy] of [[name, 0], [value, 14]]) {
@@ -449,20 +449,6 @@ export function mountPlan(root, ctx) {
     fitted = false;
     setView(zoomAt(view, factor, size.w / 2, size.h / 2));
   };
-  // Sur téléphone, la boîte prend la hauteur du plan ajusté à la largeur (pas de vide dans le cadre) ; plus haut que la
-  // place libre, elle s'arrête au bas de l'écran et le plan glisse dedans. Sans plan ou sur grand écran : toute la place.
-  const fitStage = () => {
-    const w = size.w || Math.round(svg.getBoundingClientRect().width);
-    if (!bounds || !w || w > PHONE_W) {
-      stage.style.removeProperty("height");
-      stage.style.removeProperty("flex-grow");
-      return;
-    }
-    const f = fitView(bounds, w, 1);
-    const border = stage.offsetHeight - stage.clientHeight;
-    stage.style.flexGrow = "0";
-    stage.style.height = `${Math.ceil((bounds.y1 - bounds.y0) * f.s + 2 * PAD + border)}px`;
-  };
   const measure = () => {
     const r = svg.getBoundingClientRect();
     const w = Math.round(r.width);
@@ -470,7 +456,6 @@ export function mountPlan(root, ctx) {
     if (!w || !h || (w === size.w && h === size.h)) return;
     size = { w, h };
     svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
-    fitStage();
     if (!bounds) return;
     const keep = view;
     fit = fitView(bounds, w, h);
@@ -676,7 +661,6 @@ export function mountPlan(root, ctx) {
       signature = next;
       buildFloorTabs(plan);
       build(plan);
-      fitStage();
       measure();
       if (bounds && size.w) {
         if (!hadView || fitted) recenter();

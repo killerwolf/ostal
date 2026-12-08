@@ -1,7 +1,7 @@
 // Essai à la main (non embarqué dans le serveur) : node crates/server/web/plan.test.mjs
 // La géométrie de la page Plan : ajustement, bornes de zoom, pincement, étage à montrer d'abord.
 import assert from "node:assert/strict";
-import { abnormalText, boundsOf, clampView, firstFilledFloor, fitView, initialView, limitsFor, overlaps, pinchView, planIsEmpty, shutterState, spreadPoints, zoomAt } from "./plan.js";
+import { PAD, abnormalText, boundsOf, clampView, firstFilledFloor, fitView, initialView, limitsFor, overlaps, pinchView, planIsEmpty, shutterState, spreadPoints, zoomAt } from "./plan.js";
 
 const floor = {
   id: 1,
@@ -34,13 +34,13 @@ for (const [w, h] of [[820, 1000], [1280, 700]]) {
   assert.ok(v.s <= 90);
 }
 
-// Téléphone : le plan touche les deux bords et se cale en haut (aligné à la largeur), plus ou moins haut que la vue.
+// Téléphone : le plan s'ajuste à la largeur moins la marge (PAD de chaque côté) et se cale en haut, plus ou moins haut que la vue.
 for (const [w, h, plan] of [[375, 640, floor], [393, 600, floor], [393, 500, { rooms: [{ x: 0, y: 0, w: 4, h: 10 }], items: [] }]]) {
   const b = boundsOf(plan);
   const v = fitView(b, w, h);
-  near(v.tx + b.x0 * v.s, 0, 1e-6);
-  near(v.tx + b.x1 * v.s, w, 1e-6);
-  near(v.ty + b.y0 * v.s, 0, 1e-6);
+  near(v.tx + b.x0 * v.s, PAD, 1e-6);
+  near(v.tx + b.x1 * v.s, w - PAD, 1e-6);
+  near(v.ty + b.y0 * v.s, PAD, 1e-6);
 }
 {
   const tall = boundsOf({ rooms: [{ x: 0, y: 0, w: 4, h: 10 }], items: [] });
@@ -50,13 +50,15 @@ for (const [w, h, plan] of [[375, 640, floor], [393, 600, floor], [393, 500, { r
   assert.deepEqual(clampView(v, tall, 393, 500, lim), v, "la vue d'ouverture est dans les limites");
 }
 
-// Marge : le plan ajusté va de bord à bord (charte v2 : l'écran est le conteneur), sans vide autour d'un plan étroit.
+// Marge : sans cadre, le plan garde une marge d'au moins une demi-pastille (18) et quelques px, pour qu'un volet posé sur
+// le mur du bord reste entier ; pas plus de 32 px (pas de grand vide autour).
 {
+  assert.ok(PAD >= 18 + 6 && PAD <= 32, `marge de ${PAD} px`);
   const b = boundsOf(floor);
   const v = fitView(b, 393, 600);
-  const left = v.tx + b.x0 * v.s;
-  assert.ok(left >= -0.5 && left <= 0.5, "aucune marge latérale");
-  assert.ok(Math.abs(v.tx + b.x1 * v.s - 393) <= 0.5, "ni à droite");
+  near(v.tx + b.x0 * v.s, PAD, 1e-6);
+  near(393 - (v.tx + b.x1 * v.s), PAD, 1e-6);
+  assert.equal(fitView(b, 393, 600, 0).tx, 0, "marge nulle sur demande");
 }
 
 // Sous le nom d'une pastille : rien, sauf un état anormal.

@@ -225,14 +225,20 @@ pas de framework, pas de nouvelle dépendance Rust.
   caméra est déjà regardée (la capture se joint au flux ouvert) ou testée.
 - **Plan** (lecture seule, lot 3) : `plan.js`. Le plan et les pièces arrivent déjà aux clients : dans le
   `snapshot` du WebSocket (`plan`) puis `plan_changed` (voir [protocole](protocole.md)), donc **aucune
-  route de plus**. Le plan est **plein cadre** sous le titre (il prend toute la hauteur libre, rotation et iPad
-  compris) ; les pièces sont des rectangles SVG construits par le DOM (`createElementNS`, `textContent` :
+  route de plus**. Le plan est **sans cadre** sous le titre (il prend toute la hauteur libre, rotation et iPad
+  compris ; ni boîte autour, ni boîte dans la boîte) ; sur téléphone il s'ajuste à la largeur avec une **marge de
+  26 px** (`PAD` = rayon de pastille + 8), pour qu'un volet ou une fenêtre posés sur un mur du bord restent entiers ; les pièces sont des rectangles SVG construits par le DOM (`createElementNS`, `textContent` :
   aucune donnée de la maison dans `innerHTML`, seuls les pictogrammes fixes y passent), **teintées par palier**
   de la température moyenne de la pièce (5 paliers) ; son nom (gras) est suivi de cette température. Chaque
-  appareil placé est une **pastille de 36 pt** (cible de 48) avec **le nom seul dessous** ; une valeur ne s'ajoute
-  que pour un état anormal (« Pile faible », « Ne répond plus », ouverture ouverte). Plus de ligne météo, de légende
-  ni de boutons de zoom. Le **segment d'étages n'existe qu'à partir de deux étages**, en haut ; le premier étage
-  garni d'abord. **Toucher une pastille ouvre la même fiche** que l'onglet Maison ; la caméra mène à l'onglet
+  appareil placé est une **pastille ronde de 36 pt** (cible invisible de 48) avec **le nom seul dessous** ; une valeur
+  ne s'ajoute que pour un état anormal (« Pile faible », « Ne répond plus », ouverture ouverte). Les pastilles gardent
+  leur taille d'écran : à l'ajustement, celles qui se toucheraient **s'écartent** (`spreadPoints`, au plus 54 px de leur
+  place, un objet décoratif d'abord, effacé s'il gêne encore) et restent dans le cadre ; en zoomant, chacune revient à
+  sa vraie place. Le nom d'une pièce prend le coin le moins encombré et les pastilles s'en écartent ; le nom d'un
+  appareil est ramené dans le cadre (au-dessus de la pastille s'il sortait en bas) et s'efface s'il en toucherait un
+  autre. Plus de ligne météo, de légende
+  ni de boutons de zoom. Le **segment d'étages n'existe qu'à partir de deux étages**, en haut, en retrait de 16 px ;
+  le premier étage garni d'abord. **Toucher une pastille ouvre la même fiche** que l'onglet Maison ; la caméra mène à l'onglet
   Caméras ; le plan ne commande rien. Le pictogramme choisi sur le plan (`symbol`) et le réglage porte ou fenêtre
   (`opening`) sont respectés ; une caméra montre son champ (cône ou rectangle).
   - **Gestes** (pointer events, `touch-action: none` sur le SVG) : un doigt déplace, deux doigts pincent (le
@@ -241,8 +247,10 @@ pas de framework, pas de nouvelle dépendance Rust.
     `+`, `-`, `0` et les flèches quand le plan a le focus. L'échelle va de 0,6 à 14 fois l'ajustement et un bout du
     plan reste toujours à l'écran ; les pastilles et les textes gardent leur taille d'écran.
   - **Plan vide** (aucune pièce ni objet) : « Aucun plan / Dessinez-le sur le Mac. ».
-  - **Essais** : `node crates/server/web/plan.test.mjs` (géométrie : ajustement, pincement, bornes, état
-    anormal) et des tests du serveur (fichier servi avec la CSP stricte, service worker, onglet).
+  - **Essais** : `node crates/server/web/plan.test.mjs` (géométrie : ajustement et marge, pincement, bornes,
+    écartement des pastilles, état anormal), des tests du serveur (fichier servi avec la CSP stricte, service worker,
+    onglet) et les captures vérifiées `Plan-ajuste`, `Plan-etages`, `Plan-etage-haut` d'`ecrans-verif.mjs` (scénario
+    `etages` : aucune pastille ni nom hors du cadre ou l'un sur l'autre, segment en retrait au texte entier).
 - **Mode de la maison** (ticket n° 8) : `mode.js` (libellés, caméra éteinte ou non, sans dépendance). La
   pastille de mode de la rangée de titre suit le `mode` du snapshot et l'événement `mode_changed` ;
   un tap ouvre une feuille de quatre choix (`PUT /api/mode` avec le jeton de session de la page, la

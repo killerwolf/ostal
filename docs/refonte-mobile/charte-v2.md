@@ -113,8 +113,9 @@ la densité vient des marges et des cartes retirées, jamais d'une rangée sous 
 - **Case de légende** (Températures) : voir § 6.
 - **Vignette de caméra** : lien **393 × 221** (16:9), 0 de marge, séparées par un trait de 1 px ; nom Headline blanc en bas
   à gauche sur `rgba(0,0,0,0.45)`, état à droite à 16 px.
-- **Plan** : plein cadre, sans marge latérale ; pièces en aplats teintés ; pastilles d'appareil **carrées 48 × 48** ; segment
-  d'étages (s'il y en a au moins deux) pleine largeur sous le titre.
+- **Plan** (révisé le 08/12) : sans cadre, marge d'ajustement de 26 px ; pièces en aplats teintés ; pastilles d'appareil
+  **rondes de 36** (cible de 48), écartées quand elles se touchent ; segment d'étages (s'il y en a au moins deux) en retrait
+  de 16 px sous le titre.
 - **Squelette** : bande pleine largeur de 89 (en-tête 44 + rangée 45) avec deux barres carrées `surface_alt`, sans animation.
 - **Toast** : pleine largeur, collé à la barre d'onglets (0), 44, fond `surface_alt`, trait haut 1 px `line` (erreur : 2 px `error`).
 - **Alerte (dialogue)** : seule boîte flottante, car c'est un dialogue modal ; carte de 270 centrée, **coins droits**.
