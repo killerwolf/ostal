@@ -54,6 +54,13 @@ tolérante et essayée sur des exemples inventés dans la forme des réponses en
 - puis remplacer les exemples de `crates/server/src/extensions/fixtures/conso-*.json` par une vraie
   réponse rendue anonyme.
 
+`dateFin` est **exclue** (doc de conso.boris.sh) et `d` est le jour mesuré (fichiers d'essai de
+`bokub/linky`) : la demande finit à aujourd'hui pour recevoir la veille. Chaque relevé quotidien reçu
+écrit au journal (INFO) une ligne `linky : quotidien demandé du … au … (exclu) : N date(s) reçue(s) du …
+au …, M jour(s) mesuré(s) du … au … ; veille (…) présente | reçue sans mesure | absente` : des dates
+seulement, ni PRM ni jeton. Elle dit si Enedis n'a pas encore publié la veille ou l'a envoyée sans
+valeur.
+
 # Gaz (extension « Gaz (GRDF) »)
 
 Ostal montre la consommation de gaz par jour, en kWh et en m³, relevée par le compteur **Gazpar** : une

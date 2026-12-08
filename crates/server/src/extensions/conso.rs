@@ -322,6 +322,24 @@ pub fn parse_daily(body: &[u8]) -> Option<Vec<(NaiveDate, f64)>> {
     Some(out)
 }
 
+/// Les dates de tous les points de consommation d'une réponse, avec ou sans valeur (pour le
+/// journal : savoir si un jour manque ou s'il est arrivé sans mesure). `None` : pas la forme
+/// attendue.
+pub fn point_dates(body: &[u8]) -> Option<Vec<NaiveDate>> {
+    let value: Value = serde_json::from_slice(body).ok()?;
+    let mut out: Vec<NaiveDate> = groups(&value)?
+        .into_iter()
+        .flat_map(|(_, points)| {
+            points
+                .iter()
+                .filter_map(|p| date_of(p).and_then(parse_date))
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    Some(out)
+}
+
 /// La durée d'un point (`p` : `PT30M`, `PT10M`, `PT1H`) en secondes ; 30 minutes sans indication.
 fn step_of(point: &Value) -> i64 {
     let Some(p) = point.get("p").and_then(Value::as_str) else {
@@ -449,6 +467,15 @@ mod tests {
                 (date("2026-12-03"), 14.002),
             ]
         );
+    }
+
+    #[test]
+    fn point_dates_include_days_without_a_value() {
+        let dates = point_dates(DAILY.as_bytes()).unwrap();
+        assert_eq!(dates.len(), 5);
+        assert_eq!(dates.first(), Some(&date("2026-11-30")));
+        assert_eq!(dates.last(), Some(&date("2026-12-04")));
+        assert_eq!(point_dates(b"<html>"), None);
     }
 
     #[test]
