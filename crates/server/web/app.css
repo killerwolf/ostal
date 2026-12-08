@@ -804,3 +804,27 @@ button.secondary { border: var(--web-line) solid var(--color-line); }
 .widgets-script { width: calc(100% - 2 * var(--web-inset)); margin: 0 var(--web-inset); border: var(--web-line) solid var(--color-line); border-radius: 6px; }
 #sheet-body > .sheet-row { width: calc(100% - 2 * var(--web-inset)); margin: 0 var(--web-inset); border: var(--web-line) solid var(--color-line); border-radius: var(--web-radius-group); background: var(--color-surface); }
 #sheet-body > .sheet-row:last-child { margin-bottom: 8px; }
+
+/* ---- Consommation : graphique combiné (électricité, gaz, maison vide, température dehors) ----
+   Bloc à part (comboChart de charts.js, renderEnergySheet d'app.js). Électricité : série 1 ; gaz : série 2 ; dehors :
+   texte secondaire en tirets, comme « À l'extérieur » de Températures ; maison vide : un fond de la couleur du texte
+   secondaire, d'opacité proportionnelle à la part du temps vide (attribut fill-opacity posé par le graphique). */
+.away { --series: var(--color-text-secondary); }
+.chart.combo { touch-action: pan-y; user-select: none; -webkit-user-select: none; cursor: crosshair; }
+.chart.combo:focus-visible { outline: 2px solid var(--color-accent-text); outline-offset: -2px; }
+.chart.combo .away { fill: var(--color-text-secondary); stroke: none; }
+.chart.combo .line.s0 { stroke-width: 2; }
+.chart.combo .pick { fill: none; stroke: var(--color-text-secondary); stroke-width: 1.5; pointer-events: none; }
+.combo-host { margin: 0 var(--web-inset, 0); }
+.combo-readout { box-sizing: border-box; min-height: 44px; margin: 0 var(--web-inset, 0); padding: 4px 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; font-size: var(--fs-foot); line-height: var(--lh-foot); color: var(--color-text-secondary); }
+.combo-readout .combo-when { flex-basis: 100%; color: var(--color-text); font-weight: var(--font-weight-strong); }
+.combo-readout .combo-item { display: inline-flex; align-items: center; gap: 4px; }
+.combo-readout .combo-value { color: var(--color-text); font-weight: var(--font-weight-strong); font-variant-numeric: tabular-nums; }
+.combo-swatch { flex: none; width: 10px; height: 10px; border-radius: 2px; background: var(--series); }
+.combo-item.away .combo-swatch, .combo-key.away .combo-swatch { opacity: 0.4; }
+.combo-item.s0 .combo-swatch, .combo-key.s0 .combo-swatch { height: 0; border-top: 2px dashed var(--series); background: transparent; border-radius: 0; }
+.combo-legend { margin: 0 var(--web-inset, 0); padding: 4px 8px; display: flex; flex-wrap: wrap; gap: 0 4px; }
+.combo-key { position: relative; min-height: 44px; padding: 0 8px; display: inline-flex; align-items: center; gap: 8px; color: var(--color-text); font-size: var(--fs-sub); line-height: var(--lh-sub); cursor: pointer; }
+.combo-key input { width: 20px; height: 20px; margin: 0; accent-color: var(--color-accent-text); }
+.combo-key:has(input:not(:checked)) { color: var(--color-text-secondary); }
+.combo-key:has(input:not(:checked)) .combo-swatch { opacity: 0.3; }

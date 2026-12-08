@@ -3,7 +3,8 @@
 // `lineChart` sert la fiche d'un appareil ; `tempChart` (toutes les courbes sur un graphique, avec
 // curseur) sert la page Températures. Les règles de `tempChart` sont celles du client de bureau
 // (crates/client/src/temperatures.rs) : heures rondes en heure locale, courbe coupée sur les
-// vrais trous, virgule décimale. `barChart` sert la page Consommation (une barre par jour ou par mois).
+// vrais trous, virgule décimale. `barChart` : une barre par jour ou par mois. `comboChart` sert la page
+// Consommation (électricité, gaz, maison vide et température dehors sur un graphique).
 const NS = "http://www.w3.org/2000/svg";
 const el = (name, attrs = {}, text) => {
   const node = document.createElementNS(NS, name);
@@ -412,4 +413,115 @@ export function barChart(bars, { width = 393, height = 220, unit = "kWh", ariaLa
     if ((bars.length - 1 - i) % every === 0) svg.appendChild(el("text", { x: cx.toFixed(1), y: height - 6, "text-anchor": "middle" }, b.label));
   });
   return svg;
+}
+
+// ---------------------------------------------------------------------------
+// Page Consommation : électricité, gaz, maison vide et température dehors sur un graphique
+// ---------------------------------------------------------------------------
+
+/** L'opacité du fond d'un jour selon la part du temps où la maison était vide (0 : aucun fond). */
+export const awayOpacity = (share) => (Number.isFinite(share) && share > 0 ? Math.round((0.06 + 0.3 * Math.min(1, share)) * 1000) / 1000 : 0);
+
+/**
+ * entries : [{ key, label, title, electricity, gas (kWh ou null), away (0 à 1 ou null), temp: { mean } | null }] ;
+ * show : { electricity, gas, away, temp } (séries cochées). Rend { svg, hasData, indexAt(px), cursor: { show(i), hide() } }.
+ * Barres à coins droits (électricité `s1`, gaz `s2` ; les deux cochées : deux bandes, chacune avec son axe des kWh à
+ * gauche, repères à 16 px du bord), fond par jour d'opacité proportionnelle à la part du temps vide (`.away`), température
+ * moyenne en tirets (`s0`, comme « À l'extérieur » de Températures) sur un axe en °C à droite. Un jour inconnu n'a
+ * rien : ni barre, ni fond, ni point (la courbe est coupée).
+ */
+export function comboChart(entries, show, { width = 393, height = 260, ariaLabel = "Consommation" } = {}) {
+  const fin = Number.isFinite;
+  const tempOn = show.temp && entries.some((d) => d.temp && fin(d.temp.mean));
+  const pad = { l: 44, r: tempOn ? 40 : 16, t: 12, b: 24 };
+  const svg = el("svg", { viewBox: `0 0 ${width} ${height}`, class: "chart combo", role: "img", "aria-label": ariaLabel });
+  const plotW = width - pad.l - pad.r;
+  const plotH = height - pad.b;
+  const slot = plotW / Math.max(1, entries.length);
+  const cx = (i) => pad.l + slot * (i + 0.5);
+  const api = {
+    svg,
+    hasData: false,
+    indexAt: (px) => Math.min(entries.length - 1, Math.max(0, Math.floor((px - pad.l) / slot))),
+    cursor: { show() {}, hide() {} },
+  };
+  const fluids = ["electricity", "gas"].filter((f) => show[f] && entries.some((d) => fin(d[f])));
+  const awayOn = show.away && entries.some((d) => awayOpacity(d.away) > 0);
+  if (!fluids.length && !tempOn && !awayOn) {
+    svg.appendChild(el("text", { x: width / 2, y: height / 2, "text-anchor": "middle" }, entries.some((d) => fin(d.electricity) || fin(d.gas) || d.temp || fin(d.away)) ? "Aucune série affichée" : "Aucun relevé sur cette période"));
+    return api;
+  }
+  api.hasData = true;
+  svg.appendChild(el("rect", { class: "plotbg", x: pad.l, y: 0, width: width - pad.l, height: plotH }));
+  // Le fond des jours vides, sous tout le reste.
+  if (awayOn) {
+    entries.forEach((d, i) => {
+      const o = awayOpacity(d.away);
+      if (o > 0) svg.appendChild(el("rect", { class: "away", x: (pad.l + slot * i).toFixed(1), y: 0, width: slot.toFixed(2), height: plotH, "fill-opacity": o }));
+    });
+  }
+  // Les barres : une bande par fluide, chacune avec son axe des kWh (le gaz pèse souvent dix fois l'électricité :
+  // sur un axe commun, l'électricité serait illisible). Deux fluides : l'électricité en haut, le gaz en bas.
+  const barW = Math.max(1, slot * 0.7);
+  const half = (plotH - pad.t) / 2;
+  const bands = fluids.length === 2 ? [[fluids[0], pad.t, pad.t + half - 8], [fluids[1], pad.t + half + 12, plotH]] : fluids.map((f) => [f, pad.t, plotH]);
+  for (const [f, top, bottom] of bands) {
+    const scale = barScale(Math.max(0, ...entries.map((d) => (fin(d[f]) ? d[f] : 0))));
+    const y = (v) => top + (1 - v / scale.max) * (bottom - top);
+    const fmt = (v) => (scale.step < 1 ? v.toFixed(1).replace(".", ",") : v.toFixed(0));
+    // Dans une bande étroite, un repère sur deux (le zéro et le haut toujours).
+    const marks = bands.length > 1 && scale.marks.length > 3 ? scale.marks.filter((_, i, all) => i === 0 || i === all.length - 1 || i % 2 === 0) : scale.marks;
+    for (const v of marks) {
+      svg.appendChild(el("line", { class: "grid", x1: pad.l, x2: width - pad.r, y1: y(v).toFixed(1), y2: y(v).toFixed(1) }));
+      svg.appendChild(el("text", { x: 16, y: (y(v) + 4).toFixed(1), "text-anchor": "start" }, fmt(v)));
+    }
+    entries.forEach((d, i) => {
+      if (!fin(d[f])) return;
+      const yv = y(d[f]);
+      const rect = el("rect", { class: `bar ${f === "gas" ? "s2" : "s1"}`, x: (cx(i) - barW / 2).toFixed(1), y: yv.toFixed(1), width: barW.toFixed(2), height: Math.max(0, y(0) - yv).toFixed(1) });
+      rect.appendChild(el("title", {}, `${d.title ?? d.label} : ${d[f].toLocaleString("fr-FR", { maximumFractionDigits: 1 })} kWh (${f === "gas" ? "gaz" : "électricité"})`));
+      svg.appendChild(rect);
+    });
+  }
+  // La température : son axe à droite (°C), une ligne coupée sur les jours inconnus.
+  let yt = null;
+  if (tempOn) {
+    const temps = entries.filter((d) => d.temp && fin(d.temp.mean)).map((d) => d.temp.mean);
+    const axis = axisRange(Math.min(...temps), Math.max(...temps));
+    yt = (v) => pad.t + (1 - (v - axis.min) / (axis.max - axis.min)) * (plotH - pad.t - 8);
+    for (const v of axis.marks) svg.appendChild(el("text", { class: "taxis", x: width - 4, y: (yt(v) + 4).toFixed(1), "text-anchor": "end" }, yLabel(v, axis.step)));
+    let path = "";
+    let prev = false;
+    entries.forEach((d, i) => {
+      if (!d.temp || !fin(d.temp.mean)) { prev = false; return; }
+      const alone = !(entries[i - 1]?.temp && fin(entries[i - 1].temp.mean)) && !(entries[i + 1]?.temp && fin(entries[i + 1].temp.mean));
+      if (alone) svg.appendChild(dot("dot s0", cx(i), yt(d.temp.mean), 5));
+      path += `${prev ? "L" : "M"}${cx(i).toFixed(1)} ${yt(d.temp.mean).toFixed(1)}`;
+      prev = true;
+    });
+    if (path) svg.appendChild(el("path", { class: "line s0 dash", d: path }));
+  }
+  // Les étiquettes des jours (ou des mois), la dernière toujours.
+  const every = labelEvery(entries.length, plotW);
+  entries.forEach((d, i) => {
+    if ((entries.length - 1 - i) % every === 0) svg.appendChild(el("text", { x: cx(i).toFixed(1), y: height - 6, "text-anchor": "middle" }, d.label));
+  });
+  // Le curseur : le jour sous le doigt, encadré, et un rond sur la température.
+  const band = el("rect", { class: "pick", x: 0, y: 0, width: slot.toFixed(2), height: plotH, visibility: "hidden" });
+  const marks = el("g", {});
+  svg.append(band, marks);
+  api.cursor = {
+    show(i) {
+      const d = entries[i];
+      if (!d) return;
+      band.setAttribute("x", (pad.l + slot * i).toFixed(1));
+      band.setAttribute("visibility", "visible");
+      marks.replaceChildren(...(yt && d.temp && fin(d.temp.mean) ? [dot("dot s0", cx(i), yt(d.temp.mean))] : []));
+    },
+    hide() {
+      band.setAttribute("visibility", "hidden");
+      marks.replaceChildren();
+    },
+  };
+  return api;
 }

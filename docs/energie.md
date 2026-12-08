@@ -149,3 +149,72 @@ suivies et le nombre de cookies reçus pour monespace.grdf.fr). Étapes : page d
 PCE, relevés. Jamais de corps de réponse, d'adresse complète, de cookie, de jeton (`stateToken`,
 `stateHandle`), d'identifiant, de mot de passe ni de PCE : les clés qui ressemblent à un PCE ou à une
 donnée sont écrites `<masqué>`.
+
+# La feuille Consommation : un graphique combiné
+
+La feuille **Consommation** de l'app web montre sur un seul graphique, jour par jour (30 jours) ou mois par
+mois (12 mois) :
+
+- les **kWh d'électricité** (couleur de série 1) et **de gaz** (série 2). Les deux cochées, chacune a sa
+  bande et son axe (le gaz pèse souvent dix fois l'électricité : sur un axe commun, l'électricité serait
+  illisible) ;
+- en **fond**, la part du temps où la maison était **vide** (mode Absent ou Vacances) : plus le fond est
+  foncé, plus elle l'a été ; aucun fond pour un jour inconnu ;
+- en **tirets**, la **température extérieure moyenne** du jour (ou du mois), sur un axe en °C à droite.
+
+Une légende à cases masque ou affiche chaque série ; toucher le graphique lit le jour (ou le mois) : kWh
+d'électricité, kWh de gaz, % du temps vide, °C. Le zoom à la demi-heure de l'électricité reste en
+dessous : la courbe du jour touché quand elle existe (7 derniers jours), sinon celle de la veille. Une
+valeur inconnue s'écrit « — » et n'entre jamais dans une moyenne ; elle ne vaut jamais 0.
+
+## Maison vide : `GET /api/mode/history?since=AAAA-MM-JJ`
+
+Aucune série n'est tenue à part : le serveur relit le **journal d'audit** (`serveur/audit/AAAA-MM.jsonl`),
+où chaque changement de mode laisse une ligne. Réponse :
+
+```json
+{
+  "since": "2026-06-09", "oldest": "2026-06-09", "mode": "present",
+  "intervals": [[1765000000.0, 1765030000.0, "absent"], [1765030000.0, 1765190000.0, "present"]],
+  "daily": [["2026-06-09", null], ["2026-12-01", 0.417], ["2026-12-02", 1.0]]
+}
+```
+
+- `daily` : un jour local par entrée, de `since` à aujourd'hui (en cours), avec la part du temps en mode
+  **Absent ou Vacances** (de 0 à 1), ou `null` si le mode n'est pas connu ce jour-là (moins d'une heure
+  connue). `intervals` : `[début, fin, mode]` en secondes Unix, contigus, coupés à la période.
+- **6 mois au plus** : c'est la durée de conservation du journal. Un `since` plus ancien est ramené à
+  `oldest` ; sans `since`, 30 jours ; une date mal formée répond 400.
+- **Avant le premier changement connu, le mode est inconnu** : la ligne d'un changement ne dit pas quel
+  était le mode d'avant. Sans aucun changement dans le journal, le mode est celui d'aujourd'hui depuis la
+  plus ancienne ligne du journal.
+- Un mode remis par l'import d'une sauvegarde n'est pas noté au journal : il n'apparaît pas.
+- Lisible par toute personne connectée, comme `/api/energy`. Seulement le **mode de la maison** et ses
+  heures : jamais qui l'a changé, d'où, par quel raccourci, ni qui est présent.
+
+## Température dehors : `outside` de `GET /api/energy`
+
+`"outside": {"enabled": true, "daily": [["2026-12-01", 7.4, 3.1, 11.0]]}` : moyenne, minimum et maximum
+du jour (°C), 3 ans au plus ; vide tant que l'extension **Météo extérieure** est éteinte ou sans lieu.
+Servie ici plutôt que dans `/api/weather` : l'app relit la météo chaque minute (étiquette du plan) mais
+les consommations toutes les 10 minutes, et la feuille lit tout d'une requête.
+
+D'où viennent les jours (fichier `meteo-jours.json` du dossier `serveur/`, `0600`, écrit d'un coup) :
+
+1. **Nos relevés** : à chaque relevé réussi (toutes les 15 minutes), la série horaire des 7 derniers
+   jours donne la moyenne, le minimum et le maximum de chaque jour local **entier** qu'elle couvre (le
+   premier et le dernier jour de la série, coupés, sont laissés de côté). Ces jours remplacent ceux de
+   l'archive.
+2. **L'archive d'Open-Meteo** (`archive-api.open-meteo.com/v1/archive`, seulement si l'extension Météo est
+   activée) : les mêmes coordonnées arrondies au kilomètre, deux dates et `timezone=auto` (les jours du
+   lieu). D'abord **une fois** les 3 dernières années, par tranches de 6 mois (une tranche derrière chaque
+   relevé réussi, soit 6 appels en une heure et demie ; une heure d'attente après un échec), puis **au
+   plus une tranche par jour** pour les jours qui manquent encore (plus vieux que 7 jours). L'archive ne
+   remplace jamais un jour connu ; un jour qu'elle ne donne pas n'est plus redemandé.
+
+Éteindre l'extension Météo ou changer de lieu efface cet historique (comme le relevé) ; la reprise
+recommence à la réactivation.
+
+Essais : réponse d'archive **reconstituée d'après le format documenté** par Open-Meteo
+(`extensions/fixtures/archive.json`, jamais appelée d'ici), faux client qui compte les appels (6 tranches,
+puis au plus une par jour, même quand l'archive ne rend rien ou ne répond pas).

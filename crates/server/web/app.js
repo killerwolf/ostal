@@ -25,7 +25,7 @@ import * as presence from "./presence.js";
 import * as agents from "./agents.js";
 import * as ext from "./extensions.js";
 import * as en from "./energie.js";
-import { barChart, lineChart } from "./charts.js";
+import { comboChart, lineChart } from "./charts.js";
 import { ANDROID_NOTE, SHORTCUT_NAMES, copyLater, installedValue, isAndroid, myTokens, originInfo, prepareShortcuts, prepareWidget, sinceText, tokenHere, widgetsValue } from "./widgets.js";
 
 const $ = (sel) => document.querySelector(sel);
@@ -1013,18 +1013,36 @@ function patchEnergy() {
 }
 
 // ---- Page Consommation (feuille) ---------------------------------------------------------------------
-const energyUi = { open: false, period: "days", fluid: "electricity" };
+// Le graphique combiné : électricité, gaz, maison vide (GET /api/mode/history) et température dehors (`outside` de
+// GET /api/energy), chaque série masquable ; `pick` : le jour (ou le mois) lu sous le doigt.
+const energyUi = { open: false, period: "days", show: { electricity: true, gas: true, away: true, temp: true }, pick: null, modes: null, modesAt: 0 };
 const ENERGY_PERIODS = [{ key: "days", label: "30 jours" }, { key: "months", label: "12 mois" }];
-const ENERGY_FLUIDS = [{ key: "electricity", label: "Électricité" }, { key: "gas", label: "Gaz" }];
 
-function openEnergySheet(fluid = "electricity") {
+function openEnergySheet() {
   closeSheet();
   energyUi.open = true;
-  energyUi.fluid = fluid;
+  energyUi.pick = null;
   $("#sheet-title").textContent = "Consommation";
   renderEnergySheet();
   showSheet("tall");
   loadEnergy(true);
+  loadModeHistory();
+}
+
+/** Le mode de la maison jour par jour (6 mois au plus), relu au plus toutes les 10 minutes. Un serveur plus ancien
+ *  n'a pas la route : pas de fond, sans erreur. */
+async function loadModeHistory() {
+  if (!api.hasToken() || Date.now() - energyUi.modesAt < 10 * 60_000) return;
+  energyUi.modesAt = Date.now();
+  const since = new Date();
+  since.setFullYear(since.getFullYear() - 1);
+  try {
+    energyUi.modes = await api.request("GET", `/api/mode/history?since=${en.dateKey(since)}`);
+  } catch (error) {
+    if (en.isMissingRoute(error)) energyUi.modes = null;
+    else energyUi.modesAt = 0;
+  }
+  if (energyUi.open) renderEnergySheet();
 }
 
 /** Une rangée de segments (`aria-pressed`) : `choices` [{ key, label }], `current`, `pick(key)`. */
@@ -1054,57 +1072,120 @@ function renderEnergySheet() {
     body.replaceChildren(stack);
     return;
   }
-  // Le fluide montré : celui demandé s'il a des relevés, sinon l'autre ; le choix seulement s'il y a les deux.
-  const fluid = energyUi.fluid === "gas" ? (g ? "gas" : "electricity") : (e ? "electricity" : "gas");
-  if (e && g) stack.appendChild(segmentRow("Énergie", ENERGY_FLUIDS, fluid, (k) => { energyUi.fluid = k; renderEnergySheet(); }));
   const today = en.dateKey(new Date());
   const months = energyUi.period === "months";
-  stack.appendChild(segmentRow("Période", ENERGY_PERIODS, energyUi.period, (k) => { energyUi.period = k; renderEnergySheet(); }));
-  const isGas = fluid === "gas";
-  const f = isGas ? g : e;
-  const name = isGas ? "gaz" : "électricité";
-  const bars = months ? en.monthBars(f.daily, 12, today) : en.dayBars(f.daily, 30, today);
-  const sum = en.total(bars);
+  stack.appendChild(segmentRow("Période", ENERGY_PERIODS, energyUi.period, (k) => { energyUi.period = k; energyUi.pick = null; renderEnergySheet(); }));
+  const entries = months ? en.comboMonths(state.energy, energyUi.modes, 12, today) : en.comboDays(state.energy, energyUi.modes, 30, today);
+  const series = en.comboSeries(entries).filter((s) => s.present);
+  const show = Object.fromEntries(series.map((s) => [s.key, energyUi.show[s.key] !== false]));
+  // La légende : une case par série qui a des données (masquer, afficher).
+  const legend = make("div", "combo-legend");
+  legend.setAttribute("role", "group");
+  legend.setAttribute("aria-label", "Séries affichées");
+  for (const s of series) {
+    const label = make("label", `combo-key ${s.cls}`);
+    const box = make("input");
+    box.type = "checkbox";
+    box.checked = show[s.key];
+    box.addEventListener("change", () => { energyUi.show[s.key] = box.checked; renderEnergySheet(); });
+    const swatch = make("span", "combo-swatch");
+    swatch.setAttribute("aria-hidden", "true");
+    label.append(box, swatch, make("span", "", s.name));
+    legend.appendChild(label);
+  }
+  // La lecture du jour sous le doigt, au-dessus du graphique (place gardée : rien ne bouge).
+  const readout = make("div", "combo-readout");
+  readout.setAttribute("aria-live", "polite");
+  const chart = comboChart(entries, show, { ariaLabel: months ? "Consommation par mois sur 12 mois (kWh), part du temps où la maison était vide et température extérieure moyenne" : "Consommation par jour sur 30 jours (kWh), part du temps où la maison était vide et température extérieure moyenne" });
+  const host = make("div", "chart-host combo-host");
+  host.appendChild(chart.svg);
+  const zoom = make("div", "combo-zoom");
+  const pickAt = (i) => {
+    const entry = entries[i] ?? null;
+    energyUi.pick = entry?.key ?? null;
+    if (!entry) { chart.cursor.hide(); readout.replaceChildren(make("span", "combo-hint", chart.hasData ? "Touchez le graphique pour lire un jour." : "")); }
+    else {
+      chart.cursor.show(i);
+      const items = en.comboReadout(entry, show).map((it) => {
+        const item = make("span", `combo-item ${it.cls}`);
+        const sw = make("span", "combo-swatch");
+        sw.setAttribute("aria-hidden", "true");
+        item.append(sw, make("span", "combo-name", it.name), make("span", "combo-value", it.value));
+        return item;
+      });
+      readout.replaceChildren(make("span", "combo-when", entry.title), ...items);
+    }
+    renderZoom(zoom, show.electricity ? e : null, months ? null : entry?.key);
+  };
+  if (chart.hasData) {
+    chart.svg.setAttribute("tabindex", "0");
+    const onPointer = (ev) => {
+      const box = chart.svg.getBoundingClientRect();
+      if (box.width > 0) pickAt(chart.indexAt(((ev.clientX - box.left) / box.width) * 393));
+    };
+    chart.svg.addEventListener("pointerdown", onPointer);
+    chart.svg.addEventListener("pointermove", (ev) => { if (ev.pointerType === "mouse" || ev.buttons) onPointer(ev); });
+    chart.svg.addEventListener("keydown", (ev) => {
+      const i = entries.findIndex((x) => x.key === energyUi.pick);
+      if (ev.key === "ArrowLeft") { ev.preventDefault(); pickAt(i < 0 ? entries.length - 1 : Math.max(0, i - 1)); }
+      else if (ev.key === "ArrowRight") { ev.preventDefault(); pickAt(i < 0 ? entries.length - 1 : Math.min(entries.length - 1, i + 1)); }
+      else if (ev.key === "Escape") pickAt(-1);
+    });
+  }
+  stack.append(make("p", "group-title", months ? "kWh par mois" : "kWh par jour"), readout, host, legend);
+  pickAt(entries.findIndex((x) => x.key === energyUi.pick));
+  const note = en.comboNote(entries, energyUi.modes, months);
+  if (note) stack.appendChild(make("p", "group-note", note));
+  stack.appendChild(zoom);
+  // Les chiffres de chaque fluide.
+  const bars = (f) => (months ? en.monthBars(f.daily, 12, today) : en.dayBars(f.daily, 30, today));
   const facts = make("div", "list");
   const fact = (label, value) => {
     const row = make("div", "row");
     row.append(make("span", "row-text", label), make("span", "row-value", value));
     return row;
   };
-  if (isGas) {
+  const period = months ? "sur 12 mois" : "sur 30 jours";
+  if (e) {
+    const sum = en.total(bars(e));
+    facts.appendChild(fact("Électricité hier", e.yesterday ? en.kwhText(e.yesterday.kwh) : "pas encore relevé"));
+    facts.appendChild(fact(`Électricité ${period}`, sum.count ? en.kwhText(sum.kwh) : "—"));
+  }
+  if (g) {
     const day = (d) => `${en.kwhText(d.kwh)}${Number.isFinite(d.m3) ? ` · ${en.m3Text(d.m3)}` : ""}`;
-    if (Number.isFinite(f.yesterday?.kwh)) facts.appendChild(fact("Hier", day(f.yesterday)));
-    else if (Number.isFinite(f.latest?.kwh)) facts.appendChild(fact(`Dernier jour relevé (${en.shortDay(f.latest.date)})`, day(f.latest)));
-    else facts.appendChild(fact("Hier", "pas encore relevé"));
-    const vol = en.volumeTotal(f.volume, bars);
-    const totalText = sum.count ? `${en.kwhText(sum.kwh)}${vol.count ? ` · ${en.m3Text(vol.m3)}` : ""}` : "—";
-    facts.appendChild(fact(months ? "Sur 12 mois" : "Sur 30 jours", totalText));
-  } else {
-    facts.appendChild(fact("Hier", f.yesterday ? en.kwhText(f.yesterday.kwh) : "pas encore relevé"));
-    facts.appendChild(fact(months ? "Sur 12 mois" : "Sur 30 jours", sum.count ? en.kwhText(sum.kwh) : "—"));
+    if (Number.isFinite(g.yesterday?.kwh)) facts.appendChild(fact("Gaz hier", day(g.yesterday)));
+    else if (Number.isFinite(g.latest?.kwh)) facts.appendChild(fact(`Gaz, dernier jour (${en.shortDay(g.latest.date)})`, day(g.latest)));
+    else facts.appendChild(fact("Gaz hier", "pas encore relevé"));
+    const b = bars(g);
+    const sum = en.total(b);
+    const vol = en.volumeTotal(g.volume, b);
+    facts.appendChild(fact(`Gaz ${period}`, sum.count ? `${en.kwhText(sum.kwh)}${vol.count ? ` · ${en.m3Text(vol.m3)}` : ""}` : "—"));
   }
-  const chart = make("div", "chart-host");
-  chart.appendChild(barChart(bars, { ariaLabel: months ? `Consommation de ${name} par mois, sur 12 mois, en kWh` : `Consommation de ${name} par jour, sur 30 jours, en kWh` }));
-  stack.append(make("p", "group-title", months ? "kWh par mois" : "kWh par jour"), chart, facts);
-  if (!isGas) {
-    // La veille à la demi-heure, si la courbe est là.
-    const ykey = f.yesterday?.date;
-    const curve = ykey ? en.dayCurve(f.curve, ykey) : [];
-    if (curve.length) {
-      const start = en.fromKey(ykey);
-      start.setHours(0, 0, 0, 0);
-      const t0 = start.getTime() / 1000;
-      const host = make("div", "chart-host");
-      host.appendChild(lineChart([{ colorIndex: 1, points: curve }], t0, t0 + 86400, { width: 393, height: 160, ariaLabel: `Puissance moyenne par demi-heure, ${en.dayLabel(ykey)}, en kW` }));
-      stack.append(make("p", "group-title", `${en.dayLabel(ykey)}, kW par demi-heure`), host);
-    }
+  stack.appendChild(facts);
+  for (const [f, isGas] of [[e, false], [g, true]]) {
+    if (!f) continue;
+    const note2 = isGas ? en.gasStateNote(f) : en.stateNote(f);
+    if (note2) stack.appendChild(make("p", "group-note", note2));
+    const at = Number.isFinite(f.last_ok) ? ` Dernier relevé à ${clockText(f.last_ok * 1000)}.` : "";
+    const source = isGas ? "Gaz : relevés du compteur Gazpar, lus dans l'espace client GRDF, avec 1 à 2 jours de retard." : "Électricité : relevés d'Enedis par Conso API, avec un jour de retard.";
+    stack.appendChild(make("p", "group-note", `${source}${at}`));
   }
-  const note = isGas ? en.gasStateNote(f) : en.stateNote(f);
-  if (note) stack.appendChild(make("p", "group-note", note));
-  const at = Number.isFinite(f.last_ok) ? ` Dernier relevé à ${clockText(f.last_ok * 1000)}.` : "";
-  const source = isGas ? "Relevés du compteur Gazpar, lus dans l'espace client GRDF, avec 1 à 2 jours de retard." : "Relevés d'Enedis par Conso API, avec un jour de retard.";
-  stack.appendChild(make("p", "group-note", `${source}${at}`));
   body.replaceChildren(stack);
+}
+
+/** Le zoom à la demi-heure de l'électricité : le jour lu s'il a sa courbe (7 derniers jours), sinon la veille. */
+function renderZoom(zoom, e, key) {
+  zoom.replaceChildren();
+  if (!e) return;
+  const day = key && en.dayCurve(e.curve, key).length ? key : e.yesterday?.date;
+  const curve = day ? en.dayCurve(e.curve, day) : [];
+  if (!curve.length) return;
+  const start = en.fromKey(day);
+  start.setHours(0, 0, 0, 0);
+  const t0 = start.getTime() / 1000;
+  const host = make("div", "chart-host");
+  host.appendChild(lineChart([{ colorIndex: 1, points: curve }], t0, t0 + 86400, { width: 393, height: 160, ariaLabel: `Puissance moyenne d'électricité par demi-heure, ${en.dayLabel(day)}, en kW` }));
+  zoom.append(make("p", "group-title", `${en.dayLabel(day)}, électricité en kW par demi-heure`), host);
 }
 
 // ---------------------------------------------------------------------------

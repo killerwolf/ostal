@@ -426,6 +426,11 @@ fn linky_is_read_only_and_never_shows_the_meter_or_the_token() {
         assert_eq!(e["state"], "off");
         assert_eq!(e["daily"], json!([]));
         assert!(e["yesterday"].is_null());
+        // La température dehors jour par jour : rien tant que la Météo est éteinte.
+        assert_eq!(
+            off.json()["outside"],
+            json!({"enabled": false, "daily": []})
+        );
         assert_settings_refused(&client, &token, "linky").await;
         let r = client.request("GET", "/api/energy", None, None).await;
         assert_eq!(r.status, 401);

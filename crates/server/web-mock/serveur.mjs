@@ -38,9 +38,9 @@ export const SCENARIOS = {
   "commande-erreur": "Toute commande d'appareil est refusée (erreur 500).",
   meteo: "L'extension Météo a un relevé : « À l'extérieur » 8,4 °C, et sa courbe horaire sur 7 jours.",
   "sans-evenement": "Aucun événement de détection.",
-  energie: "L'extension Électricité (Linky) a 400 jours de relevés et la courbe de la veille : section « Électricité » de Maison, page Consommation.",
+  energie: "L'extension Électricité (Linky) a 400 jours de relevés et la courbe de la veille : section « Électricité » de Maison, page Consommation (avec la température dehors par jour et le mode de la maison : une semaine de vacances il y a 9 à 15 jours).",
   "energie-jeton-refuse": "Électricité : le jeton Conso API est refusé ; les relevés d'avant restent montrés.",
-  gaz: "Les extensions Électricité (Linky) et Gaz (GRDF) ont 400 jours de relevés (kWh et m³ pour le gaz, la veille comprise) : section « Énergie » de Maison, page Consommation à deux fluides.",
+  gaz: "Les extensions Électricité (Linky) et Gaz (GRDF) ont 400 jours de relevés (kWh et m³ pour le gaz, la veille comprise) : section « Énergie » de Maison, page Consommation à deux fluides (température dehors et mode de la maison jour par jour ; le gaz suit le froid).",
   "gaz-identifiants-refuses": "Gaz seul : identifiant ou mot de passe GRDF refusés ; les relevés d'avant restent montrés, la veille manque (dernier jour relevé).",
   "grande-maison": "Dix pièces (six de plus que la démo, chacune avec une lampe) : l'écran Maison défile, le grand titre se replie.",
   etages: "Un plan en vrais mètres sur deux étages (Rez-de-chaussée et Étage, 13 × 9 m) : appareils à un mètre l'un de l'autre, volets et fenêtres sur les murs du bord.",
@@ -271,7 +271,7 @@ function seedState(scenario, nowMs = Date.now()) {
     weather: scenario === "meteo"
       ? { enabled: true, place: "Lyon", reading: { temperature: 8.4, humidity: 82, pressure: 1014, at: now - 600 }, failing: false, hourly: outsideHourly(now) }
       : { enabled: true, place: "Lyon", reading: null, failing: false },
-    energy: { electricity: seedElectricity(scenario === "gaz" ? "energie" : scenario, nowMs), gas: seedGas(scenario, nowMs) },
+    energy: { electricity: seedElectricity(scenario === "gaz" ? "energie" : scenario, nowMs), gas: seedGas(scenario, nowMs), outside: seedOutside(scenario, nowMs) },
     pushEnabled: true,
     pushSubs: [],
     connections: [
@@ -335,19 +335,84 @@ function outsideHourly(now) {
 // la courbe à la demi-heure des 7 derniers jours (nuit basse, pics le matin et le soir). Déterministe.
 const pad2 = (n) => String(n).padStart(2, "0");
 const localKey = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+const ENERGY_SCENARIOS = new Set(["energie", "energie-jeton-refuse", "gaz", "gaz-identifiants-refuses"]);
+
+// Le jour `k` jours avant aujourd'hui (date locale, à midi) : la température dehors (`outside` de GET /api/energy,
+// saisons plus un écart d'un jour à l'autre) et la part du temps où la maison était vide (GET /api/mode/history) :
+// une semaine de vacances il y a 9 à 15 jours, les jours de semaine vides de 8 h 30 à 18 h 30, le week-end deux
+// heures et demie l'après-midi. Le gaz suit le froid et l'électricité baisse quand la maison est vide. Déterministe.
+function mockDay(nowMs, k) {
+  const d = new Date(nowMs);
+  d.setHours(12, 0, 0, 0);
+  d.setDate(d.getDate() - k);
+  const doy = Math.floor((d - new Date(d.getFullYear(), 0, 0)) / 86400000);
+  const mean = Math.round((12 - 9 * Math.cos((2 * Math.PI * (doy - 15)) / 365) + 2.6 * Math.sin(k * 0.9) + 1.1 * Math.cos(k * 2.3)) * 10) / 10;
+  const weekend = d.getDay() === 0 || d.getDay() === 6;
+  const vacation = k >= 9 && k <= 15;
+  const away = vacation ? 1 : weekend ? 0.104 : 0.417;
+  return { d, key: localKey(d), mean, min: Math.round((mean - 3.5 - Math.abs(Math.sin(k)) * 2) * 10) / 10, max: Math.round((mean + 4 + Math.abs(Math.cos(k)) * 2) * 10) / 10, away, vacation, weekend };
+}
+
+// La température dehors jour par jour (`outside` de GET /api/energy) : 400 jours jusqu'à la veille.
+function seedOutside(scenario, nowMs) {
+  if (!ENERGY_SCENARIOS.has(scenario)) return { enabled: false, daily: [] };
+  const daily = [];
+  for (let k = 400; k >= 1; k--) {
+    const m = mockDay(nowMs, k);
+    daily.push([m.key, m.mean, m.min, m.max]);
+  }
+  return { enabled: true, daily };
+}
+
+// GET /api/mode/history?since=AAAA-MM-JJ : 6 mois au plus (183 jours), aujourd'hui compris (en cours) ; rien de connu
+// hors des scénarios d'énergie. Comme le vrai serveur : seulement le mode, jamais qui.
+function modeHistory(scenario, nowMs, since) {
+  const oldest = mockDay(nowMs, 183).key;
+  const from = /^\d{4}-\d{2}-\d{2}$/.test(since ?? "") && since > oldest ? since : oldest;
+  const known = ENERGY_SCENARIOS.has(scenario);
+  const intervals = [];
+  const daily = [];
+  for (let k = 183; k >= 0; k--) {
+    const m = mockDay(nowMs, k);
+    if (m.key < from) continue;
+    const midnight = new Date(m.d);
+    midnight.setHours(0, 0, 0, 0);
+    const t0 = midnight.getTime() / 1000;
+    const at = (h) => Math.min(t0 + h * 3600, nowMs / 1000);
+    if (!known) { daily.push([m.key, null]); continue; }
+    const spans = m.vacation ? [[0, 24, "vacances"]] : m.weekend ? [[0, 14, "present"], [14, 16.5, "absent"], [16.5, 24, "present"]] : [[0, 8.5, "present"], [8.5, 18.5, "absent"], [18.5, 24, "present"]];
+    let total = 0;
+    let away = 0;
+    for (const [a, b, mode] of spans) {
+      const s = at(a);
+      const e = at(b);
+      if (e <= s) continue;
+      intervals.push([s, e, mode]);
+      total += e - s;
+      if (mode !== "present") away += e - s;
+    }
+    daily.push([m.key, total >= 3600 ? Math.round((away / total) * 1000) / 1000 : null]);
+  }
+  // Des intervalles contigus du même mode sont fusionnés, comme le serveur qui ne note que les changements.
+  const merged = [];
+  for (const iv of intervals) {
+    const last = merged.at(-1);
+    if (last && last[2] === iv[2] && Math.abs(last[1] - iv[0]) < 1) last[1] = iv[1];
+    else merged.push([...iv]);
+  }
+  return { since: from, oldest, mode: "present", intervals: merged, daily };
+}
 function seedElectricity(scenario, nowMs) {
   if (scenario !== "energie" && scenario !== "energie-jeton-refuse") {
     return { enabled: false, state: "off", yesterday: null, daily: [], curve: [], last_ok: null, backfilling: false, curve_unavailable: false };
   }
-  const today = new Date(nowMs);
-  today.setHours(12, 0, 0, 0);
   const daily = [];
   for (let k = 400; k >= 1; k--) {
-    const d = new Date(today);
-    d.setDate(d.getDate() - k);
-    const doy = Math.floor((d - new Date(d.getFullYear(), 0, 0)) / 86400000);
-    const kwh = 9 + 4.5 * Math.cos((2 * Math.PI * (doy - 15)) / 365) + 1.8 * Math.sin(k * 1.7) + 0.7 * Math.cos(k * 0.37);
-    daily.push([localKey(d), Math.round(kwh * 1000) / 1000]);
+    const m = mockDay(nowMs, k);
+    // Plus en hiver (éclairage) ; la maison vide consomme le talon (frigo, box) : -55 % le temps vide.
+    const base = 10 + 0.25 * (12 - m.mean) + 1.2 * Math.sin(k * 1.7) + 0.5 * Math.cos(k * 0.37);
+    const kwh = Math.max(2.5, base * (1 - 0.55 * m.away));
+    daily.push([m.key, Math.round(kwh * 1000) / 1000]);
   }
   const midnight = new Date(nowMs);
   midnight.setHours(0, 0, 0, 0);
@@ -379,18 +444,15 @@ function seedGas(scenario, nowMs) {
     return { enabled: false, state: "off", yesterday: null, latest: null, daily: [], volume: [], last_ok: null, backfilling: false };
   }
   const refused = scenario === "gaz-identifiants-refuses";
-  const today = new Date(nowMs);
-  today.setHours(12, 0, 0, 0);
   const daily = [];
   const volume = [];
   for (let k = 400; k >= (refused ? 2 : 1); k--) {
-    const d = new Date(today);
-    d.setDate(d.getDate() - k);
-    const doy = Math.floor((d - new Date(d.getFullYear(), 0, 0)) / 86400000);
-    const heating = Math.max(0, 4.5 * Math.cos((2 * Math.PI * (doy - 20)) / 365) + 2.5);
-    const m3 = Math.round(0.8 + heating + 1.2 * Math.abs(Math.sin(k * 1.3)));
-    daily.push([localKey(d), Math.round(m3 * 11.2)]);
-    volume.push([localKey(d), m3]);
+    const m = mockDay(nowMs, k);
+    // Le chauffage suit le froid (sous 17 °C dehors) ; en vacances, le thermostat est baissé (hors-gel).
+    const heating = Math.max(0, 17 - m.mean) * 0.6 * (m.vacation ? 0.3 : 1);
+    const m3 = Math.round(0.8 + heating + 0.6 * Math.abs(Math.sin(k * 1.3)));
+    daily.push([m.key, Math.round(m3 * 11.2)]);
+    volume.push([m.key, m3]);
   }
   const last = daily.length - 1;
   const lastDay = { date: daily[last][0], kwh: daily[last][1], m3: volume[last][1] };
@@ -580,6 +642,11 @@ export function start({ port = 0, scenario = "normal", quiet = true, web = WEB }
     }
     if (method === "GET" && pathname === "/api/weather") return sendJson(res, 200, S.weather);
     if (method === "GET" && pathname === "/api/energy") return sendJson(res, 200, S.energy);
+    if (method === "GET" && pathname === "/api/mode/history") {
+      const since = searchParams.get("since");
+      if (since !== null && !/^\d{4}-\d{2}-\d{2}$/.test(since)) return apiError(res, 400, "bad_request", "since : une date AAAA-MM-JJ");
+      return sendJson(res, 200, modeHistory(S.scenario, Date.now(), since));
+    }
     if (method === "GET" && pathname === "/api/extensions") {
       return sendJson(res, 200, {
         extensions: [

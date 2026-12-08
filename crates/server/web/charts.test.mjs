@@ -1,7 +1,7 @@
 // Essai à la main (non embarqué dans le serveur) : node crates/server/web/charts.test.mjs
 // Les repères d'axe au changement d'heure (offset injecté, comme Europe/Paris).
 import assert from "node:assert/strict";
-import { axisRange, barChart, barScale, dayBands, labelEvery, lineChart, roundMarks, tempChart, valueOnCurve, yLabel } from "./charts.js";
+import { awayOpacity, axisRange, barChart, barScale, comboChart, dayBands, labelEvery, lineChart, roundMarks, tempChart, valueOnCurve, yLabel } from "./charts.js";
 
 const sec = (iso) => Date.parse(iso) / 1000;
 const fall = sec("2026-10-25T01:00:00Z"); // 3 h d'été -> 2 h d'hiver
@@ -124,5 +124,56 @@ console.log("ok");
   assert.ok(empty.some((n) => n.textContent === "Aucun relevé sur cette période"));
   const line = lineChart([], 0, 86400, { ariaLabel: "Puissance d'hier" });
   assert.equal(line.attrs["aria-label"], "Puissance d'hier");
+}
+// Le graphique combiné de Consommation : barres côte à côte, fond des jours vides, température sur l'axe de droite.
+{
+  const walk = (n) => [n, ...n.children.flatMap(walk)];
+  const entries = [
+    { key: "a", label: "1", title: "lun. 1 déc.", electricity: 10, gas: 60, away: 0, temp: { mean: 4.2 } },
+    { key: "b", label: "2", title: "mar. 2 déc.", electricity: 6, gas: null, away: 1, temp: null },
+    { key: "c", label: "3", title: "mer. 3 déc.", electricity: null, gas: 40, away: null, temp: { mean: 9.8 } },
+    { key: "d", label: "4", title: "jeu. 4 déc.", electricity: 8, gas: 45, away: 0.5, temp: { mean: 7.1 } },
+  ];
+  const all = { electricity: true, gas: true, away: true, temp: true };
+  const c = comboChart(entries, all, { width: 393, height: 240 });
+  assert.ok(c.hasData);
+  const nodes = walk(c.svg);
+  const elec = nodes.filter((n) => n.name === "rect" && n.attrs.class === "bar s1");
+  const gasBars = nodes.filter((n) => n.name === "rect" && n.attrs.class === "bar s2");
+  assert.equal(elec.length, 3, "pas de barre pour un jour inconnu");
+  assert.equal(gasBars.length, 3);
+  assert.ok(Number(gasBars[0].attrs.y) > Number(elec[0].attrs.y) + Number(elec[0].attrs.height), "deux bandes : le gaz sous l'électricité");
+  assert.equal(gasBars[0].attrs.x, elec[0].attrs.x, "alignées sur le même jour");
+  assert.equal(elec[0].children[0].textContent, "lun. 1 déc. : 10 kWh (électricité)");
+  const bands = nodes.filter((n) => n.name === "rect" && n.attrs.class === "away");
+  assert.equal(bands.length, 2, "un fond seulement pour une part > 0 (ni pour 0, ni pour un jour inconnu)");
+  assert.ok(Number(bands[0].attrs["fill-opacity"]) > Number(bands[1].attrs["fill-opacity"]), "opacité proportionnelle à la part");
+  assert.equal(awayOpacity(0), 0);
+  assert.equal(awayOpacity(null), 0);
+  assert.equal(awayOpacity(1), 0.36);
+  const temp = nodes.find((n) => n.name === "path" && n.attrs.class === "line s0 dash");
+  assert.equal((temp.attrs.d.match(/M/g) ?? []).length, 2, "la courbe est coupée sur le jour sans température");
+  assert.ok(nodes.some((n) => n.name === "text" && n.attrs.class === "taxis"), "l'axe des °C à droite");
+  assert.equal(nodes.filter((n) => n.name === "circle").length, 1, "un point seul (jour isolé) est un rond");
+  // Masquer : le gaz seul garde des barres pleines largeur ; sans la température, pas d'axe de droite.
+  const gasOnly = walk(comboChart(entries, { gas: true }, {}).svg);
+  assert.equal(gasOnly.filter((n) => n.attrs?.class === "bar s1").length, 0);
+  assert.ok(!gasOnly.some((n) => n.attrs?.class === "taxis"));
+  assert.ok(!gasOnly.some((n) => n.attrs?.class === "away"));
+  const h1 = Number(gasOnly.find((n) => n.attrs?.class === "bar s2").attrs.height);
+  assert.ok(h1 > Number(gasBars[0].attrs.height) * 1.8, "une seule série : toute la hauteur");
+  // Rien d'affiché, ou rien du tout.
+  assert.ok(walk(comboChart(entries, {}, {}).svg).some((n) => n.textContent === "Aucune série affichée"));
+  const none = comboChart([{ key: "x", label: "1", electricity: null, gas: null, away: null, temp: null }], all, {});
+  assert.ok(!none.hasData && walk(none.svg).some((n) => n.textContent === "Aucun relevé sur cette période"));
+  // Le doigt : l'index du jour sous une abscisse, un cadre et un rond sur la température.
+  assert.equal(c.indexAt(0), 0);
+  assert.equal(c.indexAt(10_000), 3);
+  c.cursor.show(3);
+  const pick = walk(c.svg).find((n) => n.attrs?.class === "pick");
+  assert.equal(pick.attrs.visibility, "visible");
+  assert.equal(walk(c.svg).filter((n) => n.name === "circle").length, 2);
+  c.cursor.hide();
+  assert.equal(pick.attrs.visibility, "hidden");
 }
 console.log("charts ok");

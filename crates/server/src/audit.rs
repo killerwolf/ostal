@@ -659,7 +659,7 @@ fn cutoff_date(now: f64) -> Option<NaiveDate> {
 }
 
 /// L'instant d'il y a 6 mois.
-fn cutoff_ts(now: f64) -> Option<f64> {
+pub fn cutoff_ts(now: f64) -> Option<f64> {
     local(now)?
         .checked_sub_months(Months::new(RETENTION_MONTHS))
         .map(|d| d.timestamp() as f64)

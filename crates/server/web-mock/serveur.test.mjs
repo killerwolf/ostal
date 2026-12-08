@@ -139,6 +139,18 @@ try {
   assert.ok(!/\d{14}|@/.test(JSON.stringify(both)), "jamais de PCE ni d'identifiant");
   const gazpar = (await (await get("/api/extensions", token)).json()).extensions.find((x) => x.id === "gazpar");
   assert.equal(gazpar.enabled, true);
+  // La page Consommation : la température dehors par jour (`outside`) et le mode de la maison jour par jour (6 mois).
+  assert.equal(both.outside.enabled, true);
+  assert.equal(both.outside.daily.length, 400);
+  assert.ok(both.outside.daily.every(([d, mean, min, max]) => /^\d{4}-\d{2}-\d{2}$/.test(d) && min <= mean && mean <= max && mean > -15 && mean < 35));
+  const modes = await (await get("/api/mode/history?since=2000-01-01", token)).json();
+  assert.equal(modes.since, modes.oldest, "6 mois au plus");
+  assert.equal(modes.daily.length, 184);
+  assert.ok(modes.daily.every(([, s]) => s === null || (s >= 0 && s <= 1)));
+  assert.equal(modes.daily.filter(([, s]) => s === 1).length, 7, "une semaine de vacances");
+  assert.ok(modes.intervals.every(([a, b, m]) => a < b && ["present", "absent", "vacances"].includes(m)));
+  assert.ok(!/Hamdi|Léa|user/.test(JSON.stringify(modes)), "jamais qui");
+  assert.equal((await get("/api/mode/history?since=hier", token)).status, 400);
   await get("/__mock/scenario/gaz-identifiants-refuses");
   const refused = (await (await get("/api/energy", token)).json()).gas;
   assert.equal(refused.state, "rejected");
