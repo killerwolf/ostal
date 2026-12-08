@@ -351,15 +351,19 @@ impl UserTokens {
         let mut state = self.lock();
         self.ensure_migrated(&mut state);
         let wanted = hash_of(token);
-        state
-            .entries
-            .iter()
-            .filter(|e| e.kind == kind)
-            .find(|e| match hex::decode(&e.hash) {
-                Ok(bytes) if bytes.len() == 32 => bytes.ct_eq(wanted.as_slice()).into(),
+        // Tous les jetons du type sont comparés, sans sortie anticipée : le temps de réponse ne
+        // trahit ni la position du jeton trouvé ni un préfixe.
+        let mut found: Option<TokenInfo> = None;
+        for e in state.entries.iter().filter(|e| e.kind == kind) {
+            let same = match hex::decode(&e.hash) {
+                Ok(bytes) if bytes.len() == 32 => bool::from(bytes.ct_eq(wanted.as_slice())),
                 _ => false,
-            })
-            .map(TokenInfo::from)
+            };
+            if same {
+                found = Some(TokenInfo::from(e));
+            }
+        }
+        found
     }
 
     fn persist(&self, entries: &[Entry]) -> Result<()> {
@@ -538,6 +542,28 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn verify_finds_token_at_any_position() {
+        let store = UserTokens::in_memory();
+        let tokens: Vec<String> = (0..4).map(|_| Change::draw()).collect();
+        let change = store.change();
+        for (i, t) in tokens.iter().enumerate() {
+            change
+                .install("lea", Kind::Mode, &format!("tel {i}"), None, t)
+                .unwrap();
+        }
+        drop(change);
+        for (i, t) in tokens.iter().enumerate() {
+            let info = store.verify(Kind::Mode, t).expect("jeton connu");
+            assert_eq!(info.label, format!("tel {i}"));
+        }
+        assert!(store.verify(Kind::Mode, &Change::draw()).is_none());
+        assert!(store
+            .verify(Kind::Mode, &format!("{}0", tokens[0]))
+            .is_none());
+        assert!(store.verify(Kind::Read, &tokens[3]).is_none());
     }
 
     #[test]
