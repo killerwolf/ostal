@@ -17,8 +17,9 @@ couleur ou une taille ailleurs.
 4. **Signaler seulement l'anormal.** On n'écrit pas « En ligne » : seulement « pile faible » ou
    « injoignable » (le même mot sur la liste, le plan et le détail). Un appareil injoignable montre
    « — » à la place de sa dernière mesure.
-5. **Une seule navigation.** Les onglets du haut (Plan, Appareils, Températures, Caméras,
-   Automatisations) ; l'appairage, rare, est derrière « + Ajouter ».
+5. **Une seule navigation.** Les onglets du haut (Maison, Températures, Caméras, comme l'app
+   web ; Maison a un segment Liste · Plan) ; les Automatisations sont dans le menu Présentation ;
+   l'appairage, rare, est derrière « + Ajouter ».
 6. **Léger.** Des aplats (parfois transparents) et des traits fins. Ni flou, ni ombre, ni texture,
    ni animation : tout doit rester simple à dessiner dans egui comme en CSS.
 
@@ -69,7 +70,7 @@ sert qu'au nom. Le logotype est en haut du README et sur l'écran de connexion d
 | (dans `colors`) | `video_bg` et `video_text` : le fond sombre d'une image vidéo et son texte, les mêmes dans les deux thèmes (voulu) ; `series_1` à `series_8` : les courbes |
 | `temperature` | `stops` : cinq paliers de 2 °C, du bleu à 16 °C au rouge à 24 °C ; `step` ; `fill_alpha` (transparence de l'aplat d'une pièce) |
 | `space` | `xs` 4, `sm` 8, `md` 12, `lg` 16, `xl` 24 |
-| `radius` | `sm` 4, `md` 6, `lg` 8, `card` 10 (cartes et bandeaux), `group` 12 (app web : sections de pièce, listes groupées, rail du segment), `sheet` 20 (app web : haut d'une feuille) ; l'app de bureau n'emploie pas `group` ni `sheet` |
+| `radius` | `sm` 4, `md` 6, `lg` 8, `card` 10 (cartes et bandeaux), `group` 12 (cartes de pièce de Maison, listes groupées, rail du segment), `sheet` 20 (haut d'une feuille : la fiche d'un appareil dans une fenêtre étroite) ; employés par l'app web et l'app de bureau |
 | `tile` | `width` (180, repli), `desktop_width` (192 : la tuile de l'app de bureau, six colonnes de 192 et 16 d'écart = 1232 px), `min_width`, `height`, `radius`, `icon` (taille de l'icône), `on_tint_alpha` (part de `lueur` dans le fond d'une lampe allumée) |
 | `size` | `row` (ligne d'appareil, 30, pour la web app), `dot` (point d'état, 7), `control` (24), `item_gap_y`, `button_pad_x`, `button_pad_y`, `window_desktop_w` / `window_desktop_h` (1280 × 800 : app de bureau), `window_server_w` / `window_server_h` (780 × 640 : maquettes de la fenêtre du serveur, qui s'ouvre en 900 × 720 avec ses textes 2 px plus grands, voir `crates/server-app/src/ui/text.rs`) |
 | `font` | `family`, `weight` (`normal`, `strong`), `line_height`, `size` (`caption` 11, `body` 13, `title` 15, `heading` 18, `display` 26) |
@@ -90,21 +91,21 @@ Dans le client : `crates/theme/src/lib.rs`. Ils sont décrits ici par leurs toke
 app les redessinera elle-même avec les mêmes variables, il n'y a pas de feuille de style de
 composants.
 
-- **Tuile d'appareil** (`devices::card`, tokens `tile.*`) : une carte de `tile.min_width` à environ
-  `tile.width` de large (les colonnes remplissent la ligne, `devices::columns_for`) et de
-  `tile.height` de haut, rayon `tile.radius`, fond `surface`, trait fin `line`. En haut à gauche,
-  une grande icône d'état de `tile.icon`, dessinée avec des formes (`tile_icons`, jamais un glyphe de
-  police) ; en dessous le nom (deux lignes au plus, coupé par « … ») ; en bas la valeur en
-  `font.size.heading` + 2, et à droite un petit texte (humidité, « Bouton », « injoignable », « pile
-  faible »). Une lampe allumée prend `lueur` à `tile.on_tint_alpha` sur le fond et une icône
-  `lueur` ; une porte ou une fenêtre ouverte est en `warn` ; un appareil injoignable est estompé ; une
-  pile faible a un petit point `warn` sur l'icône. Un clic agit : bascule (lumière seulement), ouvre, ferme ou arrête
-  (volet), ou ouvre le détail (prise, capteur, porte, télécommande, injoignable) ; un second clic
-  pendant 400 ms ou pendant une commande est ignoré. Les pièces se rangent en blocs côte à côte
-  (`devices::place_blocks`, 4 colonnes au plus par bloc). Les trois points en
-  haut à droite (dessinés) et le clic droit ouvrent le détail de toutes les tuiles. La commande est
-  montrée aussitôt (contour `accent_text` jusqu'à la réponse) ; un refus remet l'affichage.
-  Les ponts sont à la fin, en tuiles plus basses et plus grises.
+- **Carte de pièce** (`maison::show_list`, `radius.group`) : la Liste de Maison, comme l'app web.
+  Une carte par pièce, en grille de 3 colonnes au plus, chacune d'au moins 300 px
+  (`maison::columns_for`). Bande d'en-tête de 44 px en `surface` (un peu de `lueur` à
+  `tile.on_tint_alpha` quand une lumière est allumée) : le nom, l'étage en petit (non groupé, à
+  partir de deux étages), les lectures des capteurs et la température moyenne collée au bord droit
+  (`temperature_fill`). Puis une rangée de 44 px par appareil, séparée par un trait `line` : icône
+  (`tile_icons`), nom, valeur (`lueur_text` allumé, `warn` ouvert ou injoignable) et, à droite,
+  l'interrupteur d'une lumière (piste `lueur`) ou la flèche d'un volet. Contour `line`, `warn`
+  quand un appareil ne répond plus. Groupée par étage (menu Affichage), un titre
+  « Rez-de-chaussée · 3 pièces » en `text_secondary` au-dessus des cartes de l'étage.
+- **Segment** (`maison::segment`) : rail `surface_alt` arrondi à `radius.group`, le choix en
+  `surface` avec un trait `line` (Liste · Plan, étages du plan).
+- **Feuille** : sous `size.detail_narrow`, la fiche s'ouvre en feuille en bas de la fenêtre, haut
+  arrondi à `radius.sheet`, sur un voile.
+- Les tokens `tile.*` (ancienne grille de tuiles d'appareil) restent pour la teinte `tile.on_tint_alpha` et la taille des icônes `tile.icon` ; la grille de tuiles est remplacée par les cartes de pièce.
 - **En-tête de pièce** (`room_heading`) : le nom en `font.size.title`, l'étage en `caption`
   discret et, si la pièce a un capteur joignable, une pastille de température moyenne teintée par
   l'échelle de température (la même que le plan).
@@ -113,8 +114,8 @@ composants.
   `detail_panel_min` et `detail_panel_max` ; la grille se réorganise dans la place restante. La
   tuile choisie est en `state.selected` avec un contour `accent_text`. Un clic sur une autre tuile
   change l'appareil ; « Fermer » et Échap ferment (Échap annule d'abord un nom ou une confirmation en
-  cours) ; si l'appareil disparaît, le panneau se ferme. Sous `size.detail_narrow` (800 px) de large, le
-  panneau prend toute la largeur à la place de la grille (`detail_full`). Un bandeau signale un
+  cours) ; si l'appareil disparaît, le panneau se ferme. Sous `size.detail_narrow` (800 px) de large, la
+  fiche s'ouvre en feuille (`detail_sheet`, haut arrondi à `radius.sheet`). Un bandeau signale un
   appareil injoignable ; sous l'en-tête tout défile. Quatre blocs : 1. l'en-tête (grande icône, nom, pièce, valeur en grand quand aucune courbe
   ne la montre, interrupteur d'une lumière ou d'une prise) ; 2. la courbe et les périodes,
   seulement si l'appareil en a une (température, ouverture, consommation, volet) : jamais de section

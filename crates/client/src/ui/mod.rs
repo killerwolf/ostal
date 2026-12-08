@@ -12,6 +12,7 @@ mod connections;
 mod customize;
 mod devices;
 mod events;
+mod maison;
 mod native_menu;
 mod notify;
 mod plan;
@@ -40,6 +41,7 @@ pub use ostal_client::model::Device;
 pub fn apply_theme(ctx: &egui::Context) {
     theme::apply(ctx);
 }
+use ostal_client::affichage::{self, Affichage, Tri, Vue};
 use ostal_client::model::{Change, Model};
 use ostal_client::net::error::api_message;
 use ostal_client::net::files::MAX_BACKUP_BYTES;
@@ -67,30 +69,24 @@ pub struct ViewRequests {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum View {
-    Plan,
-    Devices,
+    /// Maison : la Liste (cartes par pièce) ou le Plan, selon `affichage.vue`.
+    Maison,
     Temperatures,
     Cameras,
+    /// Automatisations : hors de la barre d'onglets (Présentation › Automatisations, ⌥⌘A).
     Rules,
     /// Mes connexions : hors de la barre d'onglets (Fichier › Mes connexions…).
     Connections,
 }
 
 impl View {
-    /// Les onglets, dans l'ordre de la barre.
-    const ALL: [View; 5] = [
-        View::Devices,
-        View::Plan,
-        View::Temperatures,
-        View::Cameras,
-        View::Rules,
-    ];
+    /// Les onglets, dans l'ordre de la barre (comme l'app web).
+    const ALL: [View; 3] = [View::Maison, View::Temperatures, View::Cameras];
 
     /// Nom de l'onglet.
     fn title(self) -> &'static str {
         match self {
-            View::Devices => "Appareils",
-            View::Plan => "Plan",
+            View::Maison => "Maison",
             View::Rules => "Automatisations",
             View::Temperatures => "Températures",
             View::Cameras => "Caméras",
@@ -264,6 +260,11 @@ pub struct MatterApp {
     log: VecDeque<String>,
     toasts: Vec<Toast>,
     view: View,
+    /// Réglages de Maison sur ce Mac (Liste ou Plan, menu Affichage, Mon ordre), lus au
+    /// lancement et écrits à chaque changement dans `affichage.json`.
+    affichage: Affichage,
+    /// Le mode « Modifier mon ordre… » de la Liste, quand il est ouvert.
+    room_edit: Option<maison::RoomEdit>,
     plan: plan::PlanView,
     rules: rules::RulesView,
     /// Événements de détection (ticket n° 18), à côté de la mosaïque des caméras.
@@ -330,7 +331,12 @@ struct SyncAlert {
 impl MatterApp {
     pub fn new(backend: Backend, events: mpsc::Receiver<Event>) -> Self {
         let saved_address = backend.saved_url();
+        let affichage = backend.load_affichage();
+        let mut plan = plan::PlanView::new();
+        plan.remember_floor(affichage.dernier_etage.clone());
         Self {
+            affichage,
+            room_edit: None,
             saved_address,
             ever_connected: false,
             backend,
@@ -369,8 +375,8 @@ impl MatterApp {
             log_open: false,
             log: VecDeque::new(),
             toasts: Vec::new(),
-            view: View::Devices,
-            plan: plan::PlanView::new(),
+            view: View::Maison,
+            plan,
             rules: rules::RulesView::new(),
             events_view: events::EventsView::new(),
             confirm_clear: None,
@@ -395,7 +401,7 @@ impl MatterApp {
     /// Sélectionne, dès qu'il est connu, le premier appareil dont le nom contient `filter`.
     pub fn select_device_named(&mut self, filter: String) {
         self.select_on_arrival = Some(filter);
-        self.view = View::Devices;
+        self.view = View::Maison;
     }
 
     /// Ouvre l'onglet « Automatisations ».
@@ -462,9 +468,9 @@ impl MatterApp {
         self.open_camera_on_arrival = Some(filter.to_lowercase());
     }
 
-    /// Ouvre l'onglet « Plan » directement en mode Modifier (essais, captures).
+    /// Ouvre Maison › Plan directement en mode Modifier (essais, captures).
     pub fn show_plan_editing(&mut self) {
-        self.view = View::Plan;
+        self.show_plan();
         self.edit_plan_on_arrival = true;
     }
 
@@ -509,6 +515,7 @@ impl MatterApp {
                     self.load_connections();
                 }
                 native_menu::MenuCommand::Logout => self.backend.logout(),
+                native_menu::MenuCommand::Go(place) => self.go(place),
                 native_menu::MenuCommand::Quit => {
                     // Fenêtre visible et au premier plan : la question « modifications non
                     // envoyées » doit pouvoir s'afficher.
@@ -526,9 +533,87 @@ impl MatterApp {
         }
     }
 
-    /// Ouvre l'onglet « Plan ».
+    /// Ouvre Maison › Plan (option `--plan`) ; le choix n'est pas enregistré.
     pub fn show_plan(&mut self) {
-        self.view = View::Plan;
+        self.view = View::Maison;
+        self.affichage.vue = Vue::Plan;
+    }
+
+    /// Maison montre le Plan (et non la Liste).
+    fn on_plan(&self) -> bool {
+        self.view == View::Maison && self.affichage.vue == Vue::Plan && self.room_edit.is_none()
+    }
+
+    /// Change les réglages de Maison et les écrit sur ce Mac s'ils ont changé (un disque qui
+    /// refuse les laisse en mémoire, sans erreur).
+    fn set_affichage(&mut self, change: impl FnOnce(&mut Affichage)) {
+        let before = self.affichage.clone();
+        change(&mut self.affichage);
+        if self.affichage != before && !self.backend.save_affichage(&self.affichage) {
+            log::warn!("réglages de Maison non enregistrés (disque)");
+        }
+    }
+
+    /// Passe Maison en Liste ou en Plan (le segment, ⌘2) ; ouvre Maison d'abord si besoin.
+    fn set_maison_vue(&mut self, vue: Vue) {
+        if self.view != View::Maison {
+            self.close_detail();
+            self.view = View::Maison;
+        }
+        self.room_edit = None;
+        self.set_affichage(|a| a.vue = vue);
+    }
+
+    /// Les raccourcis de la barre (menu Présentation) : ⌘1 Maison, ⌘2 Maison › Plan (bascule
+    /// Liste · Plan quand Maison est déjà ouvert), ⌘3 Températures, ⌘4 Caméras, ⌥⌘A
+    /// Automatisations.
+    fn go(&mut self, place: native_menu::Place) {
+        if !self.connected() {
+            return;
+        }
+        match place {
+            native_menu::Place::Maison => self.go_view(View::Maison),
+            native_menu::Place::Plan => {
+                let vue = if self.view == View::Maison && self.affichage.vue == Vue::Plan {
+                    Vue::Liste
+                } else {
+                    Vue::Plan
+                };
+                self.set_maison_vue(vue);
+            }
+            native_menu::Place::Temperatures => self.go_view(View::Temperatures),
+            native_menu::Place::Cameras => self.go_view(View::Cameras),
+            native_menu::Place::Rules => self.go_view(View::Rules),
+        }
+    }
+
+    /// Ouvre une vue comme un clic sur son onglet : la fiche ouverte se ferme si l'on change de vue.
+    fn go_view(&mut self, view: View) {
+        if view != self.view {
+            self.close_detail();
+        }
+        self.view = view;
+    }
+
+    /// Sans barre de menus native (hors macOS, essais) : les mêmes raccourcis, lus par egui. Sur
+    /// le Mac, la barre de menus les prend avant egui : ils ne sont lus qu'une fois.
+    fn shortcut_keys(&mut self, ctx: &egui::Context) {
+        if self.native_menu.is_some() {
+            return;
+        }
+        let cmd = egui::Modifiers::COMMAND;
+        let alt_cmd = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
+        for (mods, key, place) in [
+            (cmd, egui::Key::Num1, native_menu::Place::Maison),
+            (cmd, egui::Key::Num2, native_menu::Place::Plan),
+            (cmd, egui::Key::Num3, native_menu::Place::Temperatures),
+            (cmd, egui::Key::Num4, native_menu::Place::Cameras),
+            (alt_cmd, egui::Key::A, native_menu::Place::Rules),
+        ] {
+            if ctx.input_mut(|i| i.consume_key(mods, key)) {
+                self.go(place);
+            }
+        }
     }
 
     /// Les commandes ne sont possibles que liés au serveur.
@@ -887,7 +972,7 @@ impl MatterApp {
         // (vue, [« modifié ailleurs », « non enregistré »] accordés avec le nom, état)
         for (view, names, editing, conflict, notice) in [
             (
-                View::Plan,
+                View::Maison,
                 ["Plan modifié ailleurs", "Plan non enregistré"],
                 self.plan.editing(),
                 self.plan.conflict_pending(),
@@ -907,8 +992,12 @@ impl MatterApp {
                     label: format!("⚠ {}", names[0]),
                     detail: format!(
                         "Un autre client a modifié cette partie pendant votre édition : \
-                         choisissez quelle version garder (onglet « {} »).",
-                        view.title()
+                         choisissez quelle version garder ({}).",
+                        if view == View::Maison {
+                            "Maison › Plan"
+                        } else {
+                            view.title()
+                        }
                     ),
                 });
             } else if let Some(detail) = notice {
@@ -968,7 +1057,7 @@ impl MatterApp {
 
     /// Lit l'historique de l'appareil affiché quand la fiche s'ouvre ou que la fenêtre change.
     fn maintain_series(&mut self) {
-        if !self.connected() || !matches!(self.view, View::Devices | View::Plan) {
+        if !self.connected() || self.view != View::Maison {
             return;
         }
         let Some(id) = self.selected else { return };
@@ -2260,8 +2349,8 @@ impl MatterApp {
     }
 
     /// Le panneau de détail, à droite de la vue (inspecteur) : redimensionnable, de la largeur
-    /// des tokens. Sur une fenêtre étroite il n'est pas dessiné ici : `detail_full` le met à la
-    /// place de la vue.
+    /// des tokens. Sur une fenêtre étroite il n'est pas dessiné ici : `detail_sheet` l'ouvre en
+    /// feuille par-dessus la page.
     fn detail_panel(&mut self, ui: &mut egui::Ui, layout: &devices::Layout) {
         if self.selected_device().is_none() {
             return;
@@ -2272,7 +2361,7 @@ impl MatterApp {
         }
         let size = theme::tokens().size;
         let surface = theme::palette(ui).surface;
-        // Largeur fixe de 360 px, fond de carte : la grille passe alors à 4 colonnes.
+        // Largeur fixe de 360 px, fond de carte : la Liste se resserre à côté.
         egui::Panel::right("device_detail")
             .resizable(false)
             .exact_size(size.detail_panel)
@@ -2288,13 +2377,71 @@ impl MatterApp {
             });
     }
 
-    /// Fenêtre étroite : le détail prend toute la largeur, à la place de la vue. Rend `true` s'il
-    /// l'a dessiné.
-    fn detail_full(&mut self, ui: &mut egui::Ui, layout: &devices::Layout) -> bool {
+    /// Fenêtre étroite (sous `detail_narrow`) : la fiche s'ouvre en feuille, par-dessus la page,
+    /// sur un voile ; le haut est arrondi (`radius.sheet`). Un clic sur le voile ou Échap la
+    /// ferme. Rend `true` s'il l'a dessinée.
+    #[allow(deprecated)]
+    fn detail_sheet(&mut self, ui: &mut egui::Ui, layout: &devices::Layout) -> bool {
         if self.selected_device().is_none() || !Self::detail_is_narrow(ui.ctx()) {
             return false;
         }
-        self.details(ui, layout);
+        let ctx = ui.ctx().clone();
+        let t = theme::tokens();
+        let p = *theme::palette(ui);
+        let screen = ctx.content_rect();
+        let mut close = false;
+        egui::Area::new(egui::Id::new("sheet_veil"))
+            .order(egui::Order::Middle)
+            .fixed_pos(screen.min)
+            .show(&ctx, |ui| {
+                ui.painter()
+                    .rect_filled(screen, 0.0, Color32::from_black_alpha(90));
+                if ui.allocate_rect(screen, egui::Sense::click()).clicked() {
+                    close = true;
+                }
+            });
+        let width = (screen.width() - 32.0).clamp(280.0, 560.0);
+        let height = (screen.height() * 0.85).max(200.0);
+        let r = t.radius.sheet;
+        egui::Area::new(egui::Id::new("sheet"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_BOTTOM, [0.0, 0.0])
+            .show(&ctx, |ui| {
+                egui::Frame::new()
+                    .fill(p.surface)
+                    .stroke(egui::Stroke::new(1.0, p.line))
+                    .corner_radius(egui::CornerRadius {
+                        nw: r,
+                        ne: r,
+                        sw: 0,
+                        se: 0,
+                    })
+                    .inner_margin(egui::Margin::symmetric(18, 16))
+                    .show(ui, |ui| {
+                        ui.set_width(width - 36.0);
+                        ui.set_max_height(height - 32.0);
+                        ui.horizontal(|ui| {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui
+                                        .add(egui::Button::new("OK").frame(false))
+                                        .on_hover_text("Fermer la fiche")
+                                        .clicked()
+                                    {
+                                        close = true;
+                                    }
+                                },
+                            );
+                        });
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| self.details(ui, layout));
+                    });
+            });
+        if close {
+            self.close_detail();
+        }
         true
     }
 
@@ -2838,6 +2985,92 @@ pub fn ago(secs: f64) -> String {
     }
 }
 
+impl MatterApp {
+    /// La page Maison : la rangée du haut (segment Liste · Plan, menu Affichage ou outils du
+    /// plan), puis la Liste en cartes par pièce, le Plan, ou le mode Modifier mon ordre.
+    fn maison_page(&mut self, ui: &mut egui::Ui, layout: &devices::Layout) {
+        if let Some(mut edit) = self.room_edit.take() {
+            let action =
+                maison::show_edit(ui, &mut edit, self.plan.plan(), layout, &self.affichage);
+            let (_, rooms) = maison::shown_rooms(self.plan.plan(), layout);
+            match action {
+                maison::EditAction::None => self.room_edit = Some(edit),
+                maison::EditAction::Order(order) => {
+                    let saved = affichage::order_to_save(&order, &rooms);
+                    self.set_affichage(|a| a.ordre = saved);
+                    self.room_edit = Some(edit);
+                }
+                maison::EditAction::Reset => {
+                    self.set_affichage(|a| a.ordre = None);
+                    self.room_edit = Some(edit);
+                }
+                maison::EditAction::Done => {}
+            }
+            return;
+        }
+        let vue = self.affichage.vue;
+        let mut picked: Option<Vue> = None;
+        let mut change = None;
+        let mut lead = |ui: &mut egui::Ui| {
+            let selected = usize::from(vue == Vue::Plan);
+            if let Some(i) = maison::segment(ui, "maison-vue", &["Liste", "Plan"], selected) {
+                picked = Some(if i == 1 { Vue::Plan } else { Vue::Liste });
+            }
+        };
+        if vue == Vue::Plan {
+            let action = self.plan.show(ui, &self.model, lead);
+            if let Some(floor) = self.plan.take_floor_choice() {
+                self.set_affichage(|a| a.dernier_etage = Some(floor));
+            }
+            match action {
+                // La même fiche que dans la Liste, à côté du plan.
+                plan::PlanAction::OpenDevice(id) => self.select(id),
+                plan::PlanAction::Customize {
+                    node_id,
+                    name,
+                    icon,
+                } => self.customize(node_id, name, icon),
+                plan::PlanAction::None => {}
+            }
+        } else {
+            let (_, rooms) = maison::shown_rooms(self.plan.plan(), layout);
+            ui.horizontal(|ui| {
+                lead(ui);
+                ui.add_space(theme::tokens().space.md);
+                change = maison::affichage_menu(ui, &self.affichage, rooms.len() >= 2);
+            });
+            ui.add_space(theme::tokens().space.md);
+            let arranged = maison::arranged(self.plan.plan(), layout, &self.affichage);
+            let out = maison::show_list(
+                ui,
+                &self.model.devices,
+                layout,
+                &arranged,
+                &self.expect,
+                self.selected,
+            );
+            if out.temperatures {
+                self.go_view(View::Temperatures);
+            }
+            self.apply_tiles(out.tiles);
+        }
+        match change {
+            Some(maison::AffichageChange::Grouper(on)) => self.set_affichage(|a| a.grouper = on),
+            Some(maison::AffichageChange::Tri(tri)) => self.set_affichage(|a| a.tri = tri),
+            Some(maison::AffichageChange::EditOrder) => {
+                // « Modifier mon ordre… » : on modifie Mon ordre, c'est donc lui qu'on voit ensuite.
+                self.close_detail();
+                self.set_affichage(|a| a.tri = Tri::Perso);
+                self.room_edit = Some(maison::RoomEdit::default());
+            }
+            None => {}
+        }
+        if let Some(vue) = picked {
+            self.set_maison_vue(vue);
+        }
+    }
+}
+
 impl eframe::App for MatterApp {
     /// Appelé avant chaque `ui`, et aussi fenêtre masquée dès que le réseau appelle
     /// `request_repaint` : les événements sont donc appliqués même quand macOS ne redessine
@@ -2904,16 +3137,17 @@ impl eframe::App for MatterApp {
             }
         }
 
-        // Onglet Appareils : les tuiles rangées sont calculées une fois par image, pour la
-        // grille et pour le panneau de détail (au clic sur une tuile, ou sur un appareil du plan).
+        self.shortcut_keys(&ui.ctx().clone());
+
+        // Maison : les pièces rangées sont calculées une fois par image, pour la Liste et pour la
+        // fiche (au clic sur une rangée, ou sur un appareil du plan).
         self.purge_expect(Instant::now());
-        let show_detail = match self.view {
-            View::Devices => true,
-            // Sur le plan en mode Modifier, un clic sélectionne l'objet : pas de panneau.
-            View::Plan => !self.plan.is_editing(),
-            _ => false,
-        };
-        let layout = if show_detail {
+        // Sur le plan en mode Modifier, un clic sélectionne l'objet : pas de fiche. Pendant
+        // « Modifier mon ordre… » non plus.
+        let show_detail = self.view == View::Maison
+            && self.room_edit.is_none()
+            && !(self.on_plan() && self.plan.is_editing());
+        let layout = if self.view == View::Maison {
             devices::groups(&self.model.devices, self.plan.plan())
         } else {
             devices::Layout::default()
@@ -2926,31 +3160,10 @@ impl eframe::App for MatterApp {
         let page = egui::Frame::new()
             .fill(theme::palette(ui).bg)
             .inner_margin(egui::Margin::symmetric(24, 16));
-        egui::CentralPanel::default().frame(page).show(ui, |ui| {
-            if show_detail && self.detail_full(ui, &layout) {
-                return;
-            }
-            match self.view {
-                View::Devices => {
-                    let out = devices::show(
-                        ui,
-                        &self.model.devices,
-                        &layout,
-                        &self.expect,
-                        self.selected,
-                    );
-                    self.apply_tiles(out);
-                }
-                View::Plan => match self.plan.show(ui, &self.model) {
-                    // Le même panneau de détail que dans Appareils, à côté du plan.
-                    plan::PlanAction::OpenDevice(id) => self.select(id),
-                    plan::PlanAction::Customize {
-                        node_id,
-                        name,
-                        icon,
-                    } => self.customize(node_id, name, icon),
-                    plan::PlanAction::None => {}
-                },
+        egui::CentralPanel::default()
+            .frame(page)
+            .show(ui, |ui| match self.view {
+                View::Maison => self.maison_page(ui, &layout),
                 View::Temperatures => self.temperatures_page(ui),
                 View::Connections => self.connections_page(ui),
                 View::Cameras => {
@@ -2975,8 +3188,11 @@ impl eframe::App for MatterApp {
                         self.test_rule(id);
                     }
                 }
-            }
-        });
+            });
+        // Fenêtre étroite : la fiche s'ouvre en feuille, par-dessus la page.
+        if show_detail {
+            self.detail_sheet(ui, &layout);
+        }
         self.sync_edit_mode(was_editing);
     }
 }

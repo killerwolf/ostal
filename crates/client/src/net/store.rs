@@ -204,6 +204,45 @@ impl Store {
         let _ = std::fs::remove_file(self.account_path());
     }
 
+    /// Le fichier des réglages de Maison (Liste ou Plan, menu Affichage, Mon ordre), à côté du
+    /// fichier de connexion. Pas un secret, et à part : une déconnexion (qui supprime
+    /// `connexion.json`) ne les efface pas.
+    pub fn affichage_path(&self) -> PathBuf {
+        self.path.with_file_name("affichage.json")
+    }
+
+    /// Les réglages de Maison ; absents ou illisibles : les valeurs par défaut (jamais d'erreur).
+    pub fn load_affichage(&self) -> crate::affichage::Affichage {
+        std::fs::read_to_string(self.affichage_path())
+            .map(|t| crate::affichage::Affichage::parse(&t))
+            .unwrap_or_default()
+    }
+
+    /// Enregistre les réglages de Maison (écriture atomique). `false` si le disque refuse :
+    /// l'interface les garde en mémoire, sans erreur.
+    pub fn save_affichage(&self, affichage: &crate::affichage::Affichage) -> bool {
+        let path = self.affichage_path();
+        let Some(dir) = path.parent() else {
+            return false;
+        };
+        let Ok(json) = serde_json::to_vec_pretty(affichage) else {
+            return false;
+        };
+        let tmp = path.with_extension("json.tmp");
+        let result = (|| {
+            create_private_dir(dir)?;
+            let _ = std::fs::remove_file(&tmp);
+            let mut file = private_file(&tmp)?;
+            file.write_all(&json)?;
+            file.sync_all()?;
+            std::fs::rename(&tmp, &path)
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        result.is_ok()
+    }
+
     /// Supprime le fichier (déconnexion). Absent : rien à faire.
     pub fn delete(&self) -> Result<(), NetError> {
         match std::fs::remove_file(&self.path) {
@@ -448,6 +487,36 @@ mod tests {
         store.save_account("famille");
         store.clear_account();
         assert_eq!(store.account(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn maison_settings_live_beside_the_connection_file_and_survive_a_logout() {
+        use crate::affichage::{Affichage, Tri, Vue};
+        let dir = temp("affichage");
+        let store = Store::at(dir.join("sous/connexion.json"));
+        // Rien d'enregistré : les valeurs par défaut.
+        assert_eq!(store.load_affichage(), Affichage::default());
+        let a = Affichage {
+            vue: Vue::Plan,
+            grouper: true,
+            tri: Tri::Perso,
+            dernier_etage: Some("2".into()),
+            ordre: Some(vec!["1/2".into(), "1/1".into()]),
+        };
+        assert!(store.save_affichage(&a));
+        assert_eq!(store.load_affichage(), a);
+        assert!(
+            !store.path().exists(),
+            "le fichier de connexion n'est pas touché"
+        );
+        // Une déconnexion supprime connexion.json, pas les réglages.
+        store.save(&saved()).unwrap();
+        store.delete().unwrap();
+        assert_eq!(store.load_affichage(), a);
+        // Illisible : les valeurs par défaut, sans erreur.
+        std::fs::write(store.affichage_path(), "{abîmé").unwrap();
+        assert_eq!(store.load_affichage(), Affichage::default());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

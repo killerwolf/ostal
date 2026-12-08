@@ -4,6 +4,7 @@
 //! L'interface (egui) est dans le binaire `ostal`. Cette bibliothèque existe
 //! pour que la couche réseau soit testée contre le vrai serveur (`tests/`), sans fenêtre.
 
+pub mod affichage;
 pub mod clip;
 pub mod logging;
 pub mod model;

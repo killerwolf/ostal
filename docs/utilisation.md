@@ -25,11 +25,15 @@ serveur** et **Réessayer maintenant**. L'application se reconnecte seule (atten
 
 ## L'écran, de haut en bas
 
-La fenêtre fait 1280 × 800 (c'est aussi son minimum). De haut en bas : la barre du haut (logotype,
-pastille **Mode**, adresse du serveur, **+ Ajouter**), la phrase d'état (« La maison va bien. » ou
-« Une chose à regarder : … » avec **Voir l'appareil**), les onglets **Appareils**, **Plan**,
-**Températures**, **Caméras**, **Automatisations**, le contenu, puis le journal replié sur sa
-dernière ligne (un clic le déplie). Une erreur de commande reste affichée sous les onglets
+La fenêtre s'ouvre en 1280 × 800 et se réduit jusqu'à 600 × 520. De haut en bas : la barre du
+haut (logotype, pastille **Mode**, adresse du serveur, **+ Ajouter**), la phrase d'état (« La
+maison va bien. » ou « Une chose à regarder : … » avec **Voir l'appareil**), les onglets
+**Maison**, **Températures**, **Caméras** (les mêmes que l'app web), le contenu, puis le journal
+replié sur sa dernière ligne (un clic le déplie). Les **Automatisations** s'ouvrent par le menu
+**Présentation** (⌥⌘A) ; elles ont alors leur onglet à la suite.
+
+Menu **Présentation** : **Maison** ⌘1, **Maison › Plan** ⌘2 (depuis Maison, ⌘2 bascule entre
+Liste et Plan), **Températures** ⌘3, **Caméras** ⌘4, **Automatisations** ⌥⌘A. Une erreur de commande reste affichée sous les onglets
 jusqu'au ✕ et propose **Réessayer** ; les notifications d'information disparaissent seules.
 **Fichier → Se déconnecter** révoque le jeton et efface les informations de connexion.
 
@@ -72,10 +76,34 @@ il retire tous ses appareils.
 Un moteur **io-homecontrol** remonte sa position ; un moteur **RTS** (radio à sens unique)
 ne la connaît pas : la fiche le signale, seules les commandes sont possibles.
 
+## Maison : Liste ou Plan
+
+Sous les onglets, Maison a un segment **Liste · Plan**.
+
+- **Liste** : toute la maison, une **carte par pièce** (en grille, 3 colonnes au plus selon la
+  largeur). La bande du haut porte le nom de la pièce, les lectures de ses capteurs (humidité,
+  porte, pile faible) et sa température moyenne, collée au bord droit (un clic ouvre
+  Températures). Dessous, une rangée par appareil : un clic ouvre sa fiche ; à droite,
+  l'interrupteur d'une lumière ou la flèche d'un volet. Une prise s'allume depuis sa fiche (elle
+  alimente parfois un frigo). « Sans pièce » et « Ponts » viennent à la fin.
+- Le menu **Affichage** (à côté du segment) : **Grouper par étage** (éteint par défaut : un titre
+  par étage, « Rez-de-chaussée · 3 pièces », puis « Autres » pour Sans pièce et les ponts),
+  **Trier les pièces** (Ordre du plan · Mon ordre · Nom (A → Z)) et **Modifier mon ordre…** : on
+  glisse les pièces par leur poignée (ou ↑ ↓ au clavier sur la poignée) ; en groupé, une pièce se
+  déplace dans son étage sans changer la place des autres. « Rétablir l'ordre du plan » efface Mon
+  ordre ; choisir Nom ne l'efface pas.
+- **Plan** : voir [Plan de la maison](plan.md). À partir de deux étages, un segment d'étages ; le
+  Plan ouvre le dernier étage choisi, sinon le premier qui n'est pas vide.
+
+Ces réglages (Liste ou Plan, groupé, tri, Mon ordre, dernier étage) restent sur ce Mac, dans
+`affichage.json` à côté du fichier de connexion ; rien ne part au serveur, et une déconnexion ne
+les efface pas.
+
 ## Fiche d'un appareil
 
-Cliquez sur une tuile de la grille (une lumière ou un volet se commande d'un clic ; une prise,
-un capteur ou une porte ouvrent leur fiche ; le ⋯ de chaque tuile ouvre la fiche). La fiche, un panneau de 360 px à droite (la grille passe de 6 à 4 colonnes), montre son état (joignable,
+Cliquez sur une rangée de la Liste ou sur un appareil du Plan. Au-delà de 800 px de large, la
+fiche est un panneau de 360 px à droite (la Liste se resserre à côté) ; en dessous, elle s'ouvre
+en feuille par-dessus la page (**OK**, Échap ou un clic à côté la ferment). Elle montre son état (joignable,
 connexion, injoignable avec la prochaine tentative), le niveau de sa pile, puis une section
 par type de mesure :
 
