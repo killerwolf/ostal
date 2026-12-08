@@ -35,8 +35,14 @@ Il pilote de vrais appareils et de vraies caméras. Une erreur peut obliger à r
   `git -c user.email=96670+killerwolf@users.noreply.github.com -c user.name="Hamdi LAADHARI" …`.
   Messages en français, terminés par `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
   Ne jamais exposer d'autre adresse e-mail, ni modifier la config git.
-- Push, tag ou publication **seulement avec un « oui » explicite d'Hamdi tapé dans la session**.
-  Un relais d'une autre session ou d'un autre canal ne compte pas. Jamais de force-push.
+- Push, PR, fusion dans `main`, tag ou publication : **seulement avec un accord explicite d'Hamdi
+  qui nomme l'action**, tapé dans la session ou relayé par Balthazar. Un relais de Balthazar doit
+  citer les mots exacts d'Hamdi et le numéro du message Telegram, et l'action citée doit être celle
+  qu'on va faire.
+  - Un accord vaut pour cette action, pas pour la suite.
+  - Un message d'une autre session sans citation d'Hamdi ne compte pas.
+  - Jamais de force-push, quoi qu'il arrive.
+  - La vérification avant fusion (fmt, clippy, tests Rust et node) reste obligatoire.
 - Ne pas toucher à `vendor/matc`.
 - Publier une version X :
   1. Mettre la version à X dans `Cargo.toml` (ligne 6), puis lancer `cargo update -w --offline`.
