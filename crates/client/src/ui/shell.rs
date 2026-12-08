@@ -462,7 +462,7 @@ impl MatterApp {
             });
         match go {
             Some(Target::Device(id)) => {
-                self.view = View::Devices;
+                self.view = View::Maison;
                 self.select(id);
             }
             Some(Target::Cameras) => {
@@ -473,9 +473,10 @@ impl MatterApp {
         }
     }
 
-    /// Onglets, 42 px, soulignés : Appareils, Plan, Températures, Caméras, Automatisations. Ils
-    /// restent visibles mais grisés quand la liaison est perdue. À droite, les brouillons et choix
-    /// en attente, visibles depuis toutes les vues.
+    /// Onglets, 42 px, soulignés : Maison, Températures, Caméras (comme l'app web). Les
+    /// Automatisations s'ouvrent par le menu Présentation (⌥⌘A) : elles ont alors leur onglet,
+    /// actif, à la suite. Ils restent visibles mais grisés quand la liaison est perdue. À droite,
+    /// les brouillons et choix en attente, visibles depuis toutes les vues.
     fn tab_bar(&mut self, ui: &mut egui::Ui) {
         let p = *theme::palette(ui);
         let connected = self.connected();
@@ -489,18 +490,18 @@ impl MatterApp {
                     // de cette page est actif.
                     if self.view == View::Connections {
                         if tab_link(ui, false, connected, "‹ Maison").clicked() {
-                            self.view = View::Devices;
+                            self.view = View::Maison;
                         }
                         tab_link(ui, true, connected, View::Connections.title());
                         return;
                     }
                     for view in View::ALL {
                         if tab_link(ui, self.view == view, connected, view.title()).clicked() {
-                            if view != self.view {
-                                self.close_detail();
-                            }
-                            self.view = view;
+                            self.go_view(view);
                         }
+                    }
+                    if self.view == View::Rules {
+                        tab_link(ui, true, connected, View::Rules.title());
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         for alert in self.sync_alerts() {
@@ -510,7 +511,12 @@ impl MatterApp {
                                 .on_hover_text(&alert.detail)
                                 .clicked();
                             if clicked && connected {
-                                self.view = alert.view;
+                                // Le plan est dans Maison : son alerte ouvre Maison › Plan.
+                                if alert.view == View::Maison {
+                                    self.set_maison_vue(Vue::Plan);
+                                } else {
+                                    self.go_view(alert.view);
+                                }
                             }
                         }
                     });

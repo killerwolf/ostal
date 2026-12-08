@@ -23,7 +23,11 @@ use protocol::home::{
 };
 use protocol::wire::{CameraView, StreamKind, WireStatus};
 
-const ITEM_RADIUS: f32 = 15.0;
+/// Rayon d'une pastille d'appareil : ronde, 36 pt (comme l'app web).
+const ITEM_RADIUS: f32 = 18.0;
+/// Marge autour du plan à l'ajustement (px) : le plan, sans cadre, va presque d'un bord à
+/// l'autre ; une pastille posée sur un mur du bord (volet, fenêtre) et son nom restent entiers.
+const FIT_PAD: f32 = ITEM_RADIUS + 8.0;
 const HANDLE_SIZE: f32 = 10.0;
 const MIN_SCALE: f32 = 10.0;
 const MAX_SCALE: f32 = 250.0;
@@ -103,6 +107,13 @@ pub struct PlanView {
     device_edit: Option<DeviceEdit>,
     /// Caméra dont le direct est ouvert dans une fenêtre (clic en consultation).
     live_camera: Option<u64>,
+    /// L'étage retenu sur ce Mac (son identifiant, réglages de Maison) : ouvert à l'arrivée du
+    /// plan ; sinon le premier étage non vide.
+    remembered_floor: Option<String>,
+    /// L'étage à ouvrir a été choisi pour ce plan (à l'arrivée du premier plan).
+    floor_opened: bool,
+    /// Un étage vient d'être choisi dans le segment : à retenir dans les réglages.
+    floor_choice: Option<String>,
 }
 
 /// Ce que montre un appareil placé : pictogramme, couleur, lignes de texte.
@@ -569,7 +580,45 @@ impl PlanView {
             confirm_delete_floor: false,
             device_edit: None,
             live_camera: None,
+            remembered_floor: None,
+            floor_opened: false,
+            floor_choice: None,
         }
+    }
+
+    /// L'étage retenu sur ce Mac, ouvert à l'arrivée du plan.
+    pub fn remember_floor(&mut self, floor: Option<String>) {
+        self.remembered_floor = floor;
+    }
+
+    /// L'étage choisi dans le segment depuis la dernière fois (à écrire dans les réglages).
+    pub fn take_floor_choice(&mut self) -> Option<String> {
+        self.floor_choice.take()
+    }
+
+    /// Ouvre l'étage retenu, ou le premier qui a une pièce ou un objet.
+    fn open_floor(&mut self) {
+        let floors: Vec<(String, bool)> = self
+            .plan
+            .floors
+            .iter()
+            .map(|f| (f.id.to_string(), !f.rooms.is_empty() || !f.items.is_empty()))
+            .collect();
+        self.floor = ostal_client::affichage::plan_floor(&floors, self.remembered_floor.as_deref());
+        self.fit_pending = true;
+    }
+
+    /// Change d'étage (segment, ou étages du mode Modifier).
+    fn pick_floor(&mut self, i: usize) {
+        if self.floor == i {
+            return;
+        }
+        self.floor = i;
+        self.selection = None;
+        self.fit_pending = true;
+        let id = self.plan.floors[i].id.to_string();
+        self.remembered_floor = Some(id.clone());
+        self.floor_choice = Some(id);
     }
 
     /// Passe en mode Modifier.
@@ -621,9 +670,12 @@ impl PlanView {
         self.sync.remote().is_some()
     }
 
-    /// Déconnexion : le plan affiché n'est plus celui du serveur, on l'oublie.
+    /// Déconnexion : le plan affiché n'est plus celui du serveur, on l'oublie (l'étage retenu
+    /// sur ce Mac reste).
     pub fn reset(&mut self) {
+        let remembered = self.remembered_floor.take();
         *self = Self::new();
+        self.remembered_floor = remembered;
     }
 
     /// Plan reçu du serveur (état complet ou `plan_changed`). Une édition en cours n'est
@@ -635,6 +687,10 @@ impl PlanView {
             self.selection = None;
             self.device_edit = None;
             self.confirm_delete_floor = false;
+            if !self.floor_opened {
+                self.floor_opened = true;
+                self.open_floor();
+            }
         }
         self.clamp_floor();
     }
@@ -793,7 +849,13 @@ impl PlanView {
         self.sync.remote().is_some()
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, model: &Model) -> PlanAction {
+    /// Maison › Plan. `lead` dessine le début de la rangée d'outils (le segment Liste · Plan).
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        model: &Model,
+        lead: impl FnOnce(&mut egui::Ui),
+    ) -> PlanAction {
         let devices = &model.devices;
         let cameras = &model.cameras[..];
         if !self.has_floor(ui) {
@@ -804,8 +866,8 @@ impl PlanView {
         if !self.has_floor(ui) {
             return PlanAction::None;
         }
-        self.toolbar(ui);
-        ui.separator();
+        self.toolbar(ui, lead);
+        ui.add_space(theme::tokens().space.sm);
 
         let mut palette_action = None;
         if self.edit {
@@ -849,13 +911,27 @@ impl PlanView {
         });
     }
 
-    fn toolbar(&mut self, ui: &mut egui::Ui) {
+    /// La rangée d'outils : le segment Liste · Plan (`lead`), les étages (un segment, seulement à
+    /// partir de deux étages ; tous en mode Modifier, pour en ajouter), puis « Modifier le plan »
+    /// et « Recentrer ».
+    fn toolbar(&mut self, ui: &mut egui::Ui, lead: impl FnOnce(&mut egui::Ui)) {
         ui.horizontal_wrapped(|ui| {
-            for (i, f) in self.plan.floors.iter().enumerate() {
-                if ui.selectable_label(self.floor == i, &f.name).clicked() && self.floor != i {
-                    self.floor = i;
-                    self.selection = None;
-                    self.fit_pending = true;
+            lead(ui);
+            ui.add_space(theme::tokens().space.md);
+            if self.edit {
+                let mut picked = None;
+                for (i, f) in self.plan.floors.iter().enumerate() {
+                    if ui.selectable_label(self.floor == i, &f.name).clicked() {
+                        picked = Some(i);
+                    }
+                }
+                if let Some(i) = picked {
+                    self.pick_floor(i);
+                }
+            } else if self.plan.floors.len() >= 2 {
+                let names: Vec<&str> = self.plan.floors.iter().map(|f| f.name.as_str()).collect();
+                if let Some(i) = super::maison::segment(ui, "plan-etages", &names, self.floor) {
+                    self.pick_floor(i);
                 }
             }
             if self.edit && ui.button("+ Étage").clicked() {
@@ -1212,13 +1288,14 @@ impl PlanView {
             min = Vec2::ZERO;
             max = Vec2::new(10.0, 8.0);
         }
-        let margin = Vec2::splat(1.5);
-        let world = (max - min) + margin * 2.0;
-        let scale = (rect.width() / world.x).min(rect.height() / world.y);
+        // Une marge en pixels (et non en mètres) : celle d'une pastille et de son nom.
+        let world = (max - min).max(Vec2::splat(0.5));
+        let room = (rect.size() - Vec2::splat(2.0 * FIT_PAD)).max(Vec2::splat(1.0));
+        let scale = (room.x / world.x).min(room.y / world.y);
         self.scale = scale.clamp(MIN_SCALE, MAX_SCALE);
         // Centre le contenu dans le canevas.
         let visible = rect.size() / self.scale;
-        self.offset = min - margin - (visible - world) / 2.0;
+        self.offset = min - (visible - world) / 2.0;
     }
 
     fn canvas(
@@ -2426,7 +2503,7 @@ mod tests {
         let ctx = egui::Context::default();
         let run = |view: &mut PlanView| {
             ctx.run_ui(egui::RawInput::default(), |ui| {
-                let _ = view.show(ui, &model);
+                let _ = view.show(ui, &model, |_| {});
             })
             .textures_delta
             .clear();

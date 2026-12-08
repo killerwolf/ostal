@@ -1,5 +1,9 @@
-//! Barre de menus native de macOS (ticket n° 20) : menu de l'application, Fichier, Édition et
-//! Fenêtre, en haut de l'écran, à la place de la rangée « Fichier » de la fenêtre.
+//! Barre de menus native de macOS (ticket n° 20) : menu de l'application, Fichier, Édition,
+//! Présentation et Fenêtre, en haut de l'écran, à la place de la rangée « Fichier » de la fenêtre.
+//!
+//! Présentation suit la barre d'onglets (planche App-Barre-menus) : Maison ⌘1, Maison › Plan ⌘2
+//! (bascule Liste · Plan quand Maison est ouvert), Températures ⌘3, Caméras ⌘4, puis
+//! Automatisations ⌥⌘A (hors de la barre d'onglets).
 //!
 //! La partie commune (commandes, état grisé ou non, traduction des commandes d'édition en
 //! événements egui) ne dépend d'aucun système et se teste partout. La partie AppKit (module
@@ -24,6 +28,32 @@ pub enum EditCommand {
     SelectAll,
 }
 
+/// Où mène un élément du menu Présentation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// ⌘1 : l'onglet Maison.
+    Maison,
+    /// ⌘2 : Maison › Plan ; depuis Maison, bascule entre Liste et Plan.
+    Plan,
+    /// ⌘3.
+    Temperatures,
+    /// ⌘4.
+    Cameras,
+    /// ⌥⌘A.
+    Rules,
+}
+
+impl Place {
+    /// Les éléments du menu Présentation, dans l'ordre : (lieu, titre, touche, avec ⌥).
+    pub const MENU: [(Place, &'static str, &'static str, bool); 5] = [
+        (Place::Maison, "Maison", "1", false),
+        (Place::Plan, "Maison › Plan", "2", false),
+        (Place::Temperatures, "Températures", "3", false),
+        (Place::Cameras, "Caméras", "4", false),
+        (Place::Rules, "Automatisations", "a", true),
+    ];
+}
+
 /// Ce qu'un clic sur la barre de menus demande à l'application.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuCommand {
@@ -36,6 +66,8 @@ pub enum MenuCommand {
     /// non envoyées » si besoin.
     Quit,
     Edit(EditCommand),
+    /// Menu Présentation : ouvrir une vue.
+    Go(Place),
 }
 
 /// Éléments du menu Fichier utilisables (les autres sont grisés).
@@ -45,6 +77,8 @@ pub struct FileMenuState {
     pub import: bool,
     pub connections: bool,
     pub logout: bool,
+    /// Le menu Présentation (les vues n'existent que liées au serveur).
+    pub views: bool,
 }
 
 impl FileMenuState {
@@ -57,6 +91,7 @@ impl FileMenuState {
             import: connected,
             connections: connected,
             logout: session_open,
+            views: connected,
         }
     }
 
@@ -68,6 +103,7 @@ impl FileMenuState {
             MenuCommand::Import => self.import,
             MenuCommand::Connections => self.connections,
             MenuCommand::Logout => self.logout,
+            MenuCommand::Go(_) => self.views,
             MenuCommand::Quit | MenuCommand::Edit(_) => true,
         }
     }
@@ -192,7 +228,7 @@ mod appkit {
     };
     use objc2_foundation::{NSObject, NSString};
 
-    use super::{EditCommand, FileMenuState, MenuCommand};
+    use super::{EditCommand, FileMenuState, MenuCommand, Place};
 
     /// Ce que la cible garde : où déposer la commande, et qui réveiller.
     struct Ivars {
@@ -258,6 +294,20 @@ mod appkit {
             fn edit_select_all(&self, _sender: Option<&AnyObject>) {
                 self.send(MenuCommand::Edit(EditCommand::SelectAll));
             }
+
+            #[unsafe(method(goPlace:))]
+            fn go_place(&self, sender: Option<&AnyObject>) {
+                // Le rang de l'élément dans `Place::MENU` est son `tag`.
+                let tag = sender
+                    .and_then(|s| s.downcast_ref::<NSMenuItem>())
+                    .map_or(-1, |item| item.tag());
+                if let Some((place, ..)) = usize::try_from(tag)
+                    .ok()
+                    .and_then(|i| Place::MENU.get(i))
+                {
+                    self.send(MenuCommand::Go(*place));
+                }
+            }
         }
 
         unsafe impl NSObjectProtocol for Target {}
@@ -305,6 +355,7 @@ mod appkit {
         import: Retained<NSMenuItem>,
         connections: Retained<NSMenuItem>,
         logout: Retained<NSMenuItem>,
+        views: Vec<Retained<NSMenuItem>>,
         account: Retained<NSMenuItem>,
         account_separator: Retained<NSMenuItem>,
     }
@@ -324,6 +375,9 @@ mod appkit {
             self.import.setEnabled(state.import);
             self.connections.setEnabled(state.connections);
             self.logout.setEnabled(state.logout);
+            for item in &self.views {
+                item.setEnabled(state.views);
+            }
         }
     }
 
@@ -452,6 +506,28 @@ mod appkit {
             ],
         );
 
+        // Présentation : les onglets et leurs raccourcis (⌘1 à ⌘4), puis Automatisations (⌥⌘A).
+        let views: Vec<Retained<NSMenuItem>> = Place::MENU
+            .iter()
+            .enumerate()
+            .map(|(i, (_, title, key, alt))| {
+                let it = item_to(mtm, t, title, sel!(goPlace:), key);
+                it.setTag(i as isize);
+                if *alt {
+                    it.setKeyEquivalentModifierMask(
+                        NSEventModifierFlags::Command | NSEventModifierFlags::Option,
+                    );
+                }
+                it
+            })
+            .collect();
+        let separator = NSMenuItem::separatorItem(mtm);
+        let mut view_items: Vec<&NSMenuItem> = views[..4].iter().map(|v| &**v).collect();
+        view_items.push(&separator);
+        view_items.push(&views[4]);
+        let presentation = submenu(mtm, "Présentation", &view_items);
+        menu_of(&presentation).setAutoenablesItems(false);
+
         // Fenêtre.
         let window = submenu(
             mtm,
@@ -463,7 +539,7 @@ mod appkit {
         );
 
         let bar = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(""));
-        for top in [&app_menu, &file, &edit, &window] {
+        for top in [&app_menu, &file, &edit, &presentation, &window] {
             bar.addItem(top);
         }
         // Remplace le menu par défaut installé par winit.
@@ -477,6 +553,7 @@ mod appkit {
             import,
             connections,
             logout,
+            views,
             account,
             account_separator,
         };
@@ -495,6 +572,23 @@ mod appkit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_presentation_menu_follows_the_tab_bar_and_needs_the_server() {
+        let titles: Vec<(&str, &str)> = Place::MENU.iter().map(|(_, t, k, _)| (*t, *k)).collect();
+        assert_eq!(
+            titles,
+            vec![
+                ("Maison", "1"),
+                ("Maison › Plan", "2"),
+                ("Températures", "3"),
+                ("Caméras", "4"),
+                ("Automatisations", "a"),
+            ]
+        );
+        assert!(!FileMenuState::new(false, true).allows(MenuCommand::Go(Place::Plan)));
+        assert!(FileMenuState::new(true, true).allows(MenuCommand::Go(Place::Plan)));
+    }
 
     #[test]
     fn the_account_line_names_who_is_connected() {

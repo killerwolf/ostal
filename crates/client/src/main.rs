@@ -5,7 +5,7 @@
 //! l'empreinte du certificat et le jeton de session sont conservés (fichier en 0600).
 //!
 //! - `ostal`           : lance l'interface
-//! - `ostal --plan`    : ouvre directement le plan de la maison
+//! - `ostal --plan`    : ouvre directement Maison › Plan
 //! - `ostal --rules`   : ouvre directement les automatisations
 //! - `ostal --temperatures` : ouvre directement la page Températures
 //! - `ostal --device X`: ouvre la fiche du premier appareil dont le nom contient X
@@ -23,11 +23,11 @@ ostal — client Ostal (interface)
 
 Usage :
   ostal             lance l'interface et se connecte au serveur
-  ostal --plan      ouvre directement le plan de la maison
+  ostal --plan      ouvre directement Maison › Plan
   ostal --rules     ouvre directement les automatisations
   ostal --temperatures  ouvre directement la page Températures
   ostal --period P  avec --temperatures : période affichée (1h, 24h ou 1w)
-  ostal --edit-plan ouvre le plan en mode Modifier
+  ostal --edit-plan ouvre Maison › Plan en mode Modifier
   ostal --cameras   ouvre directement la mosaïque des caméras
   ostal --camera X  ouvre en grand la première caméra dont le nom contient X
   ostal --add      ouvre directement la fenêtre « Ajouter un appareil »
@@ -42,8 +42,12 @@ Les appareils simulés (--demo) et le diagnostic mDNS (--discover) sont des opti
 serveur : ostal-server --demo.
 
 Variables : RUST_LOG=debug pour des journaux détaillés ; OSTAL_THEME=light ou dark impose le
-thème (essais), sinon celui du système ; OSTAL_WINDOW=LxH agrandit la fenêtre (1280x800 au
-minimum).";
+thème (essais), sinon celui du système ; OSTAL_WINDOW=LxH donne la taille de la fenêtre (essais
+et captures ; 600x520 au minimum, 1280x800 par défaut).";
+
+/// La plus petite fenêtre : la Liste sur une colonne, la fiche en feuille.
+const MIN_WINDOW_W: f32 = 600.0;
+const MIN_WINDOW_H: f32 = 520.0;
 
 fn main() -> eframe::Result {
     // Journal filtré : jamais d'en-tête `Authorization`, même avec RUST_LOG=trace.
@@ -130,11 +134,12 @@ fn main() -> eframe::Result {
     let open_rules = args.iter().any(|a| a == "--rules");
     let open_temperatures = args.iter().any(|a| a == "--temperatures");
 
-    // Fenêtre : 1280 × 800 par défaut et au minimum (tokens `size.window_desktop_*`).
-    // OSTAL_WINDOW=1400x900 : une taille plus grande (essais et captures d'écran) ; en dessous du
-    // minimum, c'est le minimum.
+    // Fenêtre : 1280 × 800 par défaut (tokens `size.window_desktop_*`), 600 × 520 au minimum :
+    // en dessous de 800 px de large, la fiche s'ouvre en feuille. OSTAL_WINDOW=700x520 : une
+    // autre taille (essais et captures d'écran) ; en dessous du minimum, c'est le minimum.
     let size_tokens = ostal_theme::tokens().size;
-    let min_size = [size_tokens.window_desktop_w, size_tokens.window_desktop_h];
+    let default_size = [size_tokens.window_desktop_w, size_tokens.window_desktop_h];
+    let min_size = [MIN_WINDOW_W, MIN_WINDOW_H];
     let size = std::env::var("OSTAL_WINDOW")
         .ok()
         .and_then(|v| {
@@ -145,7 +150,7 @@ fn main() -> eframe::Result {
             };
             Some([bound(w, min_size[0])?, bound(h, min_size[1])?])
         })
-        .unwrap_or(min_size);
+        .unwrap_or(default_size);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Ostal")
