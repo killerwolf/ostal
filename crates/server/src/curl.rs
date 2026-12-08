@@ -22,6 +22,8 @@ pub(crate) struct Reply {
     pub(crate) body: Vec<u8>,
     pub(crate) location: Option<String>,
     pub(crate) set_cookies: Vec<String>,
+    /// L'en-tête `Content-Type`, tel quel (pour le diagnostic de `extensions/gazpar.rs`).
+    pub(crate) content_type: Option<String>,
 }
 
 /// Lance `curl` avec cette configuration et rend la réponse. `proto` : les schémas permis
@@ -154,12 +156,18 @@ pub(crate) fn parse_reply(output: &[u8]) -> Option<Reply> {
             .find(|(k, _)| k.eq_ignore_ascii_case("location"))
             .map(|(_, v)| v.to_string())
             .filter(|v| !v.is_empty());
+        let content_type = headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+            .map(|(_, v)| v.to_string())
+            .filter(|v| !v.is_empty());
         return Some(Reply {
             status,
             cookies,
             body: body.to_vec(),
             location,
             set_cookies,
+            content_type,
         });
     }
 }
@@ -176,13 +184,20 @@ mod tests {
         assert_eq!(reply.cookies, vec!["BBOX_ID=abc123", "other=1"]);
         assert_eq!(reply.body, b"{\"x\":1}");
         assert_eq!(reply.location, None);
+        assert_eq!(reply.content_type, None);
         assert_eq!(
             reply.set_cookies,
             vec!["BBOX_ID=abc123; Path=/; HttpOnly", "other=1"]
         );
         assert!(parse_reply(b"n'importe quoi").is_none());
-        let moved =
-            parse_reply(b"HTTP/2 302\r\nlocation: https://exemple.invalid/a?b=1\r\n\r\n").unwrap();
+        let moved = parse_reply(
+            b"HTTP/2 302\r\nlocation: https://exemple.invalid/a?b=1\r\ncontent-type: text/html; charset=utf-8\r\n\r\n",
+        )
+        .unwrap();
+        assert_eq!(
+            moved.content_type.as_deref(),
+            Some("text/html; charset=utf-8")
+        );
         assert_eq!(moved.status, 302);
         assert_eq!(
             moved.location.as_deref(),

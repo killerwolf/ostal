@@ -54,6 +54,13 @@ tolérante et essayée sur des exemples inventés dans la forme des réponses en
 - puis remplacer les exemples de `crates/server/src/extensions/fixtures/conso-*.json` par une vraie
   réponse rendue anonyme.
 
+`dateFin` est **exclue** (doc de conso.boris.sh) et `d` est le jour mesuré (fichiers d'essai de
+`bokub/linky`) : la demande finit à aujourd'hui pour recevoir la veille. Chaque relevé quotidien reçu
+écrit au journal (INFO) une ligne `linky : quotidien demandé du … au … (exclu) : N date(s) reçue(s) du …
+au …, M jour(s) mesuré(s) du … au … ; veille (…) présente | reçue sans mesure | absente` : des dates
+seulement, ni PRM ni jeton. Elle dit si Enedis n'a pas encore publié la veille ou l'a envoyée sans
+valeur.
+
 # Gaz (extension « Gaz (GRDF) »)
 
 Ostal montre la consommation de gaz par jour, en kWh et en m³, relevée par le compteur **Gazpar** : une
@@ -133,3 +140,12 @@ exemples **inventés**, dans la forme des fichiers d'essai publics de pygazpar
   `https://monespace.grdf.fr/api/`, et une connexion qui ne finit pas sur `monespace.grdf.fr` ;
 - que `GET /api/e-conso/pce?details=false` convient (pygazpar envoie `False`) ;
 - puis remplacer les exemples par une vraie réponse rendue anonyme.
+
+**Diagnostic.** Chaque « réponse inattendue » écrit d'abord au journal une ligne
+`gazpar : diagnostic, étape « … » : <motif> ; HTTP <statut> ; hôte <hôte> ; type <type> ; JSON {<clés>} ;
+codes Okta [<noms>]` (plus, selon le cas, l'hôte vers lequel on était renvoyé, le nombre de redirections
+suivies et le nombre de cookies reçus pour monespace.grdf.fr). Étapes : page d'accueil et redirection Okta,
+`stateToken`, `identify`, `challenge/answer`, `success.href` et redirections, cookie de session, liste des
+PCE, relevés. Jamais de corps de réponse, d'adresse complète, de cookie, de jeton (`stateToken`,
+`stateHandle`), d'identifiant, de mot de passe ni de PCE : les clés qui ressemblent à un PCE ou à une
+donnée sont écrites `<masqué>`.

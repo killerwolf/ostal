@@ -660,6 +660,10 @@ impl Linky {
             return;
         }
         let before = inner.health;
+        let raw_dates = match (&result, job.kind) {
+            (Ok(body), Kind::Daily) => conso::point_dates(body),
+            _ => None,
+        };
         let parsed = result.map(|body| match job.kind {
             Kind::Daily => conso::parse_daily(&body).map(Parsed::Daily),
             Kind::Curve => conso::parse_curve(&body, &self.local).map(Parsed::Curve),
@@ -676,6 +680,10 @@ impl Linky {
         };
         match (job.kind, parsed) {
             (Kind::Daily, Ok(Some(Parsed::Daily(days)))) => {
+                log::info!(
+                    "{}",
+                    daily_summary(&job, raw_dates.as_deref(), &days, today)
+                );
                 inner.saved.merge_daily(&days, today);
                 inner.saved.last_ok = Some(now);
                 inner.health = Health::Ok;
@@ -814,6 +822,41 @@ impl Linky {
     pub fn energy(&self, enabled: bool) -> Energy {
         self.energy_at(enabled, chrono::Local::now().date_naive())
     }
+}
+
+/// La ligne de journal d'un relevé quotidien reçu : la plage demandée, les dates reçues (avec ou
+/// sans mesure), les jours gardés et si la veille y est. Ni PRM ni jeton : des dates seulement.
+fn daily_summary(
+    job: &Job,
+    raw: Option<&[NaiveDate]>,
+    days: &[(NaiveDate, f64)],
+    today: NaiveDate,
+) -> String {
+    let ymd = |d: &NaiveDate| d.format("%Y-%m-%d").to_string();
+    let span = |first: Option<&NaiveDate>, last: Option<&NaiveDate>| match (first, last) {
+        (Some(a), Some(b)) => format!("du {} au {}", ymd(a), ymd(b)),
+        _ => "aucun".to_string(),
+    };
+    let raw = raw.unwrap_or(&[]);
+    let yesterday = today - Days::days(1);
+    let has = days.iter().any(|(d, _)| *d == yesterday);
+    format!(
+        "linky : quotidien demandé du {} au {} (exclu) : {} date(s) reçue(s) {}, {} jour(s) mesuré(s) {} ; veille ({}) {}",
+        ymd(&job.from),
+        ymd(&job.to),
+        raw.len(),
+        span(raw.first(), raw.last()),
+        days.len(),
+        span(days.first().map(|d| &d.0), days.last().map(|d| &d.0)),
+        ymd(&yesterday),
+        if has {
+            "présente"
+        } else if raw.contains(&yesterday) {
+            "reçue sans mesure"
+        } else {
+            "absente"
+        },
+    )
 }
 
 enum Parsed {
@@ -1354,5 +1397,54 @@ mod tests {
             ),
             Err(FetchError::BadRequest)
         );
+    }
+
+    /// Conso API : `dateFin` exclue et `d` = le jour mesuré (doc de conso.boris.sh, fichiers d'essai
+    /// de bokub/linky). Activée à 16 h 52 le 08/12, la première tranche finit donc le 08/12 (exclu)
+    /// et la veille, le 07/12, est gardée si elle est dans la réponse.
+    #[test]
+    fn the_first_chunk_ends_today_excluded_and_keeps_yesterday() {
+        let fake = Arc::new(Fake::default());
+        let l = linky(&fake, None);
+        let mut s = Setup::on();
+        s.enabled = true;
+        l.apply(&s.settings(), true);
+        let t = at("2026-12-08", 16, 52);
+        assert!(l.poll(secs(t), t));
+        let first = fake.calls()[0];
+        assert_eq!(first.0, Kind::Daily);
+        assert_eq!((first.1, first.2), (day("2026-06-11"), day("2026-12-08")));
+        let e = l.energy_at(true, day("2026-12-08"));
+        assert_eq!(e.yesterday.unwrap().date, "2026-12-07");
+    }
+
+    #[test]
+    fn the_daily_summary_gives_dates_only() {
+        let job = Job {
+            kind: Kind::Daily,
+            from: day("2026-06-11"),
+            to: day("2026-12-08"),
+            purpose: Purpose::Backfill,
+        };
+        let raw = [day("2026-06-11"), day("2026-12-06"), day("2026-12-07")];
+        let days = [(day("2026-06-11"), 9.0), (day("2026-12-06"), 10.0)];
+        let line = daily_summary(&job, Some(&raw), &days, day("2026-12-08"));
+        assert_eq!(
+            line,
+            "linky : quotidien demandé du 2026-06-11 au 2026-12-08 (exclu) : 3 date(s) reçue(s) du 2026-06-11 au 2026-12-07, 2 jour(s) mesuré(s) du 2026-06-11 au 2026-12-06 ; veille (2026-12-07) reçue sans mesure"
+        );
+        assert!(!line.contains(PRM) && !line.contains(TOKEN_VALUE));
+        let none = daily_summary(&job, None, &[], day("2026-12-08"));
+        assert!(
+            none.contains("0 date(s) reçue(s) aucun") && none.ends_with("absente"),
+            "{none}"
+        );
+        let full = daily_summary(
+            &job,
+            Some(&raw),
+            &[(day("2026-12-07"), 1.0)],
+            day("2026-12-08"),
+        );
+        assert!(full.ends_with("présente"), "{full}");
     }
 }
