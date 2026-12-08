@@ -21,8 +21,10 @@
 //! - **Erreurs** : identifiants refusés ⇒ plus aucun appel tant que l'identifiant ou le mot de
 //!   passe ne change pas, même après un redémarrage ; CAPTCHA ou vérification supplémentaire (code
 //!   par e-mail…) ⇒ pareil ; PCE inconnu du compte ⇒ pareil tant que le PCE ne change pas ; 429, 5xx,
-//!   page HTML au lieu des données ou pas de réponse ⇒ nouvel essai après 10 puis 20 minutes, dans
-//!   la limite de 3 connexions par jour ; réponse d'une forme inattendue ⇒ plus rien ce jour-là.
+//!   page HTML de l'API au lieu des données ou pas de réponse ⇒ nouvel essai après 10 puis 20
+//!   minutes, dans la limite de 3 connexions par jour ; réponse d'une forme inattendue, connexion qui
+//!   ne finit pas sur l'espace client ou API renvoyée vers la page de connexion (le parcours de GRDF
+//!   a changé) ⇒ plus rien ce jour-là.
 //!   Aucune boucle de réessais.
 //! - Les séries restent quand on l'éteint (masquées) ; « Délier » ou un autre compte les efface.
 //!
@@ -49,6 +51,9 @@ const START_URL: &str = "https://monespace.grdf.fr/";
 const ANSWER_URL: &str = "https://connexion.grdf.fr/idp/idx/challenge/answer";
 const IDENTIFY_URL: &str = "https://connexion.grdf.fr/idp/idx/identify";
 const API: &str = "https://monespace.grdf.fr/api/e-conso/pce";
+const API_ROOT: &str = "https://monespace.grdf.fr/api/";
+/// Là où la connexion doit finir : l'espace client (et non la page de connexion).
+const HOME_HOST: &str = "monespace.grdf.fr";
 /// L'en-tête d'un navigateur, comme pygazpar : la page de connexion de GRDF est faite pour eux.
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
 const OKTA_ACCEPT: &str = "Accept: application/json; okta-version=1.0.0";
@@ -354,14 +359,19 @@ pub fn read_answer(status: u16, body: &[u8]) -> Result<String, FetchError> {
     Err(FetchError::Unexpected)
 }
 
-/// La réponse d'un appel aux données : le corps si c'est du JSON.
-pub fn read_api(status: u16, body: &[u8]) -> Result<Vec<u8>, FetchError> {
+/// La réponse d'un appel aux données (`final_url` : l'adresse où les redirections ont mené) : le
+/// corps si c'est du JSON. Renvoyé hors de l'API (vers la page de connexion), juste après s'être
+/// connecté : la session n'a pas pris, le parcours de GRDF a changé ; jamais rejoué le même jour.
+pub fn read_api(status: u16, body: &[u8], final_url: &str) -> Result<Vec<u8>, FetchError> {
+    if !final_url.starts_with(API_ROOT) {
+        return Err(FetchError::Unexpected);
+    }
     match status {
         200 => {
             let first = body.iter().find(|b| !b.is_ascii_whitespace());
             match first {
                 Some(b'{') | Some(b'[') => Ok(body.to_vec()),
-                // Une page HTML (session perdue, maintenance) : plus tard.
+                // Une page HTML de l'API elle-même (maintenance) : plus tard.
                 _ => Err(FetchError::Busy),
             }
         }
@@ -485,6 +495,16 @@ pub fn host_of(url: &str) -> Option<String> {
 pub fn allowed(url: &str) -> bool {
     host_of(url).is_some_and(|h| h == "grdf.fr" || h.ends_with(".grdf.fr"))
         && !url.chars().any(|c| c.is_control() || c == ' ')
+}
+
+/// La fin de la connexion : un 200 **sur l'espace client** ; resté sur la page de connexion, le
+/// parcours de GRDF a changé.
+pub fn read_login_end(status: u16, final_url: &str) -> Result<(), FetchError> {
+    match status {
+        429 | 500..=599 => Err(FetchError::Busy),
+        200 if host_of(final_url).as_deref() == Some(HOME_HOST) => Ok(()),
+        _ => Err(FetchError::Unexpected),
+    }
 }
 
 /// L'adresse d'une redirection (`Location`), lue depuis `base`.
@@ -633,13 +653,18 @@ impl Session {
         Ok(reply)
     }
 
-    /// Un `GET` qui suit les redirections (https, chez GRDF, [`MAX_REDIRECTS`] au plus).
-    fn get(&mut self, url: &str, extra: &[String]) -> Result<crate::curl::Reply, FetchError> {
+    /// Un `GET` qui suit les redirections (https, chez GRDF, [`MAX_REDIRECTS`] au plus) : la
+    /// réponse et l'adresse où il a fini.
+    fn get(
+        &mut self,
+        url: &str,
+        extra: &[String],
+    ) -> Result<(crate::curl::Reply, String), FetchError> {
         let mut url = url.to_string();
         for _ in 0..=MAX_REDIRECTS {
             let reply = self.call("GET", &url, extra, None)?;
             if !matches!(reply.status, 301 | 302 | 303 | 307 | 308) {
-                return Ok(reply);
+                return Ok((reply, url));
             }
             let next = reply
                 .location
@@ -654,7 +679,7 @@ impl Session {
 
     fn login(&mut self, login: &str, password: &str) -> Result<(), FetchError> {
         self.jar.set_for_grdf("ln", login);
-        let page = self.get(START_URL, &[])?;
+        let (page, _) = self.get(START_URL, &[])?;
         match page.status {
             200 => {}
             429 | 500..=599 => return Err(FetchError::Busy),
@@ -673,17 +698,13 @@ impl Session {
             json!({ "credentials": { "passcode": password }, "stateHandle": handle }).to_string();
         let reply = self.call("POST", &answer_url, &okta, Some(&body))?;
         let href = read_answer(reply.status, &reply.body)?;
-        let end = self.get(&href, &[])?;
-        match end.status {
-            200 => Ok(()),
-            429 | 500..=599 => Err(FetchError::Busy),
-            _ => Err(FetchError::Unexpected),
-        }
+        let (end, at) = self.get(&href, &[])?;
+        read_login_end(end.status, &at)
     }
 
     fn api(&mut self, url: &str) -> Result<Vec<u8>, FetchError> {
-        let reply = self.get(url, &["Accept: application/json".to_string()])?;
-        read_api(reply.status, &reply.body)
+        let (reply, at) = self.get(url, &["Accept: application/json".to_string()])?;
+        read_api(reply.status, &reply.body, &at)
     }
 }
 
@@ -1477,13 +1498,35 @@ mod tests {
 
     #[test]
     fn api_replies_are_classified() {
-        assert_eq!(read_api(200, b" {\"a\":1}").unwrap(), b" {\"a\":1}");
-        assert_eq!(read_api(200, b"[]").unwrap(), b"[]");
-        assert_eq!(read_api(200, b"<!DOCTYPE html>"), Err(FetchError::Busy));
-        assert_eq!(read_api(400, b"{}"), Err(FetchError::BadRequest));
-        assert_eq!(read_api(403, b"{}"), Err(FetchError::UnknownPce));
-        assert_eq!(read_api(500, b""), Err(FetchError::Busy));
-        assert_eq!(read_api(302, b""), Err(FetchError::Unexpected));
+        let api = "https://monespace.grdf.fr/api/e-conso/pce/consommation/informatives?x=1";
+        assert_eq!(read_api(200, b" {\"a\":1}", api).unwrap(), b" {\"a\":1}");
+        assert_eq!(read_api(200, b"[]", api).unwrap(), b"[]");
+        assert_eq!(
+            read_api(200, b"<!DOCTYPE html>", api),
+            Err(FetchError::Busy)
+        );
+        assert_eq!(read_api(400, b"{}", api), Err(FetchError::BadRequest));
+        assert_eq!(read_api(403, b"{}", api), Err(FetchError::UnknownPce));
+        assert_eq!(read_api(500, b"", api), Err(FetchError::Busy));
+        assert_eq!(read_api(302, b"", api), Err(FetchError::Unexpected));
+        // Renvoyé vers la page de connexion juste après s'être connecté : la session n'a pas pris.
+        let login = "https://connexion.grdf.fr/oauth2/x/v1/authorize?state=1";
+        assert_eq!(read_api(200, b"<html>", login), Err(FetchError::Unexpected));
+        assert_eq!(
+            read_api(200, b"{}", "https://monespace.grdf.fr/"),
+            Err(FetchError::Unexpected)
+        );
+        // La connexion finit sur l'espace client, pas sur la page de connexion.
+        assert_eq!(read_login_end(200, "https://monespace.grdf.fr/"), Ok(()));
+        assert_eq!(read_login_end(200, login), Err(FetchError::Unexpected));
+        assert_eq!(
+            read_login_end(503, "https://monespace.grdf.fr/"),
+            Err(FetchError::Busy)
+        );
+        assert_eq!(
+            read_login_end(401, "https://monespace.grdf.fr/"),
+            Err(FetchError::Unexpected)
+        );
     }
 
     #[test]

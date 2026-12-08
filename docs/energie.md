@@ -128,5 +128,8 @@ exemples **inventés**, dans la forme des fichiers d'essai publics de pygazpar
 - la liste des PCE (`idObject`) et le comportement avec un PCE étranger au compte (403 supposé) ;
 - les relevés : `journeeGaziere`, `energieConsomme` (kWh entiers ?), `volumeBrutConsomme` (m³), si
   `dateFin` est inclus, la profondeur réelle (1 095 jours) et le retard de publication ;
-- ce que renvoie l'API quand la session a expiré (page HTML supposée) ;
+- ce que renvoie l'API quand la session a expiré (page HTML supposée), et l'adresse où mènent ses
+  redirections : Ostal tient pour « parcours changé » une réponse de l'API renvoyée hors de
+  `https://monespace.grdf.fr/api/`, et une connexion qui ne finit pas sur `monespace.grdf.fr` ;
+- que `GET /api/e-conso/pce?details=false` convient (pygazpar envoie `False`) ;
 - puis remplacer les exemples par une vraie réponse rendue anonyme.
