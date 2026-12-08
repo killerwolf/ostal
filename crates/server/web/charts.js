@@ -268,13 +268,13 @@ export function dayBands(start, end, marks, minFraction = 0.09) {
 /** « lun. » : le jour de semaine seul, pour l'axe d'une semaine. */
 export const weekdayLabel = (t) => DAYS[new Date(t * 1000).getDay()];
 
-/** Un carré de côté `size` centré en (cx, cy) : le marqueur de fin de courbe (8 × 8) et du curseur. */
-const square = (cls, cx, cy, size = 8) => el("rect", { class: cls, x: (cx - size / 2).toFixed(1), y: (cy - size / 2).toFixed(1), width: size, height: size });
+/** Un rond de diamètre `size` centré en (cx, cy) : le marqueur de fin de courbe (8) et du curseur (rond comme avant la charte v2). */
+const dot = (cls, cx, cy, size = 8) => el("circle", { class: cls, cx: Number(cx).toFixed(1), cy: Number(cy).toFixed(1), r: size / 2 });
 
 /**
  * series : [{ colorIndex (0 : « À l'extérieur » ; 1 à 8 : les pièces), dashed, segments: [[{at, value}, …], …] }] ;
  * start/end en secondes Unix. Rend { svg, tAt(px), xOf(t), hasData, cursor: { show(t, items), hide() } } ;
- * `items` : [{ colorIndex, value, dashed }] (les carrés posés sur le curseur).
+ * `items` : [{ colorIndex, value, dashed }] (les ronds posés sur le curseur).
  * Cotes de la planche v2 (393 × 300) : pleine largeur ; le fond du tracé va de 44 px au bord droit ; les
  * valeurs s'étalent de 12 px du haut à 8 px (pas de 4 °C) ou 16 px (pas de 2 °C) du bas du fond ; les repères
  * de l'axe vertical sont à 16 px du bord gauche ; le temps s'arrête 16 px avant le bord droit.
@@ -327,16 +327,16 @@ export function tempChart(series, start, end, { width = 393, height = 300 } = {}
     let d = "";
     for (const seg of s.segments) {
       if (seg.length === 1) {
-        svg.appendChild(square(`dot s${s.colorIndex}`, x(seg[0].at), y(seg[0].value), 4));
+        svg.appendChild(dot(`dot s${s.colorIndex}`, x(seg[0].at), y(seg[0].value), 5));
         continue;
       }
       d += seg.map((p, i) => `${i ? "L" : "M"}${x(p.at).toFixed(1)} ${y(p.value).toFixed(1)}`).join("");
     }
     if (d) svg.appendChild(el("path", { class: lineClass(s), d }));
-    // Le marqueur de fin, carré plein de 8 × 8 : la valeur d'« maintenant ».
+    // Le marqueur de fin, rond plein de 8 : la valeur d'« maintenant ».
     const lastSeg = s.segments[s.segments.length - 1];
     const last = lastSeg?.[lastSeg.length - 1];
-    if (last && lastSeg.length > 1) svg.appendChild(square(`dot s${s.colorIndex}`, x(last.at), y(last.value)));
+    if (last && lastSeg.length > 1) svg.appendChild(dot(`dot s${s.colorIndex}`, x(last.at), y(last.value)));
   }
   const line = el("line", { class: "cursor", y1: 0, y2: plotH, x1: 0, x2: 0, visibility: "hidden" });
   const dots = el("g", {});
@@ -347,7 +347,7 @@ export function tempChart(series, start, end, { width = 393, height = 300 } = {}
       line.setAttribute("x1", cx.toFixed(1));
       line.setAttribute("x2", cx.toFixed(1));
       line.setAttribute("visibility", "visible");
-      dots.replaceChildren(...items.filter((i) => i.value !== null).map((i) => square(`dot s${i.colorIndex}`, cx, y(i.value))));
+      dots.replaceChildren(...items.filter((i) => i.value !== null).map((i) => dot(`dot s${i.colorIndex}`, cx, y(i.value))));
     },
     hide() {
       line.setAttribute("visibility", "hidden");

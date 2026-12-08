@@ -37,6 +37,31 @@ const tailles = `(() => {
   return lu.html === "17px" && lu.body === "17px" && lu.sub === "15px" && lu.foot === "13px" && lu.title2 === "22px" && lu.large === "34px" && lu.lhBody === "22px";
 })()`;
 
+// Plan : boîtes à l'écran des pastilles visibles (.pbg), des noms d'appareil et des noms de pièce affichés.
+const ongletPlan = { clic: '#tabs [data-tab="plan"]' };
+const boitesPlan = `(() => {
+  const svg = document.querySelector('.plan-svg').getBoundingClientRect();
+  const vis = (n) => n.style.visibility !== 'hidden' && n.closest('[style*="visibility: hidden"]') === null && n.textContent !== '';
+  const r = (n) => n.getBoundingClientRect();
+  return {
+    svg,
+    pastilles: [...document.querySelectorAll('.plan .pbg')].filter((n) => n.closest('.pi').style.visibility !== 'hidden').map(r),
+    // le nom d'un appareil et sa valeur (état anormal) forment un seul bloc
+    noms: [...document.querySelectorAll('.plan .pi')].map((g) => [...g.querySelectorAll('.pname, .pval')].filter(vis).map(r)).filter((l) => l.length)
+      .map((l) => ({ left: Math.min(...l.map((b) => b.left)), right: Math.max(...l.map((b) => b.right)), top: Math.min(...l.map((b) => b.top)), bottom: Math.max(...l.map((b) => b.bottom)) })),
+    pieces: [...document.querySelectorAll('.plan .plabel')].filter(vis).map(r),
+  };
+})()`;
+const dedans = "(b, c, m = 0) => b.left >= c.left + m - 0.5 && b.right <= c.right - m + 0.5 && b.top >= c.top + m - 0.5 && b.bottom <= c.bottom - m + 0.5";
+const touche = "(a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5";
+const verifPlan = [
+  { verifier: `(() => { const B = ${boitesPlan}, d = ${dedans}; return B.pastilles.length > 0 && B.pastilles.every((p) => d(p, B.svg, 2)); })()`, message: "chaque pastille est entière dans le plan, à 2 px au moins du bord" },
+  { verifier: `(() => { const B = ${boitesPlan}, d = ${dedans}; return [...B.noms, ...B.pieces].every((p) => d(p, B.svg)); })()`, message: "aucun nom ne sort du plan" },
+  { verifier: `(() => { const B = ${boitesPlan}, t = ${touche}; const P = B.pastilles; return P.every((a, i) => P.every((b, j) => j <= i || !t(a, b))); })()`, message: "aucune pastille n'en chevauche une autre" },
+  { verifier: `(() => { const B = ${boitesPlan}, t = ${touche}; const T = [...B.noms, ...B.pieces]; return T.every((a, i) => T.every((b, j) => j <= i || !t(a, b))) && T.every((a) => B.pastilles.every((p) => !t(a, p))); })()`, message: "aucun nom n'en chevauche un autre ni une pastille" },
+];
+const verifSegment = { verifier: "(() => { const s = document.querySelector('.plan .segment'); if (!s || s.hidden) return false; const r = s.getBoundingClientRect(); return r.left >= 16 - 0.5 && r.right <= innerWidth - 16 + 0.5 && [...s.querySelectorAll('span')].every((x) => x.scrollWidth <= x.clientWidth); })()", message: "segment d'étages en retrait de 16 px, texte entier" };
+
 export default [
   { nom: "Tailles-de-texte", etapes: [...charge, { verifier: tailles, message: "html 17, corps 17, sous-titre 15, note 13, titre 2 22, grand titre 34, interligne 22" }] },
   { nom: "Tailles-de-texte-xxxlarge", etapes: [...charge, { taillePolice: "23px" }, { pause: 200 }, { js: tailles }, { verifier: "(() => { const t = Object.fromEntries(Object.entries(window.__tailles).map(([k, v]) => [k, Math.round(parseFloat(v))])); return t.html === 23 && t.body === 23 && t.sub === 19 && t.title2 === 28 && t.large === 40 && t.lhBody === 29; })()", message: "xxxLarge : corps 23, sous-titre 19, titre 2 28, grand titre 40, interligne 29 (GABARIT-MOBILE.md)" }] },
@@ -119,10 +144,19 @@ export default [
     { verifier: "(() => { const p = window.__pos, c = document.querySelector('.chart-host').getBoundingClientRect().top, l = document.querySelector('.trows').getBoundingClientRect().top, g = document.querySelector('.segment').getBoundingClientRect().top; return c === p.chart && l === p.liste && g === p.seg; })()", message: "le graphique, la liste et le segment n'ont pas bougé d'un pixel" },
     { verifier: "(() => { const r = document.querySelector('.readout').getBoundingClientRect(), s = document.querySelector('.segment').getBoundingClientRect(), c = document.querySelector('.chart-host').getBoundingClientRect(); return Math.abs(r.bottom - c.top) <= 1 && r.top <= s.top && r.height >= 72 && getComputedStyle(document.querySelector('.readout')).backgroundColor !== 'rgba(0, 0, 0, 0)'; })()", message: "la bande recouvre le segment, son bord bas touche le haut du graphique, fond opaque" }] },
 
-  // (f) Choix du téléphone : rangées pleine largeur, une coche à droite du choix (groupe radio), pas de case.
-  { nom: "Choix-telephone-pleine-largeur", graines: { telephonePlusTard: false }, etapes: [{ attendre: { texte: "Lequel est votre téléphone" } }, { pause: 500 },
-    { verifier: "(() => { const g = document.querySelector('.pick-list'); const r = g.getBoundingClientRect(); return g.getAttribute('role') === 'radiogroup' && r.left === 0 && r.right === innerWidth && g.querySelectorAll('input[type=radio]').length >= 2 && !document.querySelector('.pick-list .cb'); })()", message: "liste pleine largeur (0 à 393), groupe radio, aucune case" },
-    { verifier: "(() => { const b = document.getElementById('pick-confirm').getBoundingClientRect(); return b.left === 0 && b.right === innerWidth; })()", message: "le bouton va de bord à bord" },
+  // (g) Plan : à l'ajustement, aucune pastille ni étiquette ne sort de l'écran ni n'en chevauche une autre, et les noms
+  // de pièce ne sont pas couverts ; le segment d'étages a son retrait et son texte entier (scénario `etages` : vrais mètres).
+  { nom: "Plan-ajuste", etapes: [...charge, ongletPlan, { attendre: { texte: "Salon" } }, { pause: 800 }, ...verifPlan] },
+  { nom: "Plan-ajuste-clair", theme: "clair", etapes: [...charge, ongletPlan, { attendre: { texte: "Salon" } }, { pause: 800 }, ...verifPlan] },
+  { nom: "Plan-etages", scenario: "etages", etapes: [...charge, ongletPlan, { attendre: { texte: "Chambre 1" } }, { pause: 800 }, ...verifPlan, verifSegment] },
+  { nom: "Plan-etages-clair", scenario: "etages", theme: "clair", etapes: [...charge, ongletPlan, { attendre: { texte: "Chambre 1" } }, { pause: 800 }, ...verifPlan, verifSegment] },
+  { nom: "Plan-etage-haut", scenario: "etages", etapes: [...charge, ongletPlan, { attendre: { texte: "Chambre 1" } }, { clic: { texte: "Étage", dans: ".segment" } }, { attendre: { texte: "Chambre 2" } }, { pause: 800 }, ...verifPlan, verifSegment] },
+
+  // (f) Choix du téléphone : une liste en carte à 16 px des bords (révision du 8/12), une coche à droite du choix (groupe
+  // radio), pas de case ; le bouton aussi en retrait de 16 px.
+  { nom: "Choix-telephone-carte", graines: { telephonePlusTard: false }, etapes: [{ attendre: { texte: "Lequel est votre téléphone" } }, { pause: 500 },
+    { verifier: "(() => { const g = document.querySelector('.pick-list'); const r = g.getBoundingClientRect(); return g.getAttribute('role') === 'radiogroup' && r.left === 16 && r.right === innerWidth - 16 && parseFloat(getComputedStyle(g).borderTopLeftRadius) === 12 && g.querySelectorAll('input[type=radio]').length >= 2 && !document.querySelector('.pick-list .cb'); })()", message: "liste en carte de 16 à 377, arrondie à 12, groupe radio, aucune case" },
+    { verifier: "(() => { const b = document.getElementById('pick-confirm').getBoundingClientRect(); return b.left === 16 && b.right === innerWidth - 16; })()", message: "le bouton est en retrait de 16 px" },
     { clic: { texte: "Pixel 8" } }, { pause: 200 },
     { verifier: "document.querySelectorAll('.pick-list .pick-check').length === 1 && document.querySelector('.pick-list input:checked').closest('label').querySelector('.pick-check') !== null && document.querySelector('.pick-list input:checked').value === 'pixel 8'", message: "une seule coche, sur la rangée choisie" }] },
 ];

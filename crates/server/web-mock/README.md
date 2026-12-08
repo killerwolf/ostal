@@ -29,7 +29,7 @@ Scénarios : `normal`, `alerte` (Volet de la chambre ne répond plus), `sans-pla
 `camera-panne` (Garage), `camera-connexion`, `camera-codec`, `commande-erreur`, `meteo` (relevé
 « À l'extérieur »), `sans-evenement`, `grande-maison` (dix pièces : Maison défile, le grand titre se replie),
 `energie` (Électricité : 400 jours de relevés, section de Maison et page Consommation), `energie-jeton-refuse`,
-`gaz` (Électricité et Gaz : section « Énergie » et page Consommation à deux fluides), `gaz-identifiants-refuses`.
+`gaz` (Électricité et Gaz : section « Énergie » et page Consommation à deux fluides), `gaz-identifiants-refuses`, `etages` (plan en vrais mètres sur deux étages : appareils serrés, volets et fenêtres sur les murs du bord).
 Les abonnements aux notifications (`POST /api/push/subscriptions`, cases, retrait) sont gardés en mémoire.
 
 ## Capturer et mesurer en une commande

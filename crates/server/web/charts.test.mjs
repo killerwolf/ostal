@@ -89,19 +89,19 @@ console.log("ok");
   const outsideLine = nodes.find((n) => n.name === "path" && n.attrs.class === "line s0 dash");
   assert.ok(outsideLine, "la courbe extérieure est en tirets (classe .dash, couleur s0)");
   assert.ok(!nodes.some((n) => n.name === "path" && n.attrs.class === "line s1 dash"), "une pièce n'est pas en tirets");
-  const ends = nodes.filter((n) => n.name === "rect" && n.attrs.class?.startsWith("dot"));
+  const ends = nodes.filter((n) => n.name === "circle" && n.attrs.class?.startsWith("dot"));
   assert.equal(ends.length, 2, "un marqueur de fin par courbe");
-  assert.ok(ends.every((n) => n.attrs.width === "8" && n.attrs.height === "8"), "carrés de 8 × 8");
+  assert.ok(ends.every((n) => n.attrs.r === "4"), "ronds de 8 de diamètre");
   const labels = nodes.filter((n) => n.name === "text" && /^\d+$/.test(n.textContent)).map((n) => n.textContent);
   assert.deepEqual(labels, ["0", "4", "8", "12", "16", "20", "24"], "avec l'extérieur : 0 à 24 par pas de 4");
   assert.ok(nodes.filter((n) => n.name === "text" && /^\d+$/.test(n.textContent)).every((n) => n.attrs.x === "16"), "repères à 16 px du bord");
   const without = tempChart([{ colorIndex: 1, segments: curve(18.2, 23.1) }, { colorIndex: 2, segments: curve(16.1, 20.4) }], t0, t1, { width: 393, height: 300 });
   const labels2 = walk(without.svg).filter((n) => n.name === "text" && /^\d+$/.test(n.textContent)).map((n) => n.textContent);
   assert.deepEqual(labels2, ["16", "18", "20", "22", "24"], "sans l'extérieur : 16 à 24 par pas de 2");
-  // Le curseur : un carré par courbe sous le doigt.
+  // Le curseur : un rond par courbe sous le doigt.
   withOutside.cursor.show((t0 + t1) / 2, [{ colorIndex: 0, value: 6 }, { colorIndex: 1, value: 20 }, { colorIndex: 2, value: null }]);
-  const cursorSquares = walk(withOutside.svg).filter((n) => n.name === "rect" && n.attrs.class?.startsWith("dot")).length;
-  assert.equal(cursorSquares, 4, "2 marqueurs de fin + 2 carrés du curseur (la valeur nulle n'en a pas)");
+  const cursorDots = walk(withOutside.svg).filter((n) => n.name === "circle" && n.attrs.class?.startsWith("dot")).length;
+  assert.equal(cursorDots, 4, "2 marqueurs de fin + 2 ronds du curseur (la valeur nulle n'en a pas)");
 }
 // L'histogramme de Consommation : axe de 0 à un maximum rond, une barre par valeur relevée, rien pour un trou.
 {

@@ -43,6 +43,7 @@ export const SCENARIOS = {
   gaz: "Les extensions Électricité (Linky) et Gaz (GRDF) ont 400 jours de relevés (kWh et m³ pour le gaz, la veille comprise) : section « Énergie » de Maison, page Consommation à deux fluides.",
   "gaz-identifiants-refuses": "Gaz seul : identifiant ou mot de passe GRDF refusés ; les relevés d'avant restent montrés, la veille manque (dernier jour relevé).",
   "grande-maison": "Dix pièces (six de plus que la démo, chacune avec une lampe) : l'écran Maison défile, le grand titre se replie.",
+  etages: "Un plan en vrais mètres sur deux étages (Rez-de-chaussée et Étage, 13 × 9 m) : appareils à un mètre l'un de l'autre, volets et fenêtres sur les murs du bord.",
 };
 
 const CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; media-src blob:; "
@@ -153,6 +154,50 @@ function seedPlan() {
   };
 }
 
+/** Une maison en vrais mètres, sur deux étages (13 × 9 m) : des appareils à un mètre l'un de l'autre, des volets et des
+ *  fenêtres posés sur les murs du bord, comme un plan dessiné sur le Mac. À l'ajustement (30 pt par mètre environ),
+ *  des pastilles de taille fixe se touchent : c'est le cas à régler sur l'onglet Plan. */
+function seedEtages(devices, now) {
+  const t = now - 30;
+  const lampe = (id, nom, allumee) => device(id, nom, ["Lampe"], { on_off: true, power: true }, [reading("on_off", allumee ? 1 : 0, t), reading("power", allumee ? 9 : 0, t)], now, { icon: "Light" });
+  devices = [...devices,
+    lampe("20", "Lampe cuisine", false), lampe("21", "Lampe chevet", true), lampe("22", "Lampe bureau", false),
+    lampe("23", "Plafonnier ch. 2", false), lampe("24", "Plafonnier ch. 3", true), lampe("25", "Miroir", false)];
+  const fenetre = (id, x, y) => ({ id: String(id), kind: { type: "Decor", symbol: "Window", label: "Fenêtre" }, x, y, rotation: 0 });
+  const rdc = {
+    id: "1", name: "Rez-de-chaussée",
+    rooms: [
+      { id: "1", name: "Salon", x: 0, y: 0, w: 7, h: 5 },
+      { id: "2", name: "Cuisine", x: 7, y: 0, w: 6, h: 4 },
+      { id: "3", name: "Entrée", x: 7, y: 4, w: 6, h: 5 },
+      { id: "4", name: "Chambre 1", x: 0, y: 5, w: 7, h: 4 },
+    ],
+    items: [
+      item(1, "1", 2, 2.2), item(2, "2", 3, 2.4), item(3, "3", 0, 2.5), fenetre(50, 3.5, 0),
+      item(4, "4", 8.5, 1.5), item(5, "20", 9.3, 1.8),
+      item(6, "6", 13, 6.5),
+      { id: "9", kind: { type: "Camera", camera_id: camId(1), range: 2, fov: 90, shape: "Cone" }, x: 11, y: 7, rotation: 0 },
+      item(7, "7", 1.2, 7), item(8, "21", 1.8, 6.8), item(10, "8", 0, 7.5), fenetre(51, 3, 9),
+    ],
+  };
+  const etage = {
+    id: "2", name: "Étage",
+    rooms: [
+      { id: "11", name: "Chambre 2", x: 0, y: 0, w: 6.5, h: 5 },
+      { id: "12", name: "Chambre 3", x: 6.5, y: 0, w: 6.5, h: 5 },
+      { id: "13", name: "Bureau", x: 0, y: 5, w: 6, h: 4 },
+      { id: "14", name: "Salle de bain", x: 6, y: 5, w: 7, h: 4 },
+    ],
+    items: [
+      item(20, "23", 3, 2.5), item(21, "5", 0, 2), fenetre(52, 6.5, 0),
+      item(22, "24", 9.5, 2.5), fenetre(53, 13, 2.5),
+      item(23, "22", 2.5, 7), fenetre(54, 0, 7),
+      item(24, "25", 9, 6.6), fenetre(55, 9.6, 9),
+    ],
+  };
+  return { devices, plan: { version: 1, floors: [rdc, etage], shutters: [] } };
+}
+
 function seedCameras(now) {
   const modesInterieure = { present: "eteinte", absent: "surveillance", nuit: "eteinte", vacances: "surveillance" };
   const modesExterieure = { present: "diffusion", absent: "surveillance", nuit: "surveillance", vacances: "surveillance" };
@@ -201,7 +246,8 @@ function seedState(scenario, nowMs = Date.now()) {
       plan.floors[0].items.push(item(100 + i, id, 5, 18.4 + i * 3));
     });
   }
-  if (scenario === "sans-plan") plan = { version: 1, floors: [{ id: "1", name: "Rez-de-chaussée", rooms: [], items: [] }], shutters: [] };
+  if (scenario === "etages") ({ devices, plan } = seedEtages(devices, now));
+  if (scenario === "sans-plan") plan ={ version: 1, floors: [{ id: "1", name: "Rez-de-chaussée", rooms: [], items: [] }], shutters: [] };
   if (scenario === "vide-temperatures") {
     const gone = new Set(["2", "7"]);
     devices = devices.filter((d) => !gone.has(d.device.node_id));

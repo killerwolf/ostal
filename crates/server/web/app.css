@@ -10,9 +10,9 @@
    Les tuiles de pièce, fiches, températures, caméras et plan gardent leur style d'avant jusqu'aux lots
    suivants (repères « LOT 2/3/4/5 » plus bas). */
 :root {
-  --web-radius: 0;                  /* charte v2 : plus aucun arrondi (tuiles, boutons, champs, feuilles, pastilles) */
-  --web-radius-group: 0;
-  --web-radius-sheet: 0;
+  --web-radius: var(--radius-card); /* 10 pt : boutons, champs, bandeaux (rayons d'avant la charte v2, revenus le 8/12) */
+  --web-radius-group: 12px;         /* liste groupée, bouton principal, vignette de caméra */
+  --web-radius-sheet: 20px;         /* haut d'une feuille */
   --web-line: 1px;                  /* trait de séparation (couleur --color-line) */
   --web-gutter: 16px;               /* marge latérale du contenu */
   --web-gap: 12px;                  /* espace entre deux cartes */
@@ -112,11 +112,11 @@ a { color: var(--color-accent-text); }
   position: absolute; left: 50%; transform: translateX(-50%); flex: none; max-width: calc(100% - 256px); min-width: 0;
   font-size: var(--fs-body); line-height: var(--lh-body); font-weight: 600;
 }
-/* Le mode : un bloc d'aplat carré de 32 pt de haut dans une zone de toucher de 44 pt. */
+/* Le mode : une pilule d'aplat de 32 pt de haut dans une zone de toucher de 44 pt. */
 .mode-chip { flex: none; margin-left: auto; min-height: calc(44px + (1rem - 17px) * 4 / 3); padding: 0; background: none; border: 0; display: inline-flex; align-items: center; }
 .mode-pill {
   height: calc(32px + (1rem - 17px) * 4 / 3); padding: 0 8px; display: inline-flex; align-items: center; gap: 4px;
-  border-radius: 0; border: 1px solid var(--color-accent);
+  border-radius: calc(16px + (1rem - 17px) * 0.667); border: 1px solid var(--color-accent);
   font-size: var(--fs-sub); line-height: var(--lh-sub); font-weight: var(--font-weight-strong);
   background: var(--color-accent-soft); color: var(--color-accent-text);
 }
@@ -157,7 +157,7 @@ button.alert-line .alert-action { min-height: 0; padding: 0; }
 .skel { display: flex; flex-direction: column; background: var(--color-surface); border-bottom: var(--web-line) solid var(--color-line); }
 .skel-band { height: 44px; display: flex; align-items: center; padding: 0 16px; background: var(--color-surface); }
 .skel-row { height: 44px; display: flex; align-items: center; padding: 0 16px; border-top: var(--web-line) solid var(--color-line); }
-.skel i { display: block; width: 200px; max-width: 70%; height: 17px; background: var(--color-surface-alt); }
+.skel i { display: block; width: 200px; max-width: 70%; height: 17px; border-radius: 6px; background: var(--color-surface-alt); }
 .skel-row i { width: 120px; height: 15px; }
 #view > .cold { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; text-align: center; }
 .cold h2 { margin: 0; padding: 0 16px; font-size: var(--fs-title2); line-height: var(--lh-title2); font-weight: var(--font-weight-strong); }
@@ -182,14 +182,14 @@ button.alert-line .alert-action { min-height: 0; padding: 0; }
 #tabs a .ico { width: 24px; height: 24px; }
 #tabs a[aria-current="page"] { color: var(--color-accent-text); font-weight: var(--font-weight-strong); }
 
-/* ---- Boutons : coins droits ; dans une feuille, pleins bords ---- */
+/* ---- Boutons : arrondis à 10 pt ; pleine largeur (bord à bord, dans une feuille ou en bas d'écran) : coins droits ---- */
 button.primary, .controls button, .btn {
-  min-height: var(--web-control-h); padding: 0 16px; border-radius: 0;
+  min-height: var(--web-control-h); padding: 0 16px; border-radius: var(--web-radius);
   border: var(--web-line) solid var(--color-line); background: var(--color-surface-alt); color: var(--color-text);
   font-size: var(--fs-sub); font-weight: var(--font-weight-strong);
 }
 button.primary {
-  width: 100%; min-height: var(--web-button-h); border: 0;
+  width: 100%; border-radius: 0; min-height: var(--web-button-h); border: 0; /* pleine largeur, bord à bord : coins droits */
   background: var(--color-accent); color: var(--color-on-accent);
   font-size: var(--fs-body);
 }
@@ -244,23 +244,23 @@ button.row:active, a.row:active { background-color: var(--color-state-hover); }
 .row.has-action { padding-right: 0; }
 .row.check { gap: 16px; }
 
-/* Interrupteur rectangle 51 × 31 (curseur carré 27 × 27) et case carrée de 22 : le vrai champ (clavier, lecteur
+/* Interrupteur rond 51 × 31 (curseur rond de 27) et case de 22 arrondie à 7 : le vrai champ (clavier, lecteur
    d'écran) est dessus, transparent ; le dessin est le frère qui le suit. */
 .toggle { position: relative; flex: none; width: 51px; height: 31px; }
 .toggle input, .cb input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
-.toggle .track { display: block; width: 51px; height: 31px; padding: 2px; border-radius: 0; background: var(--color-surface-alt); box-shadow: inset 0 0 0 1px var(--color-control-line); }
-.toggle .track::after { content: ""; display: block; width: 27px; height: 27px; border-radius: 0; background: var(--color-on-accent); }
+.toggle .track { display: block; width: 51px; height: 31px; padding: 2px; border-radius: 16px; background: var(--color-surface-alt); box-shadow: inset 0 0 0 1px var(--color-control-line); }
+.toggle .track::after { content: ""; display: block; width: 27px; height: 27px; border-radius: 50%; background: var(--color-on-accent); }
 .toggle input:checked + .track { background: var(--color-ok); box-shadow: none; }
 .toggle input:checked + .track::after { transform: translateX(20px); }
 .toggle input:disabled + .track { opacity: 0.45; }
 .toggle input:focus-visible + .track, .cb input:focus-visible + .box { outline: 2px solid var(--color-accent-text); outline-offset: 2px; }
 .cb { position: relative; flex: none; width: 22px; height: 22px; }
-.cb .box { display: block; width: 22px; height: 22px; border-radius: 0; border: 2px solid var(--color-control-line); }
+.cb .box { display: block; width: 22px; height: 22px; border-radius: 7px; border: 2px solid var(--color-control-line); }
 .cb input:checked + .box { background: var(--color-accent); border-color: var(--color-accent); }
 .cb input[type="checkbox"]:checked + .box::after { content: ""; display: block; width: 5px; height: 10px; margin: 2px 0 0 6px; border: solid var(--color-on-accent); border-width: 0 2px 2px 0; transform: rotate(45deg); }
 .cb input:disabled + .box { opacity: 0.45; }
 
-/* ---- Feuille : coins droits, pleine largeur, posée en bas, à la hauteur de son contenu (plafonnée, puis elle défile) ----
+/* ---- Feuille : haut arrondi à 20 pt, pleine largeur, posée en bas, à la hauteur de son contenu (plafonnée, puis elle défile) ----
    Hauteur = bord 1 + poignée 16 + barre 44 + contenu + zone sûre. Aucune carte dedans : des rangées pleine largeur à traits fins. */
 #sheet-backdrop { position: fixed; inset: 0; z-index: 9; background: var(--web-veil); }
 #sheet {
@@ -268,11 +268,11 @@ button.row:active, a.row:active { background-color: var(--color-state-hover); }
   display: flex; flex-direction: column; max-width: var(--web-sheet-max); margin: 0 auto;
   max-height: calc(100dvh - env(safe-area-inset-top) - 8px); overflow: hidden;
   background: var(--color-surface); border-top: var(--web-line) solid var(--color-line);
-  border-radius: 0;
+  border-radius: var(--web-radius-sheet) var(--web-radius-sheet) 0 0;
 }
 /* La poignée : un rectangle de 36 × 4 à 4 pt du haut, dans une zone de 16 pt qui sert à tirer la feuille vers le bas. */
 .grab { flex: none; height: 16px; padding-top: 4px; display: flex; justify-content: center; touch-action: none; cursor: grab; }
-.grab span { width: 36px; height: 4px; border-radius: 0; background: var(--color-text-faint); }
+.grab span { width: 36px; height: 4px; border-radius: 3px; background: var(--color-text-faint); }
 /* La barre (44 pt, trait bas compris) : « Retour » à gauche (pages de Réglages), le titre au centre, « Fermer » à droite à 16 pt. */
 .sheet-bar { flex: none; min-height: calc(44px + (1rem - 17px) * 4 / 3); display: grid; grid-template-columns: 80px 1fr 80px; align-items: center; border-bottom: var(--web-line) solid var(--color-line); touch-action: none; }
 .sheet-bar h2 { grid-column: 2; margin: 0; padding: 0 4px; font-size: var(--fs-body); line-height: var(--lh-body); font-weight: var(--font-weight-strong); text-align: center; }
@@ -307,13 +307,13 @@ button.row:active, a.row:active { background-color: var(--color-state-hover); }
 .mode-list .row .mode-effect { font-size: var(--fs-foot); line-height: var(--lh-foot); color: var(--color-text-secondary); }
 .mode-list .row .check { flex: none; width: 20px; height: 20px; color: var(--color-accent-text); }
 .mode-list .row:disabled { color: var(--color-text); opacity: 0.6; }
-.spin { flex: none; width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--color-line); border-top-color: var(--color-accent-text); } /* le seul rond : un indicateur d'attente qui tourne, pas un conteneur */
+.spin { flex: none; width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--color-line); border-top-color: var(--color-accent-text); }
 @media (prefers-reduced-motion: no-preference) { .spin { animation: spin 0.8s linear infinite; } @keyframes spin { to { transform: rotate(360deg); } } }
 
 /* ---- Alerte (confirmation) : 270 pt de large, deux boutons empilés, comme sur iOS ---- */
 #confirm { position: fixed; inset: 0; z-index: 14; display: flex; align-items: center; justify-content: center; padding: var(--web-gutter); background: var(--web-veil); }
-/* Le dialogue modal est la seule boîte flottante de l'app : 270 pt, centrée, coins droits. */
-.confirm-box { width: 270px; max-width: 100%; overflow: hidden; border-radius: 0; background: var(--color-surface-alt); border: var(--web-line) solid var(--color-line); text-align: center; }
+/* Le dialogue modal est la seule boîte flottante de l'app : 270 pt, centrée, arrondie à 14 pt. */
+.confirm-box { width: 270px; max-width: 100%; overflow: hidden; border-radius: 14px; background: var(--color-surface-alt); border: var(--web-line) solid var(--color-line); text-align: center; }
 .confirm-box h2 { margin: 0; padding: 16px 16px 0; font-size: var(--fs-body); line-height: var(--lh-body); font-weight: var(--font-weight-strong); }
 .confirm-box p { margin: 0; padding: 4px 16px 16px; font-size: var(--fs-foot); line-height: var(--lh-foot); color: var(--color-text-secondary); }
 .confirm-actions { display: flex; flex-direction: column; }
@@ -350,7 +350,7 @@ button.row:active, a.row:active { background-color: var(--color-state-hover); }
 .field { display: flex; flex-direction: column; gap: 4px; padding-top: 8px; min-height: 76px; }
 .field label { padding: 0 16px; font-size: var(--fs-sub); line-height: var(--lh-sub); color: var(--color-text-secondary); }
 .field input {
-  width: 100%; min-height: var(--web-control-h); padding: 0 16px; border-radius: 0;
+  width: 100%; min-height: var(--web-control-h); padding: 0 16px; border-radius: 0; /* bord à bord, trait bas seul : coins droits */
   border: 0; border-bottom: var(--web-line) solid var(--color-control-line); background: var(--color-surface); color: var(--color-text);
   font-size: var(--fs-body); /* au moins 16 px : iOS ne zoome pas */
 }
@@ -409,12 +409,13 @@ button.row:active, a.row:active { background-color: var(--color-state-hover); }
 .empty { text-align: center; color: var(--color-text-secondary); padding: var(--space-xl) 16px; margin: 0; }
 
 /* Le segment (durée de Températures, étages du Plan à partir de deux étages) : 44 pt de zone de toucher, 36 pt visibles
-   (C-06), des cases égales à coins droits, traits fins haut et bas (et à gauche et à droite sur la case choisie). */
-.segment { flex: none; position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; height: 44px; padding: 0; }
+   (C-06), un rail arrondi à 12 pt et des cases de 32 pt arrondies à 9 pt (rayons d'avant la charte v2). */
+.segment { flex: none; position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; height: 44px; margin: 0 16px; padding: 0 2px; }
+.segment::before { content: ""; position: absolute; left: 0; right: 0; top: 4px; height: 36px; border: var(--web-line) solid var(--color-control-line); border-radius: 12px; background: var(--color-bg); }
 .segment button { position: relative; height: 44px; min-width: 0; padding: 0; display: flex; align-items: center; border: 0; border-radius: 0; background: transparent; color: var(--color-text-secondary); font-size: var(--fs-body); }
-.segment button span { flex: 1; min-width: 0; height: 36px; padding: 0 8px; display: flex; align-items: center; justify-content: center; border-radius: 0; border-top: var(--web-line) solid var(--color-control-line); border-bottom: var(--web-line) solid var(--color-control-line); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.segment button span { flex: 1; min-width: 0; height: 32px; padding: 0 8px; display: flex; align-items: center; justify-content: center; border-radius: 9px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .segment button[aria-pressed="true"] { color: var(--color-accent-text); font-weight: var(--font-weight-strong); }
-.segment button[aria-pressed="true"] span { background: var(--color-accent-soft); border-left: var(--web-line) solid var(--color-control-line); border-right: var(--web-line) solid var(--color-control-line); }
+.segment button[aria-pressed="true"] span { background: var(--color-accent-soft); }
 
 /* ---- Températures (charte v2, planches Mob-Temperatures*) ---- */
 /* Pleine largeur : sur cet onglet le contenu ne garde aucun retrait de page (chaque élément a son 16 px). */
@@ -440,17 +441,17 @@ button.row:active, a.row:active { background-color: var(--color-state-hover); }
 .s0 { --series: var(--color-text-secondary); }
 /* La bande du curseur : SUPERPOSÉE (hors du flux : rien ne bouge dessous), fond opaque « surface » et trait bas ; son bord bas est
    collé au bord haut du graphique, elle recouvre donc le segment de période et le bas de l'en-tête (72 de haut pour trois
-   courbes, elle grandit vers le haut) ; chaque courbe a un carré de sa couleur, son nom et sa valeur. */
+   courbes, elle grandit vers le haut) ; chaque courbe a un rond de sa couleur, son nom et sa valeur. */
 .readout { position: absolute; left: 0; right: 0; bottom: 100%; z-index: 5; box-sizing: border-box; min-height: 72px; padding: 8px 16px; display: flex; flex-direction: column; background: var(--color-surface); border-bottom: var(--web-line) solid var(--color-line); pointer-events: none; }
 .readout[hidden] { display: none; }
 .readout .rtime { font-size: var(--fs-foot); line-height: var(--lh-foot); color: var(--color-text-secondary); }
 .readout .rvals { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0 16px; }
 .readout .ritem { display: flex; flex-direction: column; }
 .readout .rname { display: flex; align-items: center; gap: 4px; font-size: var(--fs-foot); line-height: var(--lh-foot); color: var(--color-text-secondary); }
-.readout .rsw { flex: none; width: 8px; height: 8px; background: var(--series); }
+.readout .rsw { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--series); }
 .readout .rval { font-size: var(--fs-sub); line-height: var(--lh-sub); font-weight: var(--font-weight-strong); color: var(--color-text); }
 /* La liste : une rangée de 65 (trait de 1 + 44 + 20) par courbe, pleine largeur. Toute la rangée est un `<label>` : la
-   case carrée de 22 (cible de 44, la vraie case est transparente par-dessus) montre ou masque la courbe. Cochée :
+   case de 22 arrondie à 7 (cible de 44, la vraie case est transparente par-dessus) montre ou masque la courbe. Cochée :
    remplie de la couleur de la courbe avec une coche ; décochée : contour de 2 px, texte secondaire, bloc non teinté. */
 .trows { flex: none; display: flex; flex-direction: column; }
 .trow {
@@ -460,7 +461,7 @@ button.row:active, a.row:active { background-color: var(--color-state-hover); }
 .trow[hidden] { display: none; }
 .trow.off { color: var(--color-text-secondary); }
 .trow input { position: absolute; left: 5px; top: 0; width: 44px; height: 44px; margin: 0; opacity: 0; border-radius: 0; }
-.trow .tbox { grid-column: 1; grid-row: 1; align-self: center; box-sizing: border-box; width: 22px; height: 22px; display: flex; align-items: center; justify-content: center; border: 2px solid var(--series); border-radius: 0; background: transparent; color: var(--color-bg); }
+.trow .tbox { grid-column: 1; grid-row: 1; align-self: center; box-sizing: border-box; width: 22px; height: 22px; display: flex; align-items: center; justify-content: center; border: 2px solid var(--series); border-radius: 7px; background: transparent; color: var(--color-bg); }
 .trow .tbox svg { display: none; width: 16px; height: 16px; }
 .trow input:checked ~ .tbox { background: var(--series); }
 .trow input:checked ~ .tbox svg { display: block; }
@@ -518,7 +519,7 @@ button.row:active, a.row:active { background-color: var(--color-state-hover); }
 .cam.full .cam-fs {
   position: absolute; z-index: 1; display: inline-flex; align-items: center; gap: 2px; height: var(--web-control-h); padding: 0 16px 0 8px;
   left: max(12px, calc(env(safe-area-inset-left) - 8px)); top: max(12px, env(safe-area-inset-top));
-  border: 0; border-radius: 0; background: var(--cam-scrim); color: var(--color-accent-text);
+  border: 0; border-radius: 22px; background: var(--cam-scrim); color: var(--color-accent-text);
   font-size: var(--fs-body); font-weight: var(--font-weight-strong);
 }
 .cam-fs .ico { width: 22px; height: 22px; }
@@ -543,7 +544,7 @@ button.row:active, a.row:active { background-color: var(--color-state-hover); }
   background-color: transparent; color: var(--color-text); text-align: left; font: inherit;
 }
 button.ev:active { background-color: var(--color-state-hover); }
-.ev .thumb { position: relative; flex: none; width: 80px; height: 45px; border-radius: 0; background: var(--color-video-bg); border: 0; color: var(--color-video-text); display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.ev .thumb { position: relative; flex: none; width: 80px; height: 45px; border-radius: 6px; background: var(--color-video-bg); border: 0; color: var(--color-video-text); display: flex; align-items: center; justify-content: center; overflow: hidden; }
 .ev .thumb .ico { width: 18px; height: 18px; }
 .ev canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .ev-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -558,12 +559,14 @@ button.ev:active { background-color: var(--color-state-hover); }
 .ev-note { color: var(--color-text-secondary); font-size: var(--fs-foot); margin: 0; padding: 8px 16px; }
 .ev-description { margin: 0; padding: 8px 16px; }
 /* Les boutons de la fiche d'événement : des rangées pleine largeur, traits fins haut et bas, sans bords. */
-#sheet-body > .btn { display: block; width: 100%; min-height: var(--web-button-h); margin: 8px 0 0; border-width: var(--web-line) 0; }
+#sheet-body > .btn { display: block; width: 100%; min-height: var(--web-button-h); margin: 8px 0 0; border-width: var(--web-line) 0; border-radius: 0; }
 .ev-description.niv-1 { color: var(--color-warn); }
 .ev-description.niv-2 { color: var(--color-error); font-weight: var(--font-weight-strong); }
 .ev-shot, .ev-clip { width: 100%; max-height: 60vh; display: block; background: var(--color-surface-alt); border-radius: 0; margin: 0; }
 
-/* ---- Plan : plein cadre sous le titre ; le segment d'étages seulement s'il y en a deux ou plus ---- */
+/* ---- Plan : sans cadre (ni boîte autour ni boîte dans la boîte), sur toute la place sous le titre ; le plan s'ajuste à
+   la largeur avec une marge de 26 px (plan.js, PAD) pour que les pastilles et leurs noms restent entiers. Le segment
+   d'étages, s'il y en a deux ou plus, au-dessus, en retrait de 16 px. ---- */
 .plan { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 0; }
 #view > .plan { flex: 1 1 auto; }
 .plan-stage { flex: 1 1 auto; position: relative; min-height: 320px; overflow: hidden; background: var(--color-bg); border: 0; border-top: var(--web-line) solid var(--color-line); border-radius: 0; }
@@ -603,7 +606,7 @@ button.ev:active { background-color: var(--color-state-hover); }
 #sheet-body hr { width: 100%; margin: 0; border: 0; border-top: var(--web-line) solid var(--color-line); }
 .steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 14px; }
 .steps li { display: flex; align-items: flex-start; gap: 12px; }
-.step-n { flex: none; width: 22px; height: 22px; border-radius: 0; background: var(--color-line); color: var(--color-text); font-size: 12px; font-weight: var(--font-weight-strong); display: flex; align-items: center; justify-content: center; }
+.step-n { flex: none; width: 22px; height: 22px; border-radius: 50%; background: var(--color-line); color: var(--color-text); font-size: 12px; font-weight: var(--font-weight-strong); display: flex; align-items: center; justify-content: center; }
 .step-n.now { background: var(--color-accent); color: var(--color-on-accent); }
 .step-n.done { background: var(--color-ok); color: var(--color-on-accent); }
 .step-body { flex: 1; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
@@ -620,7 +623,7 @@ button.ev:active { background-color: var(--color-state-hover); }
    sont en rem (44 pt = 44/17 rem) ; les interrupteurs, pictogrammes et traits restent en pixels. */
 .rooms { display: flex; flex-direction: column; gap: 0; }
 .room-note { margin: 0; padding: 8px 16px; font-size: calc(16px + (1rem - 17px) * 2 / 3); line-height: calc(22px + (1rem - 17px) * 7 / 6); color: var(--color-text-secondary); }
-/* Une section par pièce : pleine largeur, fond de l'écran, trait bas ; aucune carte, aucun bord, aucun écart. */
+/* Une section par pièce (carte arrondie à 16 px des bords : voir « Cartes arrondies » en fin de fichier). */
 .room {
   --h-ctl: calc(44px + (1rem - 17px) * 4 / 3); --h-row: calc(44px + (1rem - 17px) * 8 / 3); --h-band: calc(44px + (1rem - 17px) * 2); --h-face: calc(36px + (1rem - 17px) * 4 / 3);
   display: flex; flex-direction: column; min-width: 0;
@@ -648,7 +651,7 @@ a.sensor.temp.t22 { background: color-mix(in srgb, var(--temp-22) calc(var(--tem
 a.sensor.temp.t24 { background: color-mix(in srgb, var(--temp-24) calc(var(--temp-fill-alpha) * 100%), transparent); }
 /* La fiche d'un thermomètre garde sa pastille « Pile faible » (partie 2 : feuilles). */
 .chip {
-  min-height: var(--h-chip, 32px); padding: 0 calc(12px + (1rem - 17px) * 1 / 3); display: inline-flex; align-items: center; gap: 6px; border-radius: 0;
+  min-height: var(--h-chip, 32px); padding: 0 calc(12px + (1rem - 17px) * 1 / 3); display: inline-flex; align-items: center; gap: 6px; border-radius: 999px;
   background: var(--color-surface-alt); color: var(--color-text); font-size: var(--fs-sub); line-height: var(--lh-sub);
 }
 .chip .ico { flex: none; width: calc(18px + (1rem - 17px) * 2 / 3); height: calc(18px + (1rem - 17px) * 2 / 3); color: var(--color-text-secondary); }
@@ -682,13 +685,13 @@ a.sensor.temp.t24 { background: color-mix(in srgb, var(--temp-24) calc(var(--tem
 .drow-value.warn, .drow-value .warn { color: var(--color-warn); font-weight: var(--font-weight-strong); }
 .drow.pending .sw, .drow.pending .cover-btn { opacity: 0.6; }
 
-/* L'interrupteur rectangle 51 × 31 (curseur carré 27 × 27) : le champ est transparent, dessus ; la piste et le curseur sont le dessin.
+/* L'interrupteur rond 51 × 31 (curseur rond de 27) : le champ est transparent, dessus ; la piste et le curseur sont le dessin.
    Cible : le `label` de 75 × 44 (8 + 51 + 16), le bord visible à 16 pt du bord de l'écran. */
 .sw { position: relative; flex: none; width: 75px; min-height: var(--h-row); align-self: stretch; padding: 0 16px 0 8px; display: flex; align-items: center; }
 .sw input { position: absolute; left: 8px; top: 50%; width: 51px; height: 31px; margin: -15.5px 0 0; padding: 0; opacity: 0; cursor: pointer; }
 .sw-row input { position: absolute; right: 16px; top: 50%; width: 51px; height: 31px; margin: -15.5px 0 0; padding: 0; opacity: 0; cursor: pointer; }
-.sw-track { display: flex; flex: none; width: 51px; height: 31px; padding: 2px; border-radius: 0; background: var(--color-surface-alt); box-shadow: inset 0 0 0 1px var(--color-control-line); }
-.sw-thumb { display: block; width: 27px; height: 27px; border-radius: 0; background: var(--color-on-accent); }
+.sw-track { display: flex; flex: none; width: 51px; height: 31px; padding: 2px; border-radius: 16px; background: var(--color-surface-alt); box-shadow: inset 0 0 0 1px var(--color-control-line); }
+.sw-thumb { display: block; width: 27px; height: 27px; border-radius: 50%; background: var(--color-on-accent); }
 input:checked + .sw-track { justify-content: flex-end; box-shadow: none; }
 input:checked + .sw-track.lueur { background: var(--color-lueur); }
 input:checked + .sw-track.ok { background: var(--color-ok); }
@@ -697,7 +700,7 @@ input:disabled { cursor: default; }
 input:focus-visible + .sw-track { outline: 2px solid var(--color-accent-text); outline-offset: 2px; }
 /* Le bouton du volet : cible de 60 × 44 (8 + 36 × 36 visibles + 16). */
 .cover-btn { flex: none; width: calc(var(--h-face) + 24px); height: var(--h-row); margin: 0; padding: 0 16px 0 8px; border: 0; border-radius: 0; background: transparent; display: flex; align-items: center; justify-content: center; color: var(--color-text); }
-.cover-face { width: var(--h-face); height: var(--h-face); display: flex; align-items: center; justify-content: center; border-radius: 0; background: var(--color-surface-alt); border: var(--web-line) solid var(--color-line); }
+.cover-face { width: var(--h-face); height: var(--h-face); display: flex; align-items: center; justify-content: center; border-radius: 8px; background: var(--color-surface-alt); border: var(--web-line) solid var(--color-line); }
 .cover-face .ico { width: 20px; height: 20px; }
 .cover-btn:disabled { opacity: 0.45; cursor: default; color: var(--color-text); }
 .cover-btn:focus-visible .cover-face { outline: 2px solid var(--color-accent-text); outline-offset: 2px; }
@@ -747,6 +750,57 @@ dl.tech dd { margin: 0; overflow-wrap: anywhere; }
 .spark { display: block; width: 100%; height: auto; }
 .spark-grid { stroke: var(--color-line); stroke-width: 1; stroke-dasharray: 4 4; }
 .spark-line { fill: none; stroke: var(--color-series-2); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
-.spark-dot { fill: var(--color-series-2); } /* marqueur de fin carré 8 × 8 */
+.spark-dot { fill: var(--color-series-2); } /* marqueur de fin, rond de 8 */
 .spark-text { fill: var(--color-text-secondary); font-size: 12px; font-family: var(--font-family); }
 #sheet-body .spark-empty { margin: 0; padding: 48px 16px; text-align: center; font-size: var(--fs-sub); color: var(--color-text-secondary); }
+
+/* ==== Cartes arrondies (révision du 8/12/2026, choix d'Hamdi) ====
+   Ce qui était une carte en v1 se décolle des bords (16 px, zones sûres comprises) et s'arrondit : sections de pièce
+   de Maison, listes (Réglages, Événements, choix du téléphone), ligne d'alerte, boutons pleine largeur, champs,
+   vignettes de caméra, liste de Températures, toast, bandeaux. La barre d'onglets, l'en-tête, le haut arrondi des
+   feuilles et le plan (sans cadre) ne changent pas. La densité de la v2 reste : 8 px entre deux cartes. */
+:root { --web-inset: 16px; }
+.rooms { gap: 8px; padding: 0 var(--web-inset); }
+.room { border: var(--web-line) solid var(--color-line); border-radius: var(--web-radius-group); overflow: hidden; }
+.room.alert { border-color: var(--color-warn); border-top-width: 2px; }
+.skel { margin: 0 var(--web-inset) 8px; border: var(--web-line) solid var(--color-line); border-radius: var(--web-radius-group); overflow: hidden; }
+#alert-slot:not(:empty) { margin: 0 0 8px; }
+.alert-line { width: calc(100% - 2 * var(--web-inset)); margin: 0 var(--web-inset); padding: 0 16px; border-radius: var(--web-radius-group); }
+
+/* Listes groupées : une carte, titres et notes alignés sur le texte des rangées. */
+.list { margin: 0 var(--web-inset); border: var(--web-line) solid var(--color-line); border-radius: var(--web-radius-group); overflow: hidden; }
+.group-title, .group-note { padding-left: calc(var(--web-inset) + 16px); padding-right: calc(var(--web-inset) + 16px); }
+.ev-list > .ev:first-child, .ev-list > :first-child .ev { border-top: 0; }
+.card { margin: 0 var(--web-inset); border: var(--web-line) solid var(--color-line); border-radius: var(--web-radius); }
+.pick-list { margin: 0 var(--web-inset); border: var(--web-line) solid var(--color-line); border-radius: var(--web-radius-group); overflow: hidden; }
+.pick-list > .pick-row:first-child { border-top: 0; }
+.pick-empty { margin: 0 var(--web-inset); border: var(--web-line) solid var(--color-line); border-radius: var(--web-radius-group); }
+
+/* Boutons et champs pleine largeur : en retrait, arrondis comme en v1. */
+button.primary, button.secondary { display: block; width: calc(100% - 2 * var(--web-inset)); margin-left: var(--web-inset); margin-right: var(--web-inset); border-radius: var(--web-radius-group); }
+button.secondary { border: var(--web-line) solid var(--color-line); }
+#sheet-body > .btn { width: calc(100% - 2 * var(--web-inset)); margin-left: var(--web-inset); margin-right: var(--web-inset); border-width: var(--web-line); border-radius: var(--web-radius-group); }
+.field input { width: calc(100% - 2 * var(--web-inset)); margin: 0 var(--web-inset); border: var(--web-line) solid var(--color-control-line); border-radius: 10px; }
+.field input[aria-invalid="true"] { border-color: var(--color-error); }
+.field label { padding: 0 calc(var(--web-inset) + 4px); }
+.sheet-actions { margin: 0 var(--web-inset); border: var(--web-line) solid var(--color-line); border-radius: var(--web-radius-group); overflow: hidden; }
+.sheet-btn { border-top: 0; border-bottom: 0; }
+
+/* Caméras : des vignettes arrondies, 8 px entre elles ; en grand, plein écran, coins droits. */
+.cams { gap: 8px; padding: 0 var(--web-inset); }
+.cams > * + .cam, .cam + .cam { border-top: 0; }
+.cam { border-radius: var(--web-radius-group); }
+.cam.full, .cam.cssfull { border-radius: 0; }
+.ev-shot, .ev-clip { border-radius: var(--web-radius); }
+
+/* Températures : la liste est une carte ; le bloc de valeur suit l'arrondi de son coin. */
+.trows { margin: 0 var(--web-inset); border: var(--web-line) solid var(--color-line); border-radius: var(--web-radius-group); overflow: hidden; }
+.trows > .trow:first-child { border-top: 0; }
+
+/* Toast et bandeaux : des cartes. */
+.toast { left: var(--web-inset); right: var(--web-inset); bottom: calc(var(--web-tab-h) + env(safe-area-inset-bottom) + 8px); border: var(--web-line) solid var(--color-line); border-radius: var(--web-radius-group); overflow: hidden; }
+.notice { margin-left: var(--web-inset); margin-right: var(--web-inset); border-radius: var(--web-radius-group); }
+.banner, .callout { margin-left: var(--web-inset); margin-right: var(--web-inset); border-radius: var(--web-radius); }
+.widgets-script { width: calc(100% - 2 * var(--web-inset)); margin: 0 var(--web-inset); border: var(--web-line) solid var(--color-line); border-radius: 6px; }
+#sheet-body > .sheet-row { width: calc(100% - 2 * var(--web-inset)); margin: 0 var(--web-inset); border: var(--web-line) solid var(--color-line); border-radius: var(--web-radius-group); background: var(--color-surface); }
+#sheet-body > .sheet-row:last-child { margin-bottom: 8px; }

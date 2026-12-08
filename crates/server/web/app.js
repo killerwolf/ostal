@@ -1730,7 +1730,7 @@ let techOpen = false; // « Informations techniques » dépliées dans la fiche 
 
 const chevronEnd = (name) => icon(name, "ico card-chev");
 
-/** La courbe 24 h d'un thermomètre (361 × 140) : le dessin seul, à la largeur réelle de la feuille (marqueur carré 8 × 8, sans mise à l'échelle). */
+/** La courbe 24 h d'un thermomètre (361 × 140) : le dessin seul, à la largeur réelle de la feuille (marqueur rond de 8, sans mise à l'échelle). */
 function sparkElement(spark, label) {
   const NS = "http://www.w3.org/2000/svg";
   const at = (tag, attrs, text) => {
@@ -1743,7 +1743,7 @@ function sparkElement(spark, label) {
   for (const y of [spark.top, spark.bottom]) svg.appendChild(at("line", { class: "spark-grid", x1: 0, y1: y, x2: spark.w, y2: y }));
   svg.append(
     at("path", { class: "spark-line", d: spark.d }),
-    at("rect", { class: "spark-dot", x: spark.last.x - 4, y: spark.last.y - 4, width: 8, height: 8 }),
+    at("circle", { class: "spark-dot", cx: spark.last.x, cy: spark.last.y, r: 4 }),
     at("text", { class: "spark-text", x: spark.margin, y: spark.top - 7 }, `max ${temperatureText(spark.hi)}`),
     at("text", { class: "spark-text", x: spark.margin, y: spark.bottom + 16 }, `min ${temperatureText(spark.lo)}`),
     at("text", { class: "spark-text", x: spark.margin, y: spark.h - 5 }, "il y a 24 h"),
@@ -1758,7 +1758,7 @@ function sparkSlot(dev) {
   const id = dev.id;
   const draw = (points) => {
     const end = Math.floor(Date.now() / 1000);
-    const width = Math.round(slot.clientWidth) || 393; // la largeur réelle : le marqueur reste un carré de 8 × 8, rien ne se met à l'échelle
+    const width = Math.round(slot.clientWidth) || 393; // la largeur réelle : le marqueur reste un rond de 8, rien ne se met à l'échelle
     const spark = sparkline(points, end - 86400, end, { w: width });
     if (!spark) { slot.appendChild(make("p", "spark-empty", "Pas encore d'historique.")); return; }
     const label = `Courbe de la température sur 24 heures, de ${temperatureText(spark.lo).replace(/ /g, " ")} à ${temperatureText(spark.hi).replace(/ /g, " ")}, ${temperatureText(spark.now).replace(/ /g, " ")} à présent`;

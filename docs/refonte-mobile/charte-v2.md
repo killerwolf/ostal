@@ -5,6 +5,14 @@ Statut : révision du 02/12/2026, après l'essai de la version livrée par Hamdi
 les cibles de 44 pt ne changent pas. `design/tokens.json` n'est **pas** modifié (il sert aussi à l'app de bureau) :
 les valeurs ci-dessous sont une surcharge propre au mobile, à reporter dans `tokens.css` (`--radius: 0`).
 
+> **Révision du 08/12/2026 (rayons et plan)** : Hamdi préfère les arrondis d'avant. Les rayons de la v1 reviennent
+> (tableau du § 3, colonne « Avant ») pour tout ce qui ne va pas d'un bord à l'autre de l'écran : pastilles, boutons,
+> interrupteurs, cases, segment, feuille, dialogue, vignettes d'événement, marqueurs de courbe. Ce qui était une carte en
+> v1 (sections de pièce, listes, ligne d'alerte, boutons et champs pleine largeur, vignettes de caméra, toast, bandeaux)
+> redevient une carte arrondie à 12, à 16 px des bords, 8 px entre deux cartes : la règle « l'écran est le conteneur »
+> (§ 1.2, § 2) ne vaut plus que pour la barre d'onglets, l'en-tête, les graphiques et le plan.
+> Le plan a ses pastilles rondes de 36 pt et une marge d'ajustement : voir `docs/web-app.md`, section Plan.
+
 ## 1. Le retour d'Hamdi
 
 1. **Plus aucun arrondi** : tuiles, pastilles, feuilles, boutons, champs, segments, cases, interrupteurs, pastilles de
@@ -107,8 +115,9 @@ la densité vient des marges et des cartes retirées, jamais d'une rangée sous 
 - **Case de légende** (Températures) : voir § 6.
 - **Vignette de caméra** : lien **393 × 221** (16:9), 0 de marge, séparées par un trait de 1 px ; nom Headline blanc en bas
   à gauche sur `rgba(0,0,0,0.45)`, état à droite à 16 px.
-- **Plan** : plein cadre, sans marge latérale ; pièces en aplats teintés ; pastilles d'appareil **carrées 48 × 48** ; segment
-  d'étages (s'il y en a au moins deux) pleine largeur sous le titre.
+- **Plan** (révisé le 08/12) : sans cadre, marge d'ajustement de 26 px ; pièces en aplats teintés ; pastilles d'appareil
+  **rondes de 36** (cible de 48), écartées quand elles se touchent ; segment d'étages (s'il y en a au moins deux) en retrait
+  de 16 px sous le titre.
 - **Squelette** : bande pleine largeur de 89 (en-tête 44 + rangée 45) avec deux barres carrées `surface_alt`, sans animation.
 - **Toast** : pleine largeur, collé à la barre d'onglets (0), 44, fond `surface_alt`, trait haut 1 px `line` (erreur : 2 px `error`).
 - **Alerte (dialogue)** : seule boîte flottante, car c'est un dialogue modal ; carte de 270 centrée, **coins droits**.
