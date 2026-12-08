@@ -53,6 +53,7 @@ pub(super) fn sheet_title(sheet: Sheet) -> &'static str {
         Sheet::Weather => "Météo extérieure",
         Sheet::Somfy => "Volets Somfy",
         Sheet::Linky => "Électricité (Linky)",
+        Sheet::Gazpar => "Gaz (GRDF)",
     }
 }
 

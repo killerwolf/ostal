@@ -129,10 +129,12 @@ pub enum Sheet {
     /// Le compte Somfy et les volets montrés.
     Somfy,
     Linky,
+    /// Le compte GRDF (gaz).
+    Gazpar,
 }
 
 impl Sheet {
-    pub const ALL: [Sheet; 13] = [
+    pub const ALL: [Sheet; 14] = [
         Sheet::AddDevice,
         Sheet::AddCamera,
         Sheet::ApiKey,
@@ -146,6 +148,7 @@ impl Sheet {
         Sheet::Weather,
         Sheet::Somfy,
         Sheet::Linky,
+        Sheet::Gazpar,
     ];
 
     pub fn key(self) -> &'static str {
@@ -163,6 +166,7 @@ impl Sheet {
             Sheet::Weather => "meteo",
             Sheet::Somfy => "volets-somfy",
             Sheet::Linky => "electricite-linky",
+            Sheet::Gazpar => "gaz-grdf",
         }
     }
 
@@ -178,7 +182,7 @@ impl Sheet {
             Sheet::LinkBox => Page::Presence,
             Sheet::Protected => Page::Agents,
             Sheet::DemoAccess => Page::Overview,
-            Sheet::Weather | Sheet::Somfy | Sheet::Linky => Page::Extensions,
+            Sheet::Weather | Sheet::Somfy | Sheet::Linky | Sheet::Gazpar => Page::Extensions,
         }
     }
 }

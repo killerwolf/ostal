@@ -1,10 +1,10 @@
 //! Le dessin de la page « Extensions » et de ses feuilles « Météo extérieure », « Volets
-//! Somfy » et « Électricité (Linky) ». Les extensions s'activent et se règlent **seulement ici**, sur le Mac : l'app web ne
+//! Somfy », « Électricité (Linky) » et « Gaz (GRDF) ». Les extensions s'activent et se règlent **seulement ici**, sur le Mac : l'app web ne
 //! fait que les montrer. Les phrases d'état sont dans `ostal_server_app::extensions`, le travail
 //! dans `ostal_server::hub` (`extension_update`, `weather_search`, `somfy_*`, `wifi_*`). Tout ce
 //! qui peut appeler Internet (premier relevé, recherche de lieu, liste des appareils) part dans un
-//! fil, jamais dans celui du dessin. Le mot de passe TaHoma et le jeton Conso API sont saisis ici et
-//! ne sont jamais réaffichés.
+//! fil, jamais dans celui du dessin. Le mot de passe TaHoma, le jeton Conso API et le mot de passe
+//! GRDF sont saisis ici et ne sont jamais réaffichés.
 
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
@@ -12,10 +12,10 @@ use std::time::Duration;
 
 use eframe::egui::{self, RichText};
 use ostal_server::audit::Who;
-use ostal_server::extensions::linky;
 use ostal_server::extensions::somfy::{self, Choices, RefreshError};
 use ostal_server::extensions::weather::{self, Place};
 use ostal_server::extensions::{bbox, SearchError, Update, UpdateError, View};
+use ostal_server::extensions::{gazpar, linky};
 use ostal_server::hub::Hub;
 use ostal_server_app::confirm::{self, Confirmation};
 use ostal_server_app::controller::Notice;
@@ -35,6 +35,7 @@ pub enum Ask {
     Weather,
     Somfy,
     Linky,
+    Gazpar,
 }
 
 /// Le résultat d'un travail parti dans un fil.
@@ -95,6 +96,12 @@ pub struct ExtensionsUi {
     prm: String,
     token: String,
     linky_error: Option<String>,
+    // Feuille « Gaz (GRDF) ».
+    gazpar_open: bool,
+    grdf_login: String,
+    grdf_pce: String,
+    grdf_password: String,
+    gazpar_error: Option<String>,
     /// La feuille à ouvrir quand le travail en cours a fini.
     then: Option<Ask>,
     /// La feuille ouverte a été enregistrée : elle se ferme.
@@ -102,10 +109,12 @@ pub struct ExtensionsUi {
 }
 
 impl ExtensionsUi {
-    /// Une saisie est en cours (le mot de passe TaHoma, le jeton Conso API, un lieu cherché).
+    /// Une saisie est en cours (le mot de passe TaHoma, le jeton Conso API, le mot de passe GRDF,
+    /// un lieu cherché).
     pub fn editing(&self) -> bool {
         !self.password.is_empty()
             || !self.token.is_empty()
+            || !self.grdf_password.is_empty()
             || (self.weather_open && !self.query.is_empty())
     }
 
@@ -153,11 +162,14 @@ impl ExtensionsUi {
                     if closes {
                         self.password.clear();
                         self.token.clear();
+                        self.grdf_password.clear();
                         self.close_sheet = true;
                     }
                 }
                 Err(e) => {
-                    if self.linky_open {
+                    if self.gazpar_open {
+                        self.gazpar_error = Some(e);
+                    } else if self.linky_open {
                         self.linky_error = Some(e);
                     } else if self.somfy_open {
                         self.somfy_error = Some(e);
@@ -196,6 +208,8 @@ impl ExtensionsUi {
             Some(Ask::Somfy)
         } else if id == linky::ID && !view.secrets.iter().any(|s| s.set) {
             Some(Ask::Linky)
+        } else if id == gazpar::ID && !view.secrets.iter().any(|s| s.set) {
+            Some(Ask::Gazpar)
         } else {
             None
         };
@@ -241,6 +255,10 @@ impl ExtensionsUi {
                 }
                 linky::ID => {
                     let (l, t) = text::linky_line(&view.status);
+                    (l, t, None)
+                }
+                gazpar::ID => {
+                    let (l, t) = text::gazpar_line(&view.status);
                     (l, t, None)
                 }
                 _ => {
@@ -302,6 +320,15 @@ impl ExtensionsUi {
                                 .clicked();
                         }
                     }
+                    if view.id == gazpar::ID {
+                        let account = view.secrets.iter().any(|s| s.set)
+                            || view.config["login"].as_str().is_some_and(|l| !l.is_empty());
+                        if account {
+                            unlink = ui
+                                .add_enabled(!busy, egui::Button::new("Délier le compte…"))
+                                .clicked();
+                        }
+                    }
                     if is_box && linked {
                         unlink = ui
                             .add_enabled(!busy, egui::Button::new("Délier la box…"))
@@ -329,6 +356,7 @@ impl ExtensionsUi {
                     weather::ID => Ask::Weather,
                     somfy::ID => Ask::Somfy,
                     linky::ID => Ask::Linky,
+                    gazpar::ID => Ask::Gazpar,
                     _ => Ask::LinkBox,
                 });
             } else if refresh {
@@ -351,6 +379,18 @@ impl ExtensionsUi {
                 if is_box {
                     if confirm::ask(&Confirmation::UnlinkBox) {
                         self.unlink_box(ctx, hub);
+                    }
+                } else if view.id == gazpar::ID {
+                    if confirm::ask(&Confirmation::UnlinkGazpar) {
+                        let hub = hub.clone();
+                        self.spawn(ctx, move || Done::Saved {
+                            result: hub
+                                .gazpar_unlink(&Who::server_app())
+                                .map(|_| "Compte GRDF délié.".to_string())
+                                .map_err(update_error),
+                            then: None,
+                            closes: false,
+                        });
                     }
                 } else if view.id == linky::ID {
                     if confirm::ask(&Confirmation::UnlinkLinky) {
@@ -377,7 +417,12 @@ impl ExtensionsUi {
                 }
             }
         }
-        if self.busy() && !self.weather_open && !self.somfy_open && !self.linky_open {
+        if self.busy()
+            && !self.weather_open
+            && !self.somfy_open
+            && !self.linky_open
+            && !self.gazpar_open
+        {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label("Un instant…");
@@ -816,6 +861,141 @@ impl ExtensionsUi {
                         .map_err(update_error)
                         .and_then(|view| {
                             let (level, line) = text::linky_line(&view.status);
+                            if level == Level::Error {
+                                Err(line)
+                            } else {
+                                Ok(format!("Enregistré. {line}"))
+                            }
+                        });
+                    Done::Saved {
+                        result,
+                        then: None,
+                        closes: true,
+                    }
+                });
+                false
+            }
+        }
+    }
+}
+
+impl ExtensionsUi {
+    // ---- la feuille « Gaz (GRDF) » ------------------------------------------------------------
+
+    /// La feuille du compte GRDF (identifiant, mot de passe, PCE facultatif). Rend `true` quand
+    /// elle se ferme.
+    pub fn gazpar_sheet(&mut self, ctx: &egui::Context, hub: &Arc<Hub>) -> bool {
+        self.poll();
+        if std::mem::take(&mut self.close_sheet) {
+            self.gazpar_open = false;
+            self.grdf_password.clear();
+            return true;
+        }
+        let config = hub.extensions().config(gazpar::ID);
+        let saved_login = config["login"].as_str().unwrap_or("").to_string();
+        let saved_pce = config["pce"].as_str().unwrap_or("").to_string();
+        if !self.gazpar_open {
+            self.gazpar_open = true;
+            self.grdf_login = saved_login.clone();
+            self.grdf_pce = saved_pce.clone();
+            self.grdf_password.clear();
+            self.gazpar_error = None;
+        }
+        let busy = self.busy();
+        let enabled = hub.extensions().is_enabled(gazpar::ID);
+        let password_set = hub.extensions().secret_is_set(gazpar::ID, gazpar::PASSWORD);
+        let login = self.grdf_login.trim().to_string();
+        let pce: String = self
+            .grdf_pce
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+            .to_ascii_uppercase();
+        let login_changed = login != saved_login;
+        // Un autre identifiant demande le mot de passe : il ne part jamais pour un autre compte.
+        let needs_password = login_changed || !password_set;
+        let changed = login_changed || pce != saved_pce || !self.grdf_password.is_empty();
+        let pce_ok = pce.is_empty() || gazpar::pce_ok(&pce);
+        let ready =
+            !login.is_empty() && pce_ok && (!needs_password || !self.grdf_password.is_empty());
+        let spec = sheet::Sheet {
+            primary: Some("Enregistrer"),
+            enabled: !busy && enabled && changed && ready,
+            dirty: changed,
+            cancel: (!busy).then_some("Annuler"),
+            ..sheet::Sheet::new("Gaz (GRDF)")
+        };
+        let pce_error =
+            (!pce_ok).then_some("14 chiffres (ou GI et 6 chiffres), sur votre facture de gaz.");
+        let (login_field, pce_field, password, error) = (
+            &mut self.grdf_login,
+            &mut self.grdf_pce,
+            &mut self.grdf_password,
+            self.gazpar_error.clone(),
+        );
+        let event = sheet::show(ctx, spec, |ui| {
+            let p = theme::palette(ui);
+            if !enabled {
+                widgets::hint(ui, "Activez d'abord le gaz : tant que l'extension est inactive, Ostal ne se connecte pas à GRDF.");
+                return;
+            }
+            ui.label("Ostal lit votre consommation de gaz dans votre espace client GRDF (monespace.grdf.fr), avec l'identifiant et le mot de passe que vous y utilisez. GRDF est le distributeur : c'est le même compte quel que soit votre fournisseur.");
+            widgets::hint(ui, "GRDF n'offre pas d'accès officiel aux particuliers : Ostal se connecte comme le ferait votre navigateur, une fois par jour. Si GRDF change sa page ou demande un CAPTCHA, Ostal s'arrête et vous le dit ici.");
+            ui.add_space(8.0);
+            widgets::section_title(ui, "Compte GRDF");
+            ui.add_enabled_ui(!busy, |ui| {
+                widgets::field(
+                    ui,
+                    "Identifiant (adresse e-mail)",
+                    login_field,
+                    false,
+                    "",
+                    None,
+                );
+                let hint = if password_set && !login_changed {
+                    "Défini : laissez vide pour le garder"
+                } else {
+                    ""
+                };
+                widgets::field(ui, "Mot de passe GRDF", password, true, hint, None);
+                widgets::field(
+                    ui,
+                    "Numéro de PCE (facultatif)",
+                    pce_field,
+                    false,
+                    "Vide : le seul compteur du compte",
+                    pce_error,
+                );
+            });
+            widgets::hint(ui, "Le mot de passe reste sur ce Mac et n'est jamais réaffiché. Changer d'identifiant demande de redonner le mot de passe. Le PCE n'est utile que si le compte a plusieurs compteurs.");
+            if let Some(e) = &error {
+                widgets::error_line(ui, e);
+            }
+            if busy {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new("Un instant…").color(p.text_secondary));
+                });
+            }
+        });
+        match event {
+            sheet::Event::Open => false,
+            sheet::Event::Cancel => {
+                self.gazpar_open = false;
+                self.grdf_password.clear();
+                true
+            }
+            sheet::Event::Primary => {
+                let password = std::mem::take(&mut self.grdf_password);
+                let hub = hub.clone();
+                self.gazpar_error = None;
+                self.spawn(ctx, move || {
+                    let password = (!password.is_empty()).then_some(password);
+                    let result = hub
+                        .gazpar_set_account(&login, &pce, password.as_deref(), &Who::server_app())
+                        .map_err(update_error)
+                        .and_then(|view| {
+                            let (level, line) = text::gazpar_line(&view.status);
                             if level == Level::Error {
                                 Err(line)
                             } else {

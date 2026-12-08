@@ -156,6 +156,100 @@ pub fn linky_line(status: &Value) -> (Level, String) {
     }
 }
 
+/// « 12 m³ » (une décimale si besoin).
+pub fn m3_text(m3: f64) -> String {
+    if m3.fract() == 0.0 {
+        format!("{m3:.0} m³")
+    } else {
+        format!("{} m³", format!("{m3:.1}").replace('.', ","))
+    }
+}
+
+/// « 6 déc. » d'une date « AAAA-MM-JJ ».
+fn short_date(date: &str) -> String {
+    const MONTHS: [&str; 12] = [
+        "janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.",
+        "déc.",
+    ];
+    let mut parts = date.split('-').skip(1).map(|p| p.parse::<usize>().ok());
+    match (parts.next().flatten(), parts.next().flatten()) {
+        (Some(m @ 1..=12), Some(d)) => format!("{d} {}", MONTHS[m - 1]),
+        _ => date.to_string(),
+    }
+}
+
+/// Un jour de gaz : « 67,0 kWh (6 m³) ».
+fn gas_day_text(day: &Value) -> Option<String> {
+    let kwh = day["kwh"].as_f64()?;
+    Some(match day["m3"].as_f64() {
+        Some(m3) => format!("{} ({})", kwh_text(kwh), m3_text(m3)),
+        None => kwh_text(kwh),
+    })
+}
+
+/// L'état du gaz (GRDF), d'après `View::status` (`state`, `yesterday`, `latest`, `days`,
+/// `last_ok`, `backfilling`). Ni l'identifiant, ni le mot de passe, ni le PCE.
+pub fn gazpar_line(status: &Value) -> (Level, String) {
+    let yesterday = gas_day_text(&status["yesterday"]);
+    let latest = status["latest"]["date"]
+        .as_str()
+        .zip(gas_day_text(&status["latest"]))
+        .map(|(d, t)| format!("{} : {t}", short_date(d)));
+    let at = status["last_ok"]
+        .as_f64()
+        .map(|t| format!(" · relevé à {}", clock_text(t)))
+        .unwrap_or_default();
+    let known = match (&yesterday, &latest) {
+        (Some(y), _) => Some(format!("Hier : {y}")),
+        (None, Some(l)) => Some(format!("Dernier jour relevé, {l}")),
+        _ => None,
+    };
+    match status["state"].as_str().unwrap_or("off") {
+        "unconfigured" => (
+            Level::Info,
+            "Aucun compte : saisissez l'identifiant et le mot de passe de votre espace client GRDF.".into(),
+        ),
+        "waiting" => (Level::Info, "Premier relevé en cours…".into()),
+        "offline" => (
+            Level::Warn,
+            match known {
+                Some(k) => format!("GRDF ne répond pas pour l'instant. {k}{at}."),
+                None => "GRDF ne répond pas pour l'instant : nouvel essai dans quelques minutes (3 connexions par jour au plus).".into(),
+            },
+        ),
+        "unexpected" => (
+            Level::Warn,
+            "Réponse inattendue de GRDF (page de connexion changée ?) : relevé sauté, nouvel essai demain. Voir le journal technique.".into(),
+        ),
+        "rejected" => (
+            Level::Error,
+            "Identifiant ou mot de passe refusés par GRDF : vérifiez-les sur monespace.grdf.fr puis saisissez-les de nouveau. Ostal n'essaiera plus tant qu'ils ne changent pas.".into(),
+        ),
+        "verification" => (
+            Level::Error,
+            "GRDF demande une vérification (CAPTCHA ou code) qu'Ostal ne sait pas faire : connectez-vous une fois sur monespace.grdf.fr, puis saisissez de nouveau le mot de passe. Ostal n'essaiera plus d'ici là.".into(),
+        ),
+        "pce" => (
+            Level::Error,
+            "PCE inconnu de ce compte, ou le compte en a plusieurs : saisissez le numéro de PCE (sur votre facture). Ostal n'essaiera plus d'ici là.".into(),
+        ),
+        "ok" => {
+            let mut line = match known {
+                Some(k) => format!("{k}{at}."),
+                None => format!("Relevés reçus, aucun jour encore disponible{at}."),
+            };
+            if yesterday.is_none() && latest.is_some() {
+                line.push_str(" GRDF publie les relevés avec 1 à 2 jours de retard.");
+            }
+            if status["backfilling"].as_bool() == Some(true) {
+                line.push_str(" Reprise de l'historique en cours.");
+            }
+            (Level::Ok, line)
+        }
+        _ => (Level::Info, "Inactive : Ostal ne se connecte pas à GRDF.".into()),
+    }
+}
+
 /// L'état de la Bbox, d'après `View::status` (`state`, `devices`, `last_ok`).
 pub fn bbox_line(status: &Value) -> (Level, String) {
     let n = status["devices"].as_u64().unwrap_or(0);
@@ -270,6 +364,40 @@ mod tests {
         assert!(bbox_line(&json!({"state": "ok", "devices": 6}))
             .1
             .contains("6 appareils actifs"));
+    }
+
+    #[test]
+    fn gazpar_says_yesterday_or_the_latest_day_and_its_troubles() {
+        assert_eq!(gazpar_line(&json!({"state": "off"})).0, Level::Info);
+        assert!(gazpar_line(&json!({"state": "unconfigured"}))
+            .1
+            .contains("identifiant"));
+        let (level, text) = gazpar_line(&json!({"state": "ok",
+            "yesterday": {"date": "2026-12-06", "kwh": 67.0, "m3": 6.0},
+            "latest": {"date": "2026-12-06", "kwh": 67.0, "m3": 6.0}}));
+        assert_eq!(level, Level::Ok);
+        assert!(text.starts_with("Hier : 67,0 kWh (6 m³)"), "{text}");
+        let (_, text) = gazpar_line(&json!({"state": "ok", "yesterday": null,
+            "latest": {"date": "2026-12-05", "kwh": 89.5, "m3": null}, "backfilling": true}));
+        assert!(
+            text.starts_with("Dernier jour relevé, 5 déc. : 89,5 kWh")
+                && text.contains("retard")
+                && text.contains("historique"),
+            "{text}"
+        );
+        for (state, word) in [
+            ("rejected", "refusés"),
+            ("verification", "CAPTCHA"),
+            ("pce", "PCE"),
+        ] {
+            let (level, text) = gazpar_line(&json!({ "state": state }));
+            assert_eq!(level, Level::Error, "{state}");
+            assert!(text.contains(word), "{text}");
+        }
+        assert_eq!(gazpar_line(&json!({"state": "offline"})).0, Level::Warn);
+        assert_eq!(gazpar_line(&json!({"state": "unexpected"})).0, Level::Warn);
+        assert_eq!(m3_text(6.0), "6 m³");
+        assert_eq!(m3_text(6.3), "6,3 m³");
     }
 
     #[test]
