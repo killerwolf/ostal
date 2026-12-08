@@ -51,6 +51,10 @@ const onglets = {
 const reglages = { clic: [{ aria: "Réglages" }, { texte: "Réglages", dans: "header, #topbar, [role=banner]" }, { texte: "Réglages" }] };
 const ouvrirReglages = [reglages, { attendre: [{ texte: "Se déconnecter" }, { texte: "Notifications" }] }, { pause: 400 }];
 
+// Le menu Affichage (bouton de la barre de Maison, Liste seulement) et le mode Modifier qu'il ouvre (« Modifier mon ordre… »).
+const ouvrirAffichage = [{ clic: ["#affichage-open", { aria: "Affichage" }] }, { attendre: { texte: "Trier les pièces" } }, { pause: 400 }];
+const groupe = JSON.stringify({ vue: "liste", grouper: true, tri: "plan", dernierEtage: null });
+
 const fiche = (cible, marque) => [...charge, { ouvrirFiche: cible, marque: marque ?? [{ texte: "Informations techniques" }, "#sheet:not([hidden])"] }, { pause: 500 }];
 
 const pageReglages = (rang, attendu) => [...charge, ...ouvrirReglages, { clic: { texte: rang } }, { attendre: attendu }];
@@ -82,8 +86,15 @@ export default [
   { nom: "Maison-grand-texte", maquette: planche("Mob-Maison-etats.dc.html", 2), etapes: [...charge, { taillePolice: "23px" }, { pause: 600 }] },
 
   // ---- Mob-Maison-modifier : l'ordre des pièces (le téléphone 3, Chambre saisie en plein glissement, n'est pas atteignable : la capture ne sait que toucher) ----
-  { nom: "Maison-modifier-lien", maquette: planche("Mob-Maison-modifier.dc.html", 0), etapes: [...charge, { defiler: { texte: "Modifier l'ordre des pièces" }, y: 400 }, { pause: 400 }] },
-  { nom: "Maison-modifier-repos", maquette: planche("Mob-Maison-modifier.dc.html", 1), etapes: [...charge, { clic: { texte: "Modifier l'ordre des pièces" } }, { attendre: { texte: "Terminé" } }, { pause: 500 }] },
+  // Depuis le 8/12, le lien est dans le menu Affichage (« Modifier mon ordre… ») : l'écran du lien montre ce menu.
+  { nom: "Maison-modifier-lien", maquette: planche("Mob-Maison-modifier.dc.html", 0), etapes: [...charge, ...ouvrirAffichage] },
+  { nom: "Maison-modifier-repos", maquette: planche("Mob-Maison-modifier.dc.html", 1), etapes: [...charge, ...ouvrirAffichage, { clic: { texte: "Modifier mon ordre" } }, { attendre: { texte: "Terminé" } }, { pause: 500 }] },
+
+  // ---- Décisions du 8/12 (planches D-* du canevas « Refonte d'Ostal », pas de maquette ici) ----
+  { nom: "Maison-Plan", scenario: "etages", etapes: [...charge, onglets.plan, { attendre: { texte: "Chambre 1" } }, { pause: 800 }] },
+  { nom: "Affichage", scenario: "etages", graines: { "ostal.vue": groupe }, etapes: [...charge, ...ouvrirAffichage] },
+  { nom: "Maison-groupee", scenario: "etages", graines: { "ostal.vue": groupe }, etapes: [...charge, { attendre: { texte: "Rez-de-chaussée ·" } }, { pause: 400 }] },
+  { nom: "Maison-groupee-modifier", scenario: "etages", graines: { "ostal.vue": groupe }, etapes: [...charge, ...ouvrirAffichage, { clic: { texte: "Modifier mon ordre" } }, { attendre: { texte: "Terminé" } }, { pause: 500 }] },
 
   // ---- Mob-Temperatures-etats ----
   { nom: "Temperatures-curseur", scenario: "meteo", maquette: planche("Mob-Temperatures-etats.dc.html", 0), etapes: [...charge, onglets.temperatures, { attendre: { texte: "Salon" } }, { pause: 1200 }, { toucher: ["svg[tabindex='0']", "main svg", "svg"], dx: 0.536, dy: 0.5 }, { pause: 500 }] },

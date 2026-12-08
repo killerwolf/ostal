@@ -15,6 +15,19 @@ Planches `D-*` du canevas « Refonte d'Ostal : serveur et app » (page « Décis
   qui en avait déjà une démarre sur le tri « Mon ordre ».
 - **Anciennes adresses** : `#plan` (signet, écran d'accueil, ancien lien) ouvre **Maison › Plan**, au démarrage comme
   en cours de route (`hashchange`), puis l'adresse redevient celle de l'app.
+- **Menu Affichage** (planches `D-Affichage`, `D-Maison-groupee`) : un bouton « Affichage » dans la barre de la Liste
+  (caché sur le Plan) ouvre une feuille (rayon `radius.sheet`, « OK » pour fermer) : interrupteur **« Grouper par
+  étage »** (éteint par défaut), **« Trier les pièces »** (Ordre du plan · Mon ordre · Nom (A → Z)), lien **« Modifier
+  mon ordre… »** et la phrase « Ces réglages restent sur cet appareil. ». Le lien « Modifier l'ordre des pièces » de
+  fin de liste est retiré : on passe par ce menu.
+- **Liste groupée** : un titre d'étage « Rez-de-chaussée · 3 pièces » au-dessus de ses cartes ; « Sans pièce » et les
+  ponts vont à la fin sous **« Autres »**.
+- **Mon ordre** : le mode à poignées existant (glisser, flèches au clavier, « Terminé »). Groupé, une pièce se déplace
+  **dans son étage seulement**, une liste par étage, sans changer la place absolue des pièces des autres étages dans
+  `ostal.rooms` ; une pièce nouvelle va à la fin de son étage. Annonce : « Salon, position 2 sur 3, Rez-de-chaussée ».
+  Choisir **Nom** n'efface pas Mon ordre. Logique pure dans `affichage.js` (`arrange`, `mergeOrder`, `moveInFloor`,
+  `orderToSave`, `movedText`), essayée par `affichage.test.mjs` sur la fixture
+  `crates/server/web/fixtures/maison-groupes.json` (à reprendre plus tard par un test Rust).
 - Rayons : `design/tokens.json` a maintenant `radius.group` (12) et `radius.sheet` (20) ; `--web-radius-group` et
   `--web-radius-sheet` d'`app.css` les reprennent (rendu inchangé).
 
@@ -159,7 +172,7 @@ pas de framework, pas de nouvelle dépendance Rust.
   le coin de sa section), listes de Réglages, d'Événements et du choix du téléphone, ligne d'alerte, bouton principal
   et secondaire, champs (10), vignettes de caméra, liste de Températures, boutons et rangées de fin d'une feuille,
   toast, bandeaux. La barre d'onglets, l'en-tête, les graphiques et le plan (sans cadre) restent bord à bord.
-- **Ordre des pièces** (Maison) : le lien « Modifier l'ordre des pièces » ouvre un mode à poignées (`tiles.js` :
+- **Ordre des pièces** (Maison) : « Modifier mon ordre… » (menu Affichage, depuis le 8/12) ouvre un mode à poignées (`tiles.js` :
   `applyRoomOrder`, `moveItem`, `differsFromPlan`). L'ordre est gardé sur l'appareil (`localStorage`, clé
   `ostal.rooms`, identifiants « étage/pièce ») ; sans clé, l'ordre du plan s'applique ; « Rétablir l'ordre du plan »
   supprime la clé. L'app de bureau garde l'ordre du plan.

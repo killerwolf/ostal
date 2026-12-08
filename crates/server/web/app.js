@@ -12,12 +12,12 @@
 import * as api from "./api.js";
 import { ICONS, eventIcon, modeIcon, mountIcons } from "./icons.js";
 import {
-  CLICK_GUARD_MS, EXPECT_TTL_MS, alertLine, applyRoomOrder, bridgeRows, clockText, cutConfirmation, differsFromPlan, groups, isAssumedCover, isOn, isStale, loadRoomOrder, moveItem,
-  needsCutConfirmation, orderGroups, positionText, roomModel, saveRoomOrder, sheetModel, sparkline, temperature, temperatureText, wholeOutage,
+  CLICK_GUARD_MS, EXPECT_TTL_MS, alertLine, bridgeRows, clockText, cutConfirmation, differsFromPlan, groups, isAssumedCover, isOn, isStale, loadRoomOrder, moveItem,
+  needsCutConfirmation, roomModel, saveRoomOrder, sheetModel, sparkline, temperature, temperatureText, wholeOutage,
 } from "./tiles.js";
 import { mountTemps } from "./temps.js";
 import { mountPlan } from "./plan.js";
-import { isPlanHash, loadVue, saveVue } from "./affichage.js";
+import { arrange, floorTitle, isPlanHash, loadVue, mergeOrder, moveInFloor, movedText, orderToSave, saveVue } from "./affichage.js";
 import { VIDEO_UNSUPPORTED, cameraAlert, cameraFoot, createPlayer, createSnapshot, thumbState, webCodecsSupported } from "./cameras.js";
 import { classesText, createThumbCache, deleteEvent, descriptionText, loadEvents, niveauLabel, playClip, visibleLevel, whenText } from "./events.js";
 import { DEFAULT_MODE, LOST_MODE_NOTE, MODES, cameraOff, effect, isMode, modeChangeNotice, modeLabel, offText } from "./mode.js";
@@ -739,7 +739,18 @@ const liveExpect = (id) => {
 // L'ordre est enregistré SUR L'APPAREIL (localStorage « ostal.rooms ») ; un stockage refusé laisse l'ordre en mémoire.
 const safeStorage = () => { try { return window.localStorage; } catch { return null; } };
 const roomOrder = { saved: loadRoomOrder(safeStorage()) };
-const roomEdit = { active: false, order: [], planKeys: [], titles: new Map(), drag: null, stale: false };
+const roomEdit = { active: false, order: [], planKeys: [], rooms: [], titles: new Map(), floors: new Map(), grouped: false, drag: null, stale: false };
+
+/** Les étages du plan, `{ id, name }`, dans l'ordre du plan. */
+const planFloors = () => (state.plan?.floors ?? []).map((f) => ({ id: String(f.id), name: f.name }));
+
+/** Les pièces montrées par Maison (celles qui ont un appareil), `{ key, title, floor }`, dans l'ordre du plan : l'entrée
+ *  des fonctions pures d'affichage.js (même forme que la fixture `fixtures/maison-groupes.json`). */
+function shownRooms(layout) {
+  const floorOf = new Map();
+  for (const f of state.plan?.floors ?? []) for (const r of f.rooms ?? []) floorOf.set(`${f.id}/${r.id}`, String(f.id));
+  return layout.groups.filter((g) => g.key !== "loose").map((g) => ({ key: g.key, title: g.title, floor: floorOf.get(g.key) ?? "" }));
+}
 
 /** Les boutons de la rangée de titre selon le mode : « Terminé » remplace le mode et « ⋯ » pendant l'édition. */
 function syncHeaderButtons() {
@@ -753,6 +764,8 @@ function enterRoomEdit() {
   if (roomEdit.active) return;
   roomEdit.active = true;
   roomEdit.order = roomOrder.saved ?? [];
+  // « Modifier mon ordre… » : on modifie Mon ordre, c'est donc lui qu'on voit en sortant.
+  if (vueUi.tri !== "perso") setVueSetting({ tri: "perso" });
   syncHeaderButtons();
   syncMaisonBar();
   patchAlert();
@@ -771,15 +784,14 @@ function leaveRoomEdit({ focusLink = false } = {}) {
   structureDirty = true;
   view._tab = null;
   render();
-  if (focusLink) view.querySelector('[data-focus="edit-link"]')?.focus({ preventScroll: true });
+  if (focusLink) $("#affichage-open")?.focus({ preventScroll: true });
 }
 
 /** Enregistre un nouvel ordre : en mémoire toujours, sur l'appareil si le stockage le veut ; l'ordre du plan
  *  lui-même n'est pas enregistré (la clé disparaît : le plan, modifié sur le Mac, reste la référence). */
 function commitRoomOrder(order) {
   roomEdit.order = order;
-  const differs = differsFromPlan(order, roomEdit.planKeys);
-  roomOrder.saved = differs ? order : null;
+  roomOrder.saved = orderToSave(order, roomEdit.rooms);
   saveRoomOrder(safeStorage(), roomOrder.saved);
 }
 
@@ -804,41 +816,73 @@ function syncResetButton(order = roomEdit.order) {
   if (button) button.hidden = !differsFromPlan(order, roomEdit.planKeys);
 }
 
-function gripLabel(key, index, count) {
-  return `Déplacer ${roomEdit.titles.get(key)}, position ${index + 1} sur ${count}`;
+function gripLabel(key, index, count, floorName = null) {
+  return `Déplacer ${movedText(roomEdit.titles.get(key), index, count, floorName)}`;
 }
 
+/** Le nom de l'étage d'une liste du mode Modifier (groupé), ou null. */
+const listFloorName = (list) => (list?.dataset.floor ? roomEdit.floors.get(list.dataset.floor) ?? null : null);
+
+/** Déplace une pièce de `from` à `to` dans SA liste : en groupé, dans son étage seulement (les pièces des autres étages
+ *  gardent leur place absolue dans `ostal.rooms`) ; sinon dans la liste complète. */
+function movedOrder(list, from, to) {
+  return list?.dataset.floor ? moveInFloor(roomEdit.order, roomEdit.rooms, list.dataset.floor, from, to) : moveItem(roomEdit.order, from, to);
+}
+
+const renderRoomEditNow = () => renderRoomEdit(groups(state.devices, state.plan));
+
 /** La liste des pièces réduites à leur rangée : nom, poignée. Refaite seulement si l'ordre ou les noms changent,
- *  et jamais pendant un glissement (l'état en direct de la maison ne le casse pas : il attend la fin). */
-function renderRoomEdit(planGroups) {
-  const rooms = planGroups.filter((g) => g.key !== "loose");
-  roomEdit.planKeys = rooms.map((g) => g.key);
-  roomEdit.titles = new Map(rooms.map((g) => [g.key, g.title]));
-  roomEdit.order = applyRoomOrder(roomEdit.planKeys, roomEdit.order);
+ *  et jamais pendant un glissement (l'état en direct de la maison ne le casse pas : il attend la fin). Groupé par étage
+ *  (menu Affichage) : une liste par étage, sous son titre ; une pièce ne change pas d'étage en glissant. */
+function renderRoomEdit(layout) {
+  const rooms = shownRooms(layout);
+  const floors = planFloors();
+  roomEdit.rooms = rooms;
+  roomEdit.planKeys = rooms.map((r) => r.key);
+  roomEdit.titles = new Map(rooms.map((r) => [r.key, r.title]));
+  roomEdit.floors = new Map(floors.map((f) => [f.id, f.name]));
+  roomEdit.grouped = vueUi.grouper;
+  roomEdit.order = mergeOrder(rooms, roomEdit.order);
   if (roomEdit.drag) { roomEdit.stale = true; return; }
-  const signature = JSON.stringify(["edit", roomEdit.order, roomEdit.order.map((k) => roomEdit.titles.get(k))]);
+  const hasLoose = layout.groups.some((g) => g.key === "loose");
+  const signature = JSON.stringify(["edit", roomEdit.grouped, hasLoose, roomEdit.order, roomEdit.order.map((k) => roomEdit.titles.get(k)), floors]);
   if (view._tab === "devices-edit" && view._signature === signature) { syncResetButton(); return; }
   const focus = view.contains(document.activeElement) ? document.activeElement.dataset.focus : null;
   view._signature = signature;
   view._tab = "devices-edit";
-  const list = make("ol", "rank-list");
-  list.id = "rank-list";
-  list.setAttribute("aria-label", "Ordre des pièces");
-  const count = roomEdit.order.length;
-  roomEdit.order.forEach((key, index) => {
-    const li = make("li", "rank");
-    li.dataset.key = key;
-    const grip = make("button", "grip");
-    grip.type = "button";
-    grip.dataset.focus = `grip:${key}`;
-    grip.setAttribute("aria-label", gripLabel(key, index, count));
-    grip.setAttribute("aria-pressed", "false");
-    grip.appendChild(icon("grip"));
-    grip.addEventListener("pointerdown", (e) => startGrab(e, li, grip));
-    grip.addEventListener("keydown", (e) => keyMove(e, key));
-    li.append(make("span", "rank-name", roomEdit.titles.get(key)), grip);
-    list.appendChild(li);
+  const floorOf = new Map(rooms.map((r) => [r.key, r.floor]));
+  const lists = roomEdit.grouped
+    ? floors.map((f) => ({ floor: f, keys: roomEdit.order.filter((k) => floorOf.get(k) === f.id) })).filter((l) => l.keys.length)
+    : [{ floor: null, keys: roomEdit.order }];
+  const parts = [make("p", "rank-intro", roomEdit.grouped ? "Glissez une pièce par sa poignée. En mode groupé, elle se déplace dans son étage." : "Glissez une pièce par sa poignée.")];
+  lists.forEach(({ floor, keys }, n) => {
+    const list = make("ol", "rank-list");
+    if (n === 0) list.id = "rank-list";
+    if (floor) {
+      const title = make("h2", "floor-title", floorTitle(floor.name, keys.length));
+      title.id = `rank-floor-${n}`;
+      list.dataset.floor = floor.id;
+      list.setAttribute("aria-labelledby", title.id);
+      parts.push(title);
+    } else list.setAttribute("aria-label", "Ordre des pièces");
+    keys.forEach((key, index) => {
+      const li = make("li", "rank");
+      li.dataset.key = key;
+      const grip = make("button", "grip");
+      grip.type = "button";
+      grip.dataset.focus = `grip:${key}`;
+      grip.setAttribute("aria-label", gripLabel(key, index, keys.length, floor?.name ?? null));
+      grip.setAttribute("aria-pressed", "false");
+      grip.appendChild(icon("grip"));
+      grip.addEventListener("pointerdown", (e) => startGrab(e, li, grip));
+      grip.addEventListener("keydown", (e) => keyMove(e, key));
+      li.append(make("span", "rank-name", roomEdit.titles.get(key)), grip);
+      list.appendChild(li);
+    });
+    parts.push(list);
   });
+  // « Sans pièce » ne se déplace pas : il reste à la fin (sous « Autres » en groupé).
+  if (roomEdit.grouped && hasLoose) parts.push(make("h2", "floor-title", "Autres"), make("p", "rank-note", "Sans pièce · reste à la fin"));
   const reset = make("button", "room-edit-link", "Rétablir l'ordre du plan");
   reset.id = "rank-reset";
   reset.type = "button";
@@ -848,7 +892,7 @@ function renderRoomEdit(planGroups) {
   live.id = "rank-live";
   live.setAttribute("role", "status");
   live.setAttribute("aria-live", "polite");
-  view.replaceChildren(list, reset, live);
+  view.replaceChildren(...parts, reset, live);
   if (focus) [...view.querySelectorAll("[data-focus]")].find((n) => n.dataset.focus === focus)?.focus({ preventScroll: true });
 }
 
@@ -856,13 +900,16 @@ function renderRoomEdit(planGroups) {
 function keyMove(e, key) {
   if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
   e.preventDefault();
-  const from = roomEdit.order.indexOf(key);
+  const list = e.currentTarget.closest("ol");
+  const keys = [...(list?.children ?? [])].map((li) => li.dataset.key);
+  const from = keys.indexOf(key);
   const to = from + (e.key === "ArrowUp" ? -1 : 1);
-  if (from < 0 || to < 0 || to >= roomEdit.order.length) return;
-  commitRoomOrder(moveItem(roomEdit.order, from, to));
+  if (from < 0 || to < 0 || to >= keys.length) return;
+  const floorName = listFloorName(list);
+  commitRoomOrder(movedOrder(list, from, to));
   view._signature = null;
-  renderRoomEdit(groups(state.devices, state.plan).groups);
-  announceRooms(positionText(roomEdit.titles.get(key), to, roomEdit.order.length));
+  renderRoomEditNow();
+  announceRooms(movedText(roomEdit.titles.get(key), to, keys.length, floorName));
 }
 
 /** Glisser par la poignée : la rangée saisie suit le doigt, les autres s'écartent (transformations seulement,
@@ -892,9 +939,9 @@ function startGrab(e, li, grip) {
     });
     if (to !== drag.to) {
       drag.to = to;
-      announceRooms(positionText(roomEdit.titles.get(key), to, items.length));
+      announceRooms(movedText(roomEdit.titles.get(key), to, items.length, listFloorName(list)));
     }
-    syncResetButton(moveItem(roomEdit.order, from, to));
+    syncResetButton(movedOrder(list, from, to));
   };
   const end = (ev) => {
     grip.removeEventListener("pointermove", move);
@@ -904,11 +951,12 @@ function startGrab(e, li, grip) {
     const cancelled = ev.type === "pointercancel";
     items.forEach((item) => { item.style.transform = ""; });
     roomEdit.drag = null;
-    if (!cancelled && drag.to !== from) commitRoomOrder(moveItem(roomEdit.order, from, drag.to));
+    const floorName = listFloorName(list);
+    if (!cancelled && drag.to !== from) commitRoomOrder(movedOrder(list, from, drag.to));
     view._signature = null;
     roomEdit.stale = false;
-    renderRoomEdit(groups(state.devices, state.plan).groups);
-    if (!cancelled && drag.to !== from) announceRooms(positionText(roomEdit.titles.get(key), drag.to, roomEdit.order.length));
+    renderRoomEditNow();
+    if (!cancelled && drag.to !== from) announceRooms(movedText(roomEdit.titles.get(key), drag.to, items.length, floorName));
     view.querySelector(`[data-focus="grip:${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
     if (roomEdit.stale) { roomEdit.stale = false; scheduleRender(true); }
   };
@@ -957,6 +1005,82 @@ $("#vue-seg").addEventListener("click", (e) => {
   if (b) setMaisonVue(b.dataset.vue);
 });
 
+// ---- Maison : le menu « Affichage » (planches D-Mob-Affichage, D-Tablette-Maison) ----
+// Grouper par étage, trier les pièces (Ordre du plan · Mon ordre · Nom (A → Z)), « Modifier mon ordre… ». Chaque choix
+// s'applique tout de suite à la Liste, derrière ; rien ne part au serveur.
+const affUi = { open: false };
+const SORTS = [{ id: "plan", label: "Ordre du plan" }, { id: "perso", label: "Mon ordre" }, { id: "nom", label: "Nom (A → Z)" }];
+
+function openAffichage() {
+  if (tab !== "devices" || vueUi.vue !== "liste" || roomEdit.active) return;
+  closeSheet();
+  affUi.open = true;
+  $("#sheet-title").textContent = "Affichage";
+  $("#sheet-close").textContent = "OK";
+  renderAffichage();
+  showSheet("", "menu");
+}
+
+function applyAffichage(patch) {
+  setVueSetting(patch);
+  structureDirty = true;
+  render();
+  renderAffichage();
+}
+
+function renderAffichage() {
+  if (!affUi.open) return;
+  const body = $("#sheet-body");
+  const focus = body.contains(document.activeElement) ? document.activeElement.dataset.focus : null;
+  body.dataset.id = "affichage";
+  const stack = make("div", "stack affichage");
+  // 1. Grouper par étage : un interrupteur, avec ce qu'il fait en une ligne.
+  const group = make("div", "list");
+  const row = make("label", "row");
+  const input = make("input");
+  input.type = "checkbox";
+  input.setAttribute("role", "switch");
+  input.checked = vueUi.grouper;
+  input.dataset.focus = "aff-grouper";
+  input.addEventListener("change", () => applyAffichage({ grouper: input.checked }));
+  const sw = make("span", "toggle");
+  sw.append(input, make("span", "track"));
+  const text = make("span", "row-text");
+  text.append(make("span", "", "Grouper par étage"), make("span", "row-sub", "Un titre par étage ; l'ordre choisi s'applique dans chaque étage."));
+  row.append(text, sw);
+  group.appendChild(row);
+  // 2. Le tri : trois choix, une coche devant le choix.
+  const sortTitle = make("p", "group-title", "Trier les pièces");
+  sortTitle.id = "aff-tri";
+  const sorts = make("div", "list sort-list");
+  sorts.setAttribute("role", "group");
+  sorts.setAttribute("aria-labelledby", sortTitle.id);
+  for (const s of SORTS) {
+    const b = make("button", "row sort-row");
+    b.type = "button";
+    b.dataset.focus = `aff-tri-${s.id}`;
+    b.setAttribute("aria-pressed", String(vueUi.tri === s.id));
+    const mark = icon("check", "ico sort-check");
+    mark.setAttribute("aria-hidden", "true");
+    b.append(mark, make("span", "row-text", s.label));
+    b.addEventListener("click", () => { if (vueUi.tri !== s.id) applyAffichage({ tri: s.id }); });
+    sorts.appendChild(b);
+  }
+  // 3. Modifier mon ordre… (le mode Modifier à poignées) ; il faut au moins deux pièces.
+  const edit = make("div", "list");
+  const canReorder = roomEdit.planKeys.length >= 2;
+  const link = make("button", "row aff-edit", "Modifier mon ordre…");
+  link.type = "button";
+  link.dataset.focus = "aff-edit";
+  link.disabled = !canReorder;
+  link.addEventListener("click", () => { closeSheet(); enterRoomEdit(); });
+  edit.appendChild(link);
+  stack.append(group, sortTitle, sorts, edit, make("p", "sheet-foot", "Ces réglages restent sur cet appareil."));
+  body.replaceChildren(stack);
+  if (focus) [...body.querySelectorAll("[data-focus]")].find((n) => n.dataset.focus === focus)?.focus({ preventScroll: true });
+}
+$("#affichage-open").addEventListener("click", openAffichage);
+
 /** `#plan` (ancien onglet Plan, signet ou écran d'accueil) : Maison › Plan, et l'adresse redevient celle de l'app. */
 function openPlanFromHash() {
   history.replaceState(null, "", location.pathname + location.search);
@@ -971,16 +1095,17 @@ window.addEventListener("hashchange", () => { if (api.hasToken() && isPlanHash(l
 function renderDevices() {
   const layout = groups(state.devices, state.plan);
   if (roomEdit.active) {
-    renderRoomEdit(layout.groups);
+    renderRoomEdit(layout);
     if (sheetId) renderSheet();
     return;
   }
-  const planKeys = layout.groups.filter((g) => g.key !== "loose").map((g) => g.key);
-  roomEdit.planKeys = planKeys;
-  layout.groups = orderGroups(layout.groups, roomOrder.saved);
+  const rooms = shownRooms(layout);
+  roomEdit.planKeys = rooms.map((r) => r.key);
+  const byKey = new Map(layout.groups.map((g) => [g.key, g]));
+  // Le menu Affichage : groupé par étage ou non, trié par le plan, Mon ordre (« ostal.rooms ») ou le nom (affichage.js).
+  const shown = arrange({ floors: planFloors(), rooms, loose: byKey.has("loose"), bridges: layout.bridges.length > 0, grouper: vueUi.grouper, tri: vueUi.tri, saved: roomOrder.saved });
   const hasRooms = (state.plan?.floors ?? []).some((f) => (f.rooms ?? []).length > 0);
-  const canReorder = planKeys.length >= 2;
-  const signature = JSON.stringify([layout.groups.map((g) => [g.key, g.title]), layout.bridges.length > 0, state.devices.size === 0, hasRooms, canReorder]);
+  const signature = JSON.stringify([shown, layout.groups.map((g) => [g.key, g.title]), state.devices.size === 0, hasRooms]);
   if (structureDirty || view._signature !== signature || view._tab !== "devices") {
     view._signature = signature;
     view._tab = "devices";
@@ -991,28 +1116,27 @@ function renderDevices() {
     view.appendChild(requestsSlot);
     if (state.devices.size === 0) view.appendChild(make("p", "empty", "Aucun appareil sur ce serveur. Ajoutez-en depuis l'app Ostal sur le Mac."));
     else if (!hasRooms) view.appendChild(make("p", "room-note", "Dessinez le plan sur le Mac pour grouper par pièce."));
-    const rooms = make("div", "rooms");
-    rooms.id = "rooms";
-    view.appendChild(rooms);
-    for (const g of layout.groups) rooms.appendChild(roomElement(g.key, g.title));
-    if (layout.bridges.length) {
-      const section = roomElement("bridges", "Ponts");
-      section.classList.add("bridges");
-      rooms.appendChild(section);
+    const list = make("div", `rooms${shown.grouped ? " grouped" : ""}`);
+    list.id = "rooms";
+    view.appendChild(list);
+    // Groupé : le titre d'étage (« Rez-de-chaussée · 3 pièces ») au-dessus de ses cartes ; Sans pièce et Ponts sous « Autres ».
+    for (const sec of shown.sections) {
+      if (sec.title) list.appendChild(make("h2", "floor-title", sec.title));
+      for (const key of sec.keys) {
+        if (key === "bridges") {
+          const section = roomElement("bridges", "Ponts");
+          section.classList.add("bridges");
+          list.appendChild(section);
+        } else if (byKey.has(key)) list.appendChild(roomElement(key, byKey.get(key).title));
+      }
     }
+    const rooms = list;
     // La section « Électricité », « Gaz » ou « Énergie » (extensions Linky et Gaz) : en fin de liste, seulement quand elle a un relevé.
     const energySlot = make("div");
     energySlot.id = "energy-slot";
     energySlot.hidden = true;
     rooms.appendChild(energySlot);
-    if (canReorder) {
-      // La rangée-lien « Modifier l'ordre des pièces » : en fin de liste, seulement s'il y a au moins deux pièces.
-      const edit = make("button", "room-edit-link", "Modifier l'ordre des pièces");
-      edit.type = "button";
-      edit.dataset.focus = "edit-link";
-      edit.addEventListener("click", enterRoomEdit);
-      rooms.appendChild(edit);
-    }
+    // « Modifier mon ordre… » est dans le menu Affichage (décision du 8/12) : plus de lien en fin de liste.
     structureDirty = false;
   }
   const lost = Boolean(state.lostAt);
@@ -1727,6 +1851,8 @@ function closeSheet() {
   connUi.open = false;
   extUi.open = false;
   energyUi.open = false;
+  affUi.open = false;
+  $("#sheet-close").textContent = "Fermer";
   widgetsUi.open = false;
   extUi.page = null;
   settingsUi.open = false;

@@ -1,0 +1,135 @@
+{
+  "_comment": "Maison : grouper par étage et trier les pièces (menu Affichage, décisions du 8/12). Lue par crates/server/web/affichage.test.mjs (fonctions arrange, mergeOrder, moveInFloor, orderToSave, movedText d'affichage.js) et, plus tard, par un test Rust de l'app de bureau : les deux doivent rendre la même chose. rooms : les pièces montrées (avec au moins un appareil), dans l'ordre du plan ; key = « étage/pièce » comme la clé ostal.rooms. loose = « Sans pièce », bridges = « Ponts ». Un cas peut remplacer floors et rooms.",
+  "floors": [
+    { "id": "1", "name": "Rez-de-chaussée" },
+    { "id": "2", "name": "Étage" }
+  ],
+  "rooms": [
+    { "key": "1/1", "title": "Salon", "floor": "1" },
+    { "key": "1/2", "title": "Cuisine", "floor": "1" },
+    { "key": "1/3", "title": "Entrée", "floor": "1" },
+    { "key": "2/4", "title": "Chambre", "floor": "2" },
+    { "key": "2/5", "title": "Bureau", "floor": "2" },
+    { "key": "2/6", "title": "Salle de bain", "floor": "2" }
+  ],
+  "arrange": [
+    {
+      "name": "non groupé, ordre du plan : toute la maison, puis Sans pièce et Ponts",
+      "grouper": false, "tri": "plan", "saved": null, "loose": true, "bridges": true,
+      "sections": [{ "title": null, "keys": ["1/1", "1/2", "1/3", "2/4", "2/5", "2/6", "loose", "bridges"] }]
+    },
+    {
+      "name": "non groupé, nom (A → Z), accents et majuscules ignorés",
+      "grouper": false, "tri": "nom", "saved": null, "loose": false, "bridges": false,
+      "sections": [{ "title": null, "keys": ["2/5", "2/4", "1/2", "1/3", "2/6", "1/1"] }]
+    },
+    {
+      "name": "non groupé, mon ordre",
+      "grouper": false, "tri": "perso", "saved": ["2/4", "1/1", "1/2", "2/5", "1/3", "2/6"], "loose": true, "bridges": false,
+      "sections": [{ "title": null, "keys": ["2/4", "1/1", "1/2", "2/5", "1/3", "2/6", "loose"] }]
+    },
+    {
+      "name": "nom (A → Z) avec un ordre perso enregistré : il est ignoré, pas effacé",
+      "grouper": false, "tri": "nom", "saved": ["2/4", "1/1", "1/2", "2/5", "1/3", "2/6"], "loose": false, "bridges": false,
+      "sections": [{ "title": null, "keys": ["2/5", "2/4", "1/2", "1/3", "2/6", "1/1"] }]
+    },
+    {
+      "name": "groupé, ordre du plan : un titre par étage, puis Autres",
+      "grouper": true, "tri": "plan", "saved": null, "loose": true, "bridges": true,
+      "sections": [
+        { "title": "Rez-de-chaussée · 3 pièces", "keys": ["1/1", "1/2", "1/3"] },
+        { "title": "Étage · 3 pièces", "keys": ["2/4", "2/5", "2/6"] },
+        { "title": "Autres", "keys": ["loose", "bridges"] }
+      ]
+    },
+    {
+      "name": "groupé, nom (A → Z) dans chaque étage",
+      "grouper": true, "tri": "nom", "saved": null, "loose": false, "bridges": true,
+      "sections": [
+        { "title": "Rez-de-chaussée · 3 pièces", "keys": ["1/2", "1/3", "1/1"] },
+        { "title": "Étage · 3 pièces", "keys": ["2/5", "2/4", "2/6"] },
+        { "title": "Autres", "keys": ["bridges"] }
+      ]
+    },
+    {
+      "name": "groupé, mon ordre appliqué dans chaque étage",
+      "grouper": true, "tri": "perso", "saved": ["2/4", "1/3", "1/1", "2/6", "1/2", "2/5"], "loose": false, "bridges": false,
+      "sections": [
+        { "title": "Rez-de-chaussée · 3 pièces", "keys": ["1/3", "1/1", "1/2"] },
+        { "title": "Étage · 3 pièces", "keys": ["2/4", "2/6", "2/5"] }
+      ]
+    },
+    {
+      "name": "mon ordre : une pièce nouvelle va à la fin de son étage",
+      "grouper": false, "tri": "perso", "saved": ["1/2", "2/5", "1/1", "2/4"], "loose": false, "bridges": false,
+      "sections": [{ "title": null, "keys": ["1/2", "2/5", "1/1", "1/3", "2/4", "2/6"] }]
+    },
+    {
+      "name": "mon ordre : clé disparue, doublon et valeur qui n'est pas un texte ignorés",
+      "grouper": false, "tri": "perso", "saved": ["1/9", "2/6", "1/1", "2/6", 3, null], "loose": false, "bridges": false,
+      "sections": [{ "title": null, "keys": ["2/6", "2/4", "2/5", "1/1", "1/2", "1/3"] }]
+    },
+    {
+      "name": "mon ordre sans rien d'enregistré : l'ordre du plan",
+      "grouper": true, "tri": "perso", "saved": null, "loose": false, "bridges": false,
+      "sections": [
+        { "title": "Rez-de-chaussée · 3 pièces", "keys": ["1/1", "1/2", "1/3"] },
+        { "title": "Étage · 3 pièces", "keys": ["2/4", "2/5", "2/6"] }
+      ]
+    },
+    {
+      "name": "un étage sans pièce montrée n'a pas de titre ; « 1 pièce » au singulier",
+      "floors": [{ "id": "1", "name": "Rez-de-chaussée" }, { "id": "2", "name": "Étage" }, { "id": "3", "name": "Grenier" }],
+      "rooms": [{ "key": "1/1", "title": "Salon", "floor": "1" }, { "key": "3/7", "title": "Atelier", "floor": "3" }],
+      "grouper": true, "tri": "plan", "saved": null, "loose": true, "bridges": false,
+      "sections": [
+        { "title": "Rez-de-chaussée · 1 pièce", "keys": ["1/1"] },
+        { "title": "Grenier · 1 pièce", "keys": ["3/7"] },
+        { "title": "Autres", "keys": ["loose"] }
+      ]
+    },
+    {
+      "name": "un seul étage, groupé : le titre d'étage reste",
+      "floors": [{ "id": "1", "name": "Rez-de-chaussée" }],
+      "rooms": [{ "key": "1/1", "title": "Salon", "floor": "1" }, { "key": "1/2", "title": "Cuisine", "floor": "1" }],
+      "grouper": true, "tri": "plan", "saved": null, "loose": false, "bridges": false,
+      "sections": [{ "title": "Rez-de-chaussée · 2 pièces", "keys": ["1/1", "1/2"] }]
+    },
+    {
+      "name": "sans plan : seulement Sans pièce (et Autres en groupé)",
+      "floors": [], "rooms": [],
+      "grouper": true, "tri": "nom", "saved": ["1/1"], "loose": true, "bridges": false,
+      "sections": [{ "title": "Autres", "keys": ["loose"] }]
+    }
+  ],
+  "moves": [
+    {
+      "name": "dans le rez-de-chaussée, Salon passe en dernier : les pièces de l'étage gardent leur place absolue",
+      "order": ["1/1", "2/4", "1/2", "2/5", "1/3", "2/6"], "floor": "1", "from": 0, "to": 2,
+      "expect": ["1/2", "2/4", "1/3", "2/5", "1/1", "2/6"]
+    },
+    {
+      "name": "à l'étage, Salle de bain passe en premier",
+      "order": ["1/1", "2/4", "1/2", "2/5", "1/3", "2/6"], "floor": "2", "from": 2, "to": 0,
+      "expect": ["1/1", "2/6", "1/2", "2/4", "1/3", "2/5"]
+    },
+    {
+      "name": "rang hors de l'étage : rien ne bouge",
+      "order": ["1/1", "1/2", "1/3", "2/4", "2/5", "2/6"], "floor": "2", "from": 3, "to": 0,
+      "expect": ["1/1", "1/2", "1/3", "2/4", "2/5", "2/6"]
+    },
+    {
+      "name": "destination au-delà de la fin : ramenée à la dernière place de l'étage",
+      "order": ["1/1", "1/2", "1/3", "2/4", "2/5", "2/6"], "floor": "1", "from": 0, "to": 9,
+      "expect": ["1/2", "1/3", "1/1", "2/4", "2/5", "2/6"]
+    }
+  ],
+  "save": [
+    { "name": "l'ordre du plan efface la clé", "order": ["1/1", "1/2", "1/3", "2/4", "2/5", "2/6"], "expect": null },
+    { "name": "un autre ordre est enregistré", "order": ["1/2", "1/1", "1/3", "2/4", "2/5", "2/6"], "expect": ["1/2", "1/1", "1/3", "2/4", "2/5", "2/6"] }
+  ],
+  "announce": [
+    { "name": "groupé : avec l'étage", "room": "Salon", "index": 1, "count": 3, "floor": "Rez-de-chaussée", "expect": "Salon, position 2 sur 3, Rez-de-chaussée" },
+    { "name": "non groupé : sans l'étage", "room": "Salon", "index": 1, "count": 6, "floor": null, "expect": "Salon, position 2 sur 6" }
+  ]
+}

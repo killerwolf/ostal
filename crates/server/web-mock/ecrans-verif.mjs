@@ -25,7 +25,13 @@ const aideGlisser = `window.__g = {
   async fin(type) { this.g.dispatchEvent(this.evt(type, this.x, this.y + this.dy)); await this.pause(120); },
   tr: (li) => (li.style.transform.match(/translateY\\((-?[\\d.]+)px\\)/)?.[1] ?? "0") * 1,
 };`;
-const entrerModifier = [{ js: `localStorage.removeItem("ostal.rooms")` }, { clic: { texte: "Modifier l'ordre des pièces" } }, { attendre: { texte: "Terminé" } }, { pause: 300 }, { js: aideGlisser }];
+// Le mode Modifier s'ouvre par le menu Affichage › « Modifier mon ordre… » (décision du 8/12).
+const ouvrirAffichage = [{ clic: "#affichage-open" }, { attendre: { texte: "Trier les pièces" } }, { pause: 300 }];
+const modifierMonOrdre = [...ouvrirAffichage, { clic: { texte: "Modifier mon ordre" } }, { attendre: { texte: "Terminé" } }, { pause: 300 }];
+const entrerModifier = [{ js: `localStorage.removeItem("ostal.rooms")` }, ...modifierMonOrdre, { js: aideGlisser }];
+const vue = (o) => JSON.stringify({ vue: "liste", grouper: false, tri: "plan", dernierEtage: null, ...o });
+// Les titres d'étage et les clés des cartes de la Liste, dans l'ordre de l'écran.
+const liste = `[...document.querySelectorAll("#rooms > .floor-title, #rooms > .room")].map((n) => n.classList.contains("floor-title") ? "# " + n.textContent : n.dataset.room)`;
 
 const barre = "document.getElementById('topbar')";
 
@@ -98,14 +104,14 @@ export default [
   // (c) L'ordre des pièces : le lien d'entrée, le mode Modifier, un déplacement au clavier, l'enregistrement local, « Rétablir ».
   { nom: "Ordre-des-pieces", etapes: [...charge,
     { js: `localStorage.removeItem("ostal.rooms")` },
-    { clic: { texte: "Modifier l'ordre des pièces" } }, { attendre: { texte: "Terminé" } }, { pause: 300 },
+    ...modifierMonOrdre,
     { verifier: `document.querySelectorAll(".rank-list .grip").length >= 2 && document.getElementById("rooms-done").hidden === false && document.getElementById("settings-open").hidden === true`, message: "chaque pièce a sa poignée « ≡ » ; « Terminé » remplace le mode et « ⋯ »" },
     { js: `document.querySelector(".rank-list .grip").focus(); document.querySelector(".rank-list .grip").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }))` }, { pause: 400 },
     { verifier: `(() => { const k = JSON.parse(localStorage.getItem("ostal.rooms") || "null"); return Array.isArray(k) && k.length >= 2 && !!document.body.textContent.includes("Rétablir l'ordre du plan"); })()`, message: "l'ordre est enregistré (ostal.rooms) et « Rétablir l'ordre du plan » apparaît" },
     { clic: { texte: "Rétablir l'ordre du plan" } }, { pause: 300 },
     { verifier: `localStorage.getItem("ostal.rooms") === null`, message: "« Rétablir » efface la clé ostal.rooms" },
     { clic: { texte: "Terminé" } }, { pause: 300 },
-    { verifier: `!!document.body.textContent.includes("Modifier l'ordre des pièces") && document.getElementById("rooms-done").hidden === true`, message: "« Terminé » ramène la liste et le lien d'entrée" }] },
+    { verifier: `!!document.querySelector("#rooms .room") && document.getElementById("rooms-done").hidden === true && document.getElementById("maison-bar").hidden === false && JSON.parse(localStorage.getItem("ostal.vue")).tri === "perso"`, message: "« Terminé » ramène la liste et sa barre (Liste · Plan, Affichage) ; le tri est « Mon ordre »" }] },
 
   // (d) Glisser une pièce au doigt (mode Modifier de Maison) : suit le doigt, change l'ordre au relâchement, écrit ostal.rooms.
   { nom: "Glisser-piece-suit-le-doigt", etapes: [...charge, ...entrerModifier,
@@ -170,6 +176,35 @@ export default [
     { verifier: `document.querySelector('.plan .segment button[aria-pressed="true"]').textContent === "Étage"`, message: "de retour sur le Plan, l'étage vu en dernier revient" }] },
   { nom: "Maison-Plan-ancienne-adresse", etapes: [...charge, { js: `localStorage.removeItem("ostal.vue"); location.hash = "#plan"` }, { attendre: ".plan-svg" }, { pause: 600 },
     { verifier: `document.querySelector('#vue-seg [data-vue="plan"]').getAttribute("aria-pressed") === "true" && location.hash === ""`, message: "#plan ouvre Maison › Plan et l'adresse redevient celle de l'app" }] },
+
+  // (i) Le menu Affichage (décisions du 8/12) : son contenu, le groupement par étage, les tris, Mon ordre par étage.
+  { nom: "Affichage-menu", etapes: [...charge, { js: `localStorage.removeItem("ostal.vue"); localStorage.removeItem("ostal.rooms")` }, ...ouvrirAffichage,
+    { verifier: `(() => { const t = document.getElementById("sheet-body").textContent; return ["Grouper par étage", "Trier les pièces", "Ordre du plan", "Mon ordre", "Nom (A → Z)", "Modifier mon ordre…", "Ces réglages restent sur cet appareil."].every((m) => t.includes(m)); })()`, message: "le menu a ses quatre parties, dans les mots de la planche" },
+    { verifier: `document.querySelector("#sheet-body input[role=switch]").checked === false && document.querySelector('.sort-row[aria-pressed="true"]').textContent === "Ordre du plan"`, message: "par défaut : non groupé, ordre du plan" },
+    { verifier: `parseFloat(getComputedStyle(document.getElementById("sheet")).borderTopLeftRadius) === 20 && document.getElementById("sheet").getBoundingClientRect().bottom === innerHeight`, message: "téléphone : une feuille en bas, haut arrondi à 20" },
+    { verifier: `document.getElementById("sheet-close").textContent === "OK"`, message: "la feuille se ferme par « OK »" }] },
+  { nom: "Maison-groupee-verif", scenario: "etages", graines: { "ostal.vue": vue({ grouper: true }) }, etapes: [...charge, { attendre: { texte: "Rez-de-chaussée ·" } },
+    { js: `window.__l = ${liste}` },
+    { verifier: `(() => { const l = window.__l, t = l.filter((x) => x.startsWith("# ")); return t.length >= 2 && (t.length === 2 || t[2] === "# Autres") && /^# Rez-de-chaussée · \\d pièces?$/.test(t[0]) && /^# Étage · \\d pièces?$/.test(t[1]) && l[0] === t[0]; })()`, message: "un titre par étage (« Rez-de-chaussée · N pièces », « Étage · N pièces »), au-dessus de ses cartes" },
+    { verifier: `(() => { const l = window.__l, i = l.indexOf(l.find((x) => x.startsWith("# Étage"))); return l.slice(1, i).every((k) => k.startsWith("1/")) && l.slice(i + 1).filter((k) => !k.startsWith("# ") && k !== "loose" && k !== "bridges").every((k) => k.startsWith("2/")); })()`, message: "chaque carte est sous le titre de son étage" },
+    { verifier: `![...document.querySelectorAll("#rooms .room")].some((r) => /Rez-de-chaussée|Étage/.test(r.querySelector(".room-head").textContent))`, message: "l'étage n'est jamais écrit sur la section (M-08)" }] },
+  { nom: "Tri-nom-garde-mon-ordre", graines: { "ostal.rooms": '["1/4","1/1","1/2","1/3"]' }, etapes: [...charge,
+    { verifier: `JSON.stringify(${liste}) === JSON.stringify(["1/4", "1/1", "1/2", "1/3"])`, message: "un appareil qui avait un ordre perso garde « Mon ordre » après la mise à jour" },
+    ...ouvrirAffichage, { clic: { texte: "Nom (A → Z)" } }, { pause: 400 },
+    { verifier: `(() => { const n = [...document.querySelectorAll("#rooms .room-name")].map((h) => h.textContent); return JSON.stringify(n) === JSON.stringify([...n].sort((a, b) => a.localeCompare(b, "fr"))) && n.length === 4; })()`, message: "Nom (A → Z) : les pièces par ordre alphabétique" },
+    { verifier: `localStorage.getItem("ostal.rooms") === '["1/4","1/1","1/2","1/3"]' && JSON.parse(localStorage.getItem("ostal.vue")).tri === "nom"`, message: "choisir Nom n'efface pas Mon ordre (ostal.rooms intact)" },
+    { clic: { texte: "Mon ordre", dans: "#sheet" } }, { pause: 400 },
+    { verifier: `JSON.stringify(${liste}) === JSON.stringify(["1/4", "1/1", "1/2", "1/3"])`, message: "revenir à Mon ordre retrouve l'ordre perso" },
+    { clic: "#sheet-close" }, { pause: 300 },
+    { verifier: `document.getElementById("sheet").hidden && document.getElementById("sheet-close").textContent === "Fermer"`, message: "« OK » ferme le menu" }] },
+  { nom: "Modifier-par-etage", scenario: "etages", graines: { "ostal.vue": vue({ grouper: true }) }, etapes: [...charge, { js: `localStorage.removeItem("ostal.rooms")` }, ...modifierMonOrdre,
+    { js: aideGlisser },
+    { verifier: `document.querySelectorAll(".rank-list").length === 2 && [...document.querySelectorAll("#view > .floor-title")].map((h) => h.textContent).join("|").startsWith("Rez-de-chaussée ·")`, message: "groupé : une liste à poignées par étage, sous son titre" },
+    { js: `window.__avant = [...document.querySelectorAll(".rank-list .rank")].map((l) => l.dataset.key)` },
+    { js: `(() => { const g = document.querySelectorAll(".rank-list")[1].querySelector(".grip"); g.focus(); g.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); })()` }, { pause: 400 },
+    { verifier: `(() => { const a = window.__avant, k = JSON.parse(localStorage.getItem("ostal.rooms")); const f1 = (l) => l.map((x, i) => x.startsWith("1/") ? i + ":" + x : "").join(); return Array.isArray(k) && f1(k) === f1(a) && k.filter((x) => x.startsWith("2/"))[1] === a.filter((x) => x.startsWith("2/"))[0]; })()`, message: "déplacer une pièce de l'étage ne change pas la place absolue des pièces du rez-de-chaussée dans ostal.rooms" },
+    { verifier: `/, position 2 sur \\d+, Étage$/.test(document.getElementById("rank-live").textContent)`, message: "annonce « …, position 2 sur N, Étage »" },
+    { verifier: `/^Déplacer .+, position \\d+ sur \\d+, Rez-de-chaussée$/.test(document.querySelector(".rank-list .grip").getAttribute("aria-label"))`, message: "la poignée dit sa position et son étage" }] },
 
   // (f) Choix du téléphone : une liste en carte à 16 px des bords (révision du 8/12), une coche à droite du choix (groupe
   // radio), pas de case ; le bouton aussi en retrait de 16 px.

@@ -420,6 +420,12 @@ button.row:active, a.row:active { background-color: var(--color-state-hover); }
 .maison-bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 0; width: 100%; max-width: var(--web-content-max); margin: 0 auto; padding: 0 env(safe-area-inset-right) 4px env(safe-area-inset-left); } /* 4 + les 4 du bas de la cible : 8 px jusqu’à la première carte */
 .maison-bar > .segment { flex: 1 1 auto; min-width: 0; }
 .segment button > span > .ico { flex: none; width: 16px; height: 16px; margin-right: 6px; }
+/* Le bouton « Affichage » (Liste seulement) : sur téléphone, l'icône seule dans une cible de 44 (nom : aria-label). */
+.maison-bar[data-vue="liste"] > .segment { margin-right: 0; }
+.bar-btn { flex: none; min-width: 44px; height: 44px; margin: 0 8px; padding: 0 10px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; background: none; border: 0; color: var(--color-accent-text); font-size: var(--fs-sub); line-height: var(--lh-sub); font-weight: var(--font-weight-strong); }
+.bar-btn .ico { flex: none; width: 22px; height: 22px; }
+.bar-btn .bar-label { display: none; }
+.maison-bar[data-vue="plan"] .bar-btn { display: none; }
 
 /* ---- Températures (charte v2, planches Mob-Temperatures*) ---- */
 /* Pleine largeur : sur cet onglet le contenu ne garde aucun retrait de page (chaque élément a son 16 px). */
@@ -662,9 +668,29 @@ a.sensor.temp.t24 { background: color-mix(in srgb, var(--temp-24) calc(var(--tem
 .chip.warn { background: transparent; border: 1px solid var(--color-warn); color: var(--color-warn); }
 .chip.warn .ico { color: var(--color-warn); }
 
+/* ---- Menu Affichage : titres d'étage (Maison groupée), tri, « Modifier mon ordre… » ----
+   Un titre d'étage (« Rez-de-chaussée · 3 pièces ») au-dessus de ses cartes, aligné sur leur texte ; « Autres » pour Sans pièce
+   et Ponts. L'étage n'est jamais écrit sur la section elle-même (M-08). */
+.floor-title { margin: 8px 0 0; padding: 0 4px; font-size: var(--fs-sub); line-height: var(--lh-sub); font-weight: var(--font-weight-strong); color: var(--color-text-secondary); }
+.rooms > .floor-title:first-child { margin-top: 0; }
+#view > .floor-title { margin: 0; padding: 16px calc(var(--web-inset) + 4px) 4px; }
+.rank-intro { margin: 0; padding: 8px calc(var(--web-inset) + 4px); font-size: var(--fs-foot); line-height: var(--lh-foot); color: var(--color-text-secondary); }
+/* Mode Modifier : chaque liste à poignées est une carte (16 px des bords, arrondie à 12) ; « Sans pièce » ne bouge pas (pointillés). */
+.rank-list { margin: 0 var(--web-inset); border: var(--web-line) solid var(--color-line); border-radius: var(--web-radius-group); overflow: hidden; }
+.rank-list > .rank:last-child { border-bottom-color: transparent; }
+#view > .rank-list + .room-edit-link, #view > .rank-note + .room-edit-link { margin-top: 8px; }
+.rank-note { margin: 0 var(--web-inset); padding: 11px 15px; border: var(--web-line) dashed var(--color-line); border-radius: var(--web-radius-group); color: var(--color-text-secondary); }
+.affichage .row .row-text { padding: 8px 0; }
+.sort-row { gap: 12px; }
+.sort-check { flex: none; width: 20px; height: 20px; color: var(--color-accent-text); visibility: hidden; }
+.sort-row[aria-pressed="true"] .sort-check { visibility: visible; }
+.sort-row[aria-pressed="true"] .row-text { font-weight: var(--font-weight-strong); }
+.row.aff-edit { color: var(--color-accent-text); }
+.row.aff-edit:disabled { color: var(--color-text-faint); }
+
 /* ---- Mode Modifier : l'ordre des pièces (archi.md § 5 bis) ---- */
-.room-edit-link { width: 100%; min-height: var(--web-control-h); padding: 0 16px; display: flex; align-items: center; background: none; border: 0; border-radius: 0; color: var(--color-accent-text); font-size: var(--fs-body); line-height: var(--lh-body); text-align: left; }
-.rank-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; }
+.room-edit-link { width: 100%; min-height: var(--web-control-h); padding: 0 calc(var(--web-inset) + 4px); display: flex; align-items: center; background: none; border: 0; border-radius: 0; color: var(--color-accent-text); font-size: var(--fs-body); line-height: var(--lh-body); text-align: left; }
+.rank-list { padding: 0; list-style: none; display: flex; flex-direction: column; }
 .rank { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; position: relative; min-height: calc(var(--web-control-h) + 1px); display: flex; align-items: center; padding: 0 0 0 16px; background: var(--color-surface); border-bottom: var(--web-line) solid var(--color-line); }
 .rank-name { flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: var(--font-weight-strong); }
 /* La poignée « ≡ » : un vrai bouton de 56 × 44, le seul endroit où le doigt ne fait pas défiler. */
