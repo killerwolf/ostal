@@ -38,7 +38,9 @@ const tailles = `(() => {
 })()`;
 
 // Plan : boîtes à l'écran des pastilles visibles (.pbg), des noms d'appareil et des noms de pièce affichés.
-const ongletPlan = { clic: '#tabs [data-tab="plan"]' };
+// Le Plan est une vue de Maison (segment Liste · Plan) depuis le 8/12 ; l'onglet Plan n'existe plus.
+const ongletPlan = { clic: '#vue-seg [data-vue="plan"]' };
+const ongletListe = { clic: '#vue-seg [data-vue="liste"]' };
 const boitesPlan = `(() => {
   const svg = document.querySelector('.plan-svg').getBoundingClientRect();
   const vis = (n) => n.style.visibility !== 'hidden' && n.closest('[style*="visibility: hidden"]') === null && n.textContent !== '';
@@ -150,7 +152,24 @@ export default [
   { nom: "Plan-ajuste-clair", theme: "clair", etapes: [...charge, ongletPlan, { attendre: { texte: "Salon" } }, { pause: 800 }, ...verifPlan] },
   { nom: "Plan-etages", scenario: "etages", etapes: [...charge, ongletPlan, { attendre: { texte: "Chambre 1" } }, { pause: 800 }, ...verifPlan, verifSegment] },
   { nom: "Plan-etages-clair", scenario: "etages", theme: "clair", etapes: [...charge, ongletPlan, { attendre: { texte: "Chambre 1" } }, { pause: 800 }, ...verifPlan, verifSegment] },
-  { nom: "Plan-etage-haut", scenario: "etages", etapes: [...charge, ongletPlan, { attendre: { texte: "Chambre 1" } }, { clic: { texte: "Étage", dans: ".segment" } }, { attendre: { texte: "Chambre 2" } }, { pause: 800 }, ...verifPlan, verifSegment] },
+  { nom: "Plan-etage-haut", scenario: "etages", etapes: [...charge, ongletPlan, { attendre: { texte: "Chambre 1" } }, { clic: { texte: "Étage", dans: ".plan .segment" } }, { attendre: { texte: "Chambre 2" } }, { pause: 800 }, ...verifPlan, verifSegment] },
+
+  // (h) Maison › Plan (décisions du 8/12) : trois onglets, le segment Liste · Plan, le choix gardé sur l'appareil, l'ancienne
+  // adresse `#plan` qui ouvre Maison › Plan, l'étage vu en dernier retrouvé.
+  { nom: "Maison-Plan", scenario: "etages", etapes: [...charge, { js: `localStorage.removeItem("ostal.vue")` }, ongletPlan, { attendre: { texte: "Chambre 1" } }, { pause: 800 },
+    { verifier: `document.querySelectorAll("#tabs [data-tab]").length === 3 && !document.querySelector('#tabs [data-tab="plan"]')`, message: "trois onglets : Maison, Températures, Caméras" },
+    { verifier: `${titre}.textContent === "Maison" && document.querySelector('#vue-seg [data-vue="plan"]').getAttribute("aria-pressed") === "true" && document.querySelector('#tabs [data-tab="devices"]').getAttribute("aria-current") === "page"`, message: "titre Maison, segment sur Plan, onglet Maison actif" },
+    { verifier: `JSON.parse(localStorage.getItem("ostal.vue")).vue === "plan"`, message: "le choix Plan est gardé dans ostal.vue" },
+    { verifier: `(() => { const r = document.getElementById("vue-seg").getBoundingClientRect(); return Math.round(r.height) === 44 && r.left >= 16 - 0.5; })()`, message: "segment Liste · Plan : cible de 44, en retrait de 16 px" },
+    ...verifPlan, verifSegment] },
+  { nom: "Maison-Plan-etage-garde", scenario: "etages", etapes: [...charge, { js: `localStorage.removeItem("ostal.vue")` }, ongletPlan, { attendre: { texte: "Chambre 1" } }, { clic: { texte: "Étage", dans: ".plan .segment" } }, { attendre: { texte: "Chambre 2" } },
+    { verifier: `JSON.parse(localStorage.getItem("ostal.vue")).dernierEtage === "2"`, message: "l'étage choisi est gardé (dernierEtage)" },
+    ongletListe, { attendre: lampe }, { pause: 300 },
+    { verifier: `!document.querySelector(".plan") && !!document.querySelector(".rooms") && !document.querySelector("#view .segment")`, message: "la Liste montre toute la maison, sans segment d'étage" },
+    ongletPlan, { attendre: { texte: "Chambre 2" } }, { pause: 600 },
+    { verifier: `document.querySelector('.plan .segment button[aria-pressed="true"]').textContent === "Étage"`, message: "de retour sur le Plan, l'étage vu en dernier revient" }] },
+  { nom: "Maison-Plan-ancienne-adresse", etapes: [...charge, { js: `localStorage.removeItem("ostal.vue"); location.hash = "#plan"` }, { attendre: ".plan-svg" }, { pause: 600 },
+    { verifier: `document.querySelector('#vue-seg [data-vue="plan"]').getAttribute("aria-pressed") === "true" && location.hash === ""`, message: "#plan ouvre Maison › Plan et l'adresse redevient celle de l'app" }] },
 
   // (f) Choix du téléphone : une liste en carte à 16 px des bords (révision du 8/12), une coche à droite du choix (groupe
   // radio), pas de case ; le bouton aussi en retrait de 16 px.

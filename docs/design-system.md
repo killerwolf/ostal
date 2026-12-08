@@ -69,7 +69,7 @@ sert qu'au nom. Le logotype est en haut du README et sur l'écran de connexion d
 | (dans `colors`) | `video_bg` et `video_text` : le fond sombre d'une image vidéo et son texte, les mêmes dans les deux thèmes (voulu) ; `series_1` à `series_8` : les courbes |
 | `temperature` | `stops` : cinq paliers de 2 °C, du bleu à 16 °C au rouge à 24 °C ; `step` ; `fill_alpha` (transparence de l'aplat d'une pièce) |
 | `space` | `xs` 4, `sm` 8, `md` 12, `lg` 16, `xl` 24 |
-| `radius` | `sm` 4, `md` 6, `lg` 8, `card` 10 (cartes et bandeaux) |
+| `radius` | `sm` 4, `md` 6, `lg` 8, `card` 10 (cartes et bandeaux), `group` 12 (app web : sections de pièce, listes groupées, rail du segment), `sheet` 20 (app web : haut d'une feuille) ; l'app de bureau n'emploie pas `group` ni `sheet` |
 | `tile` | `width` (180, repli), `desktop_width` (192 : la tuile de l'app de bureau, six colonnes de 192 et 16 d'écart = 1232 px), `min_width`, `height`, `radius`, `icon` (taille de l'icône), `on_tint_alpha` (part de `lueur` dans le fond d'une lampe allumée) |
 | `size` | `row` (ligne d'appareil, 30, pour la web app), `dot` (point d'état, 7), `control` (24), `item_gap_y`, `button_pad_x`, `button_pad_y`, `window_desktop_w` / `window_desktop_h` (1280 × 800 : app de bureau), `window_server_w` / `window_server_h` (780 × 640 : maquettes de la fenêtre du serveur, qui s'ouvre en 900 × 720 avec ses textes 2 px plus grands, voir `crates/server-app/src/ui/text.rs`) |
 | `font` | `family`, `weight` (`normal`, `strong`), `line_height`, `size` (`caption` 11, `body` 13, `title` 15, `heading` 18, `display` 26) |

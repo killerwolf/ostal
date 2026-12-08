@@ -29,13 +29,19 @@
     <button id="rooms-done" class="done" type="button" hidden>Terminé</button>
     <button id="settings-open" class="more" type="button" aria-label="Réglages" aria-haspopup="dialog" hidden><span class="ico" data-ico="more"></span></button>
   </header>
+  <!-- Maison : la maison en Liste ou en Plan (l'ancien onglet Plan), choix gardé sur l'appareil (affichage.js). -->
+  <div id="maison-bar" class="maison-bar" hidden>
+    <div id="vue-seg" class="segment" role="group" aria-label="Présentation de la maison">
+      <button type="button" data-vue="liste" aria-pressed="true"><span><span class="ico" data-ico="viewList"></span>Liste</span></button>
+      <button type="button" data-vue="plan" aria-pressed="false"><span><span class="ico" data-ico="tabPlan"></span>Plan</span></button>
+    </div>
+  </div>
   <div id="alert-slot" hidden></div>
   <main id="view"></main>
   <nav id="tabs" aria-label="Navigation principale" hidden>
     <a href="#maison" id="tab-devices" data-tab="devices" aria-current="page"><span class="ico" data-ico="tabHome"></span><span>Maison</span></a>
     <a href="#temperatures" id="tab-temps" data-tab="temps"><span class="ico" data-ico="tabTemp"></span><span>Températures</span></a>
     <a href="#cameras" id="tab-cameras" data-tab="cameras"><span class="ico" data-ico="tabCamera"></span><span>Caméras</span></a>
-    <a href="#plan" id="tab-plan" data-tab="plan"><span class="ico" data-ico="tabPlan"></span><span>Plan</span></a>
   </nav>
 </div>
 

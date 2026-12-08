@@ -30,6 +30,7 @@ const ASSETS: &[(&str, &str)] = &[
     ("/app/presence.js", "text/javascript"),
     ("/app/extensions.js", "text/javascript"),
     ("/app/agents.js", "text/javascript"),
+    ("/app/affichage.js", "text/javascript"),
     ("/app/sw.js", "text/javascript"),
     ("/app/manifest.webmanifest", "application/manifest+json"),
     ("/app/icon-192.png", "image/png"),
@@ -81,8 +82,10 @@ fn plan_page_is_wired_into_the_shell_and_cached_by_the_service_worker() {
     let client = server.client();
     runtime().block_on(async {
         let html = client.request("GET", "/app/", None, None).await.text();
-        assert!(html.contains(r#"data-tab="plan""#), "onglet Plan absent");
-        assert!(html.contains(">Plan<"));
+        // Plus d'onglet Plan (décision du 8/12) : le Plan est une vue de Maison (segment Liste · Plan).
+        assert!(!html.contains(r#"data-tab="plan""#), "l'onglet Plan doit avoir disparu");
+        assert!(html.contains(r#"data-vue="plan""#), "segment Liste · Plan absent");
+        assert!(html.contains("Plan</span>"));
         let app = client
             .request("GET", "/app/app.js", None, None)
             .await
@@ -124,6 +127,7 @@ fn plan_page_is_wired_into_the_shell_and_cached_by_the_service_worker() {
         let sw = client.request("GET", "/app/sw.js", None, None).await.text();
         for file in [
             "plan.js",
+            "affichage.js",
             "app.js",
             "tiles.js",
             "icons.js",
@@ -190,7 +194,7 @@ fn mode_chip_is_wired_into_the_shell_and_the_service_worker_cache_is_bumped() {
         let sw = client.request("GET", "/app/sw.js", None, None).await.text();
         assert!(sw.contains("\"mode.js\""), "mode.js absent du cache");
         assert!(
-            sw.contains("ostal-shell-v26")
+            sw.contains("ostal-shell-v27")
                 && sw.contains("\"events.js\"")
                 && sw.contains("\"energie.js\""),
             "le cache du service worker doit changer de version"
@@ -810,7 +814,7 @@ fn widgets_page_is_wired_into_the_app_and_never_cached_by_the_service_worker() {
         let js = widgets.text();
         assert!(!js.contains("eval(") && !js.contains("innerHTML"));
         let sw = client.request("GET", "/app/sw.js", None, None).await.text();
-        assert!(sw.contains("\"widgets.js\"") && sw.contains("ostal-shell-v26"));
+        assert!(sw.contains("\"widgets.js\"") && sw.contains("ostal-shell-v27"));
         // Les raccourcis et le script ne sont ni listés ni gardés par le service worker.
         assert!(sw.contains("/app/raccourcis/"));
         assert!(!sw.contains("\"raccourcis/"));

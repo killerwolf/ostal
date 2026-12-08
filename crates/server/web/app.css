@@ -11,8 +11,8 @@
    suivants (repères « LOT 2/3/4/5 » plus bas). */
 :root {
   --web-radius: var(--radius-card); /* 10 pt : boutons, champs, bandeaux (rayons d'avant la charte v2, revenus le 8/12) */
-  --web-radius-group: 12px;         /* liste groupée, bouton principal, vignette de caméra */
-  --web-radius-sheet: 20px;         /* haut d'une feuille */
+  --web-radius-group: var(--radius-group); /* 12 pt : section de pièce, liste groupée, bouton principal, vignette, rail du segment */
+  --web-radius-sheet: var(--radius-sheet); /* 20 pt : haut d'une feuille */
   --web-line: 1px;                  /* trait de séparation (couleur --color-line) */
   --web-gutter: 16px;               /* marge latérale du contenu */
   --web-gap: 12px;                  /* espace entre deux cartes */
@@ -411,11 +411,15 @@ button.row:active, a.row:active { background-color: var(--color-state-hover); }
 /* Le segment (durée de Températures, étages du Plan à partir de deux étages) : 44 pt de zone de toucher, 36 pt visibles
    (C-06), un rail arrondi à 12 pt et des cases de 32 pt arrondies à 9 pt (rayons d'avant la charte v2). */
 .segment { flex: none; position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; height: 44px; margin: 0 16px; padding: 0 2px; }
-.segment::before { content: ""; position: absolute; left: 0; right: 0; top: 4px; height: 36px; border: var(--web-line) solid var(--color-control-line); border-radius: 12px; background: var(--color-bg); }
+.segment::before { content: ""; position: absolute; left: 0; right: 0; top: 4px; height: 36px; border: var(--web-line) solid var(--color-control-line); border-radius: var(--web-radius-group); background: var(--color-bg); }
 .segment button { position: relative; height: 44px; min-width: 0; padding: 0; display: flex; align-items: center; border: 0; border-radius: 0; background: transparent; color: var(--color-text-secondary); font-size: var(--fs-body); }
-.segment button span { flex: 1; min-width: 0; height: 32px; padding: 0 8px; display: flex; align-items: center; justify-content: center; border-radius: 9px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.segment button > span { flex: 1; min-width: 0; height: 32px; padding: 0 8px; display: flex; align-items: center; justify-content: center; border-radius: 9px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .segment button[aria-pressed="true"] { color: var(--color-accent-text); font-weight: var(--font-weight-strong); }
-.segment button[aria-pressed="true"] span { background: var(--color-accent-soft); }
+.segment button[aria-pressed="true"] > span { background: var(--color-accent-soft); }
+/* Maison : le segment Liste · Plan sous le titre (pictogramme de 16 + libellé), seulement sur Maison. */
+.maison-bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 0; width: 100%; max-width: var(--web-content-max); margin: 0 auto; padding: 0 env(safe-area-inset-right) 4px env(safe-area-inset-left); } /* 4 + les 4 du bas de la cible : 8 px jusqu’à la première carte */
+.maison-bar > .segment { flex: 1 1 auto; min-width: 0; }
+.segment button > span > .ico { flex: none; width: 16px; height: 16px; margin-right: 6px; }
 
 /* ---- Températures (charte v2, planches Mob-Temperatures*) ---- */
 /* Pleine largeur : sur cet onglet le contenu ne garde aucun retrait de page (chaque élément a son 16 px). */

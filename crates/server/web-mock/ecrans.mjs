@@ -44,7 +44,8 @@ const onglets = {
   maison: onglet("devices", "Maison", "Appareils"),
   temperatures: onglet("temps", "Températures", "Temp."),
   cameras: onglet("cameras", "Caméras"),
-  plan: onglet("plan", "Plan"),
+  // Plus d'onglet Plan (8/12) : le Plan est la vue « Plan » de Maison (segment Liste · Plan sous le titre).
+  plan: { clic: ['#vue-seg [data-vue="plan"]', { texte: "Plan", dans: ".maison-bar" }, '#tabs [data-tab="plan"]'] },
 };
 
 const reglages = { clic: [{ aria: "Réglages" }, { texte: "Réglages", dans: "header, #topbar, [role=banner]" }, { texte: "Réglages" }] };

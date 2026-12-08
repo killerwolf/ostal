@@ -1,5 +1,23 @@
 # App web mobile (PWA)
 
+## Maison : Liste · Plan (décisions d'Hamdi du 8/12)
+
+Planches `D-*` du canevas « Refonte d'Ostal : serveur et app » (page « Décisions du 8/12 »).
+
+- **Trois onglets** : Maison · Températures · Caméras. **L'onglet Plan est retiré** : Maison a sous son titre un
+  segment **Liste · Plan** (le segment habituel : 36 pt visibles, 44 de cible, pictogramme et libellé). La **Liste**
+  montre toujours **toute la maison**, sans filtre d'étage. Le **Plan** garde tout ce qu'il faisait (`plan.js`,
+  variante A sans cadre, pastilles, gestes) et **son propre segment d'étages** (à partir de deux étages, un étage à la
+  fois, jamais « Tous ») ; il s'ouvre sur l'étage vu en dernier, sinon le premier étage garni.
+- **Réglages gardés sur l'appareil**, dans une seule clé `localStorage` **`ostal.vue`** :
+  `{ vue: "liste" | "plan", grouper, tri, dernierEtage }` (`affichage.js`, essayé par `affichage.test.mjs`) ; une valeur
+  illisible reprend sa valeur par défaut. La clé `ostal.rooms` (ordre personnel des pièces) ne change pas ; un appareil
+  qui en avait déjà une démarre sur le tri « Mon ordre ».
+- **Anciennes adresses** : `#plan` (signet, écran d'accueil, ancien lien) ouvre **Maison › Plan**, au démarrage comme
+  en cours de route (`hashchange`), puis l'adresse redevient celle de l'app.
+- Rayons : `design/tokens.json` a maintenant `radius.group` (12) et `radius.sheet` (20) ; `--web-radius-group` et
+  `--web-radius-sheet` d'`app.css` les reprennent (rendu inchangé).
+
 ## Refonte iPhone : la coquille (lot 1, préversion)
 
 Maquettes : `docs/refonte-mobile/canvas` (`Mob-*`), cotes dans `docs/refonte-mobile/GABARIT-MOBILE.md`,
@@ -11,7 +29,7 @@ Caméras, Événements et Plan (lot 3).
   22, Body 17, Subheadline 15, Footnote 13, Caption 12). Seul le libellé d'onglet reste à 10 px. Cibles de
   44 pt au moins, zones sûres `env(safe-area-inset-*)`, thèmes clair et sombre par `prefers-color-scheme`
   (le voile des feuilles est tiré des jetons).
-- **Quatre onglets** : Maison · Températures · Caméras · Plan (libellés entiers, 49 pt + zone sûre). « Mode »
+- **Trois onglets** depuis le 8/12 (voir plus haut ; avant : quatre, avec Plan) : Maison · Températures · Caméras (libellés entiers, 49 pt + zone sûre). « Mode »
   n'est plus un onglet. Un second toucher sur l'onglet actif remonte en haut ; chaque onglet garde son
   défilement. Pas d'adresse par onglet pour l'instant (`#evenement=` d'une notification et le retour du plein
   écran caméra n'y sont pas mêlés).
@@ -225,7 +243,7 @@ pas de framework, pas de nouvelle dépendance Rust.
   du serveur vers la caméra : connexion, attente d'une image clé, fermeture après 5 s. Une caméra
   qui a un flux réduit mais dont la vignette dépasse les 4 flux en subit autant. Elle est évitée si la
   caméra est déjà regardée (la capture se joint au flux ouvert) ou testée.
-- **Plan** (lecture seule, lot 3) : `plan.js`. Le plan et les pièces arrivent déjà aux clients : dans le
+- **Plan** (lecture seule, lot 3 ; depuis le 8/12, la vue « Plan » de Maison) : `plan.js`. Le plan et les pièces arrivent déjà aux clients : dans le
   `snapshot` du WebSocket (`plan`) puis `plan_changed` (voir [protocole](protocole.md)), donc **aucune
   route de plus**. Le plan est **sans cadre** sous le titre (il prend toute la hauteur libre, rotation et iPad
   compris ; ni boîte autour, ni boîte dans la boîte) ; sur téléphone il s'ajuste à la largeur avec une **marge de
@@ -360,7 +378,7 @@ bloc (`req.headers = headers`) : Scriptable ignore une clé ajoutée après coup
 ## Fichiers
 
 Sources : `crates/server/web/` (`index.html`, `app.css`, `app.js` et ses modules `api.js`,
-`tiles.js`, `icons.js`, `charts.js`, `temps.js`, `cameras.js`, `plan.js`, `mode.js`, `push.js`, `widgets.js`, `sw.js`, `manifest.webmanifest`, icônes PNG
+`tiles.js`, `icons.js`, `charts.js`, `temps.js`, `cameras.js`, `plan.js`, `affichage.js`, `mode.js`, `push.js`, `widgets.js`, `sw.js`, `manifest.webmanifest`, icônes PNG
 192 et 512, et `raccourcis/ostal.js`, le modèle du script du widget, rempli par le serveur). Les **tokens** ne sont pas recopiés : `design/tokens.css` est intégré tel quel
 (`/app/tokens.css`), et un test vérifie que le fichier servi est celui du dépôt.
 

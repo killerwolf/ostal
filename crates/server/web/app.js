@@ -1,9 +1,10 @@
-// App web Ostal : Maison (pièces en tuiles), Températures, Caméras, Plan. Sans framework, sans build.
+// App web Ostal : Maison (pièces en Liste ou en Plan), Températures, Caméras. Sans framework, sans build.
 //
 // Plan du fichier (la refonte iPhone se fait par lots ; chacun a son point d'entrée ici) :
 //   - état, événements, commandes, toast, alerte de confirmation   (coquille)
 //   - Maison : renderDevices / roomElement / tileElement / patchTile                 (LOT 2 : tuiles de pièce)
-//   - Températures : renderTemps (temps.js) ; Plan : renderPlan (plan.js)          (LOT 4 et LOT 5)
+//   - Maison › Plan : renderPlan (plan.js), choisi par le segment Liste · Plan (affichage.js, clé « ostal.vue »)
+//   - Températures : renderTemps (temps.js)                                            (LOT 4 et LOT 5)
 //   - Caméras : renderCameras, plein écran, événements de détection                    (LOT 4)
 //   - Feuille générique (showSheet / closeSheet / glisser), fiche d'appareil (renderSheet) (LOT 3 : fiches)
 //   - Feuille Mode, Réglages et ses pages                                               (coquille)
@@ -16,6 +17,7 @@ import {
 } from "./tiles.js";
 import { mountTemps } from "./temps.js";
 import { mountPlan } from "./plan.js";
+import { isPlanHash, loadVue, saveVue } from "./affichage.js";
 import { VIDEO_UNSUPPORTED, cameraAlert, cameraFoot, createPlayer, createSnapshot, thumbState, webCodecsSupported } from "./cameras.js";
 import { classesText, createThumbCache, deleteEvent, descriptionText, loadEvents, niveauLabel, playClip, visibleLevel, whenText } from "./events.js";
 import { DEFAULT_MODE, LOST_MODE_NOTE, MODES, cameraOff, effect, isMode, modeChangeNotice, modeLabel, offText } from "./mode.js";
@@ -752,6 +754,7 @@ function enterRoomEdit() {
   roomEdit.active = true;
   roomEdit.order = roomOrder.saved ?? [];
   syncHeaderButtons();
+  syncMaisonBar();
   patchAlert();
   structureDirty = true;
   render();
@@ -763,6 +766,7 @@ function leaveRoomEdit({ focusLink = false } = {}) {
   roomEdit.active = false;
   roomEdit.drag = null;
   syncHeaderButtons();
+  syncMaisonBar();
   patchAlert();
   structureDirty = true;
   view._tab = null;
@@ -914,6 +918,51 @@ function startGrab(e, li, grip) {
 }
 
 $("#rooms-done").addEventListener("click", () => leaveRoomEdit({ focusLink: true }));
+
+// ---- Maison : Liste ou Plan (l'ancien onglet Plan), réglages gardés sur l'appareil (« ostal.vue », affichage.js) ----
+const vueUi = loadVue(safeStorage());
+
+/** Change un ou plusieurs réglages d'affichage : en mémoire toujours, sur l'appareil si le stockage le veut. */
+function setVueSetting(patch) {
+  Object.assign(vueUi, patch);
+  saveVue(safeStorage(), vueUi);
+}
+
+/** La barre de Maison (segment Liste · Plan) : seulement sur Maison, hors du mode Modifier. */
+function syncMaisonBar() {
+  const bar = $("#maison-bar");
+  bar.hidden = tab !== "devices" || roomEdit.active;
+  bar.dataset.vue = vueUi.vue;
+  bar.querySelectorAll("[data-vue]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.vue === vueUi.vue)));
+}
+
+/** Passe Maison en Liste ou en Plan ; le défilement de la Liste est gardé, le Plan s'ouvre en haut. */
+function setMaisonVue(next) {
+  if (next !== "liste" && next !== "plan") return;
+  if (tab !== "devices") selectTab("devices");
+  if (vueUi.vue === next) return;
+  if (vueUi.vue === "liste") scrollOf.set("liste", window.scrollY);
+  setVueSetting({ vue: next });
+  if (next === "liste") stopPlan();
+  syncMaisonBar();
+  view._tab = null;
+  structureDirty = true;
+  window.scrollTo(0, 0);
+  render();
+  if (next === "liste" && scrollOf.get("liste")) window.scrollTo(0, scrollOf.get("liste"));
+  updateTitleFold();
+}
+$("#vue-seg").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-vue]");
+  if (b) setMaisonVue(b.dataset.vue);
+});
+
+/** `#plan` (ancien onglet Plan, signet ou écran d'accueil) : Maison › Plan, et l'adresse redevient celle de l'app. */
+function openPlanFromHash() {
+  history.replaceState(null, "", location.pathname + location.search);
+  setMaisonVue("plan");
+}
+window.addEventListener("hashchange", () => { if (api.hasToken() && isPlanHash(location.hash)) openPlanFromHash(); });
 
 /** La page Maison. Rien avant la première pièce (ni état, ni présence, ni météo, ni « Installer », ni titre
  *  « Pièces ») : la ligne d'alerte est posée par `patchAlert`, hors de `#view`. Seule exception, la demande
@@ -1179,7 +1228,7 @@ function stopPlan() {
 }
 
 function renderPlan() {
-  if (!plan || view._tab !== "plan") {
+  if (!plan || view._tab !== "plan" || !view.contains(plan.root)) {
     stopPlan();
     view.replaceChildren();
     view._tab = "plan";
@@ -1191,7 +1240,10 @@ function renderPlan() {
       get loaded() { return state.loaded; },
       onOpenDevice: (id) => openDetail(id),
       onOpenCameras: () => selectTab("cameras"),
+      floorId: vueUi.dernierEtage,
+      onFloor: (id) => setVueSetting({ dernierEtage: id }),
     });
+    plan.root = view.firstElementChild;
   } else plan.update();
   if (sheetId) renderSheet();
 }
@@ -2650,7 +2702,7 @@ async function openFromUrl(url) {
 // ---------------------------------------------------------------------------
 /** Revient sur l'onglet Caméras là où il en était : les vignettes, ou la page des événements. */
 const renderCameraTab = () => (camPage === "events" ? renderEvents() : renderCameras());
-const TITLES = { devices: "Maison", temps: "Températures", cameras: "Caméras", plan: "Plan" };
+const TITLES = { devices: "Maison", temps: "Températures", cameras: "Caméras" };
 
 // ---------------------------------------------------------------------------
 // Le mode de la maison : la pastille de la rangée de titre (sur les quatre vues) ouvre une feuille avec la
@@ -2855,11 +2907,11 @@ function render() {
   if (!state.loaded) { renderUnloaded(); return; }
   view.removeAttribute("aria-busy");
   view.removeAttribute("aria-label");
-  if (tab === "devices") renderDevices();
-  else if (tab === "plan") {
+  if (tab === "devices" && vueUi.vue === "plan" && !roomEdit.active) {
     structureDirty = false;
     renderPlan();
-  } else if (tab === "temps") {
+  } else if (tab === "devices") renderDevices();
+  else if (tab === "temps") {
     structureDirty = false;
     renderTemps();
   } else if (tab === "cameras" && camPage === "events") {
@@ -2896,7 +2948,8 @@ function updateTitleFold() {
 window.addEventListener("scroll", updateTitleFold, { passive: true });
 
 function selectTab(name) {
-  if (tab === name && view._tab === name) {
+  // Sur Maison, la vue peut être la Liste (« devices ») ou le Plan (« plan »).
+  if (tab === name && (view._tab === name || (name === "devices" && view._tab === "plan"))) {
     window.scrollTo({ top: 0, behavior: reducedMotion() ? "auto" : "smooth" });
     return;
   }
@@ -2905,10 +2958,11 @@ function selectTab(name) {
   tab = name;
   if (name !== "cameras") { exitFull(); stopPlayers(); }
   if (name !== "temps") stopTemps();
-  if (name !== "plan") stopPlan();
+  if (name !== "devices") stopPlan();
   camPage = "list";
   syncHeader();
   syncHeaderButtons();
+  syncMaisonBar();
   document.querySelectorAll("#tabs [data-tab]").forEach((a) => {
     if (a.dataset.tab === name) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   });
@@ -2944,6 +2998,7 @@ function showLogin(message, info = false) {
   $("#app").hidden = true;
   $("#topbar").hidden = true;
   $("#tabs").hidden = true;
+  $("#maison-bar").hidden = true;
   $("#alert-slot").hidden = true;
   $("#alert-slot")._key = null;
   $("#login-info").hidden = !(info && message);
@@ -2992,8 +3047,10 @@ function start() {
   startPresence();
   startRequests();
   maybeAskPhone();
-  // Ouverte depuis une notification (`/app/#evenement=…`) : la fiche de l'événement.
-  if (location.hash) openFromUrl(location.href);
+  // Ouverte depuis une notification (`/app/#evenement=…`) : la fiche de l'événement. Une ancienne adresse de
+  // l'onglet Plan (`#plan`) ouvre Maison › Plan.
+  if (isPlanHash(location.hash)) openPlanFromHash();
+  else if (location.hash) openFromUrl(location.href);
   syncPush();
 }
 
@@ -3124,7 +3181,7 @@ document.addEventListener("visibilitychange", () => {
 });
 window.addEventListener("pageshow", (e) => { if (e.persisted) wake(); });
 window.addEventListener("online", () => { if (!document.hidden) wake(); });
-setInterval(() => { if ((tab === "devices" || tab === "plan") && !document.hidden) scheduleRender(false); }, 30_000);
+setInterval(() => { if (tab === "devices" && !document.hidden) scheduleRender(false); }, 30_000);
 
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("sw.js", { scope: "/app/" }).catch(() => {});
