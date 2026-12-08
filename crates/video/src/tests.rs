@@ -27,7 +27,7 @@ fn config(sps: &[u8]) -> StreamPacket {
         width: 640,
         height: 360,
         pixel_aspect: (1, 1),
-        avcc: build_avcc(sps, &PPS),
+        avcc: build_avcc(sps, &PPS).unwrap(),
     }
 }
 
