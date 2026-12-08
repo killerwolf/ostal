@@ -1,6 +1,6 @@
 // Essai à la main (non embarqué dans le serveur) : node crates/server/web/energie.test.mjs
 import assert from "node:assert/strict";
-import { dateKey, dayBars, dayCurve, electricity, fromKey, gas, gasStateNote, gazparStatusText, kwhText, linkyStatusText, m3Text, monthBars, sectionTitle, shortDay, stateNote, tileModel, tileRows, total, volumeTotal } from "./energie.js";
+import { awayByDay, celsiusText, comboDays, comboMonths, comboNote, comboReadout, comboSeries, dateKey, dayBars, dayCurve, electricity, fromKey, gas, gasStateNote, gazparStatusText, kwhText, linkyStatusText, m3Text, monthBars, outsideByDay, percentText, sectionTitle, shortDay, stateNote, tileModel, tileRows, total, volumeTotal } from "./energie.js";
 
 const daily = [["2026-11-05", 9.5], ["2026-12-01", 10], ["2026-12-03", 12.25], ["2026-12-06", 14]];
 const energy = (over = {}) => ({ electricity: { enabled: true, state: "ok", yesterday: { date: "2026-12-06", kwh: 14 }, daily, curve: [], last_ok: 1, backfilling: false, curve_unavailable: false, ...over } });
@@ -113,4 +113,45 @@ console.log("energie ok");
   assert.match(gazparStatusText({ status: { state: "pce" } }), /PCE/);
   assert.match(gazparStatusText({ status: { state: "off" } }), /Inactive/);
   console.log("energie gaz ok");
+}
+
+// Le graphique combiné : un jour inconnu reste null (jamais 0), les mois font sommes et moyennes des jours connus.
+{
+  const e2 = {
+    electricity: { enabled: true, daily: [["2026-12-05", 10], ["2026-12-06", 6]] },
+    gas: { enabled: true, daily: [["2026-12-06", 60], ["2026-11-20", 80]] },
+    outside: { enabled: true, daily: [["2026-12-06", 4.2, 1.0, 8.0], ["2026-11-20", 2.0, -1.5, 5.0], ["2026-11-21", 4.0, 0.0, 7.5], ["bad", 1, 2]] },
+  };
+  const modes = { daily: [["2026-12-06", 0.5], ["2026-12-05", null], ["2026-11-20", 1], ["2026-11-21", 0]] };
+  const days = comboDays(e2, modes, 30, "2026-12-07");
+  assert.equal(days.length, 30);
+  const last = days.at(-1);
+  assert.deepEqual(last, { key: "2026-12-06", label: "6", title: "dim. 6 déc.", electricity: 6, gas: 60, away: 0.5, temp: { mean: 4.2, min: 1, max: 8 } });
+  const before = days.at(-2);
+  assert.equal(before.gas, null, "pas de gaz relevé : null");
+  assert.equal(before.away, null, "mode inconnu : null, jamais 0");
+  assert.equal(before.temp, null);
+  // Sans Météo (éteinte) ni route du mode (serveur plus ancien) : rien, sans erreur.
+  const bare = comboDays({ ...e2, outside: { enabled: false, daily: e2.outside.daily } }, null, 30, "2026-12-07");
+  assert.ok(bare.every((d) => d.temp === null && d.away === null));
+  assert.equal(outsideByDay({}).size, 0);
+  assert.equal(awayByDay(undefined).size, 0);
+  const months = comboMonths(e2, modes, 12, "2026-12-07");
+  assert.equal(months.length, 12);
+  const nov = months.find((m) => m.key === "2026-11");
+  assert.deepEqual(nov, { key: "2026-11", label: "nov", title: "nov. 2026", electricity: null, gas: 80, away: 0.5, temp: { mean: 3, min: -1.5, max: 7.5 } });
+  assert.equal(months.at(-1).electricity, 16);
+  // Les séries présentes, la lecture et les mots.
+  assert.deepEqual(comboSeries(days).map((s) => [s.key, s.present]), [["electricity", true], ["gas", true], ["away", true], ["temp", true]]);
+  assert.deepEqual(comboSeries(bare).map((s) => s.present), [true, true, false, false]);
+  const read = comboReadout(before, { electricity: true, gas: true, away: true, temp: false });
+  assert.deepEqual(read.map((r) => r.value), ["10,0 kWh", "—", "—"]);
+  assert.deepEqual(comboReadout(last, { electricity: false, gas: true, away: true, temp: true }).map((r) => `${r.name} ${r.value}`), ["Gaz 60,0 kWh", "Maison vide 50 %", "Dehors 4,2 °C"]);
+  assert.deepEqual(comboReadout(null, {}), []);
+  assert.equal(percentText(0.417), "42 %");
+  assert.equal(celsiusText(-1.25).replace(/−/, "-"), "-1,3 °C");
+  assert.match(comboNote(days, modes, false), /Absent ou Vacances.*6 mois.*tirets/);
+  assert.match(comboNote(bare, { daily: [] }, false), /Aucun changement de mode/);
+  assert.equal(comboNote(bare, null, true), "");
+  console.log("energie combiné ok");
 }

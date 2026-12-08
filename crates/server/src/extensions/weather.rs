@@ -2,10 +2,18 @@
 //! toutes les 15 minutes auprès d'Open-Meteo (gratuit, sans clé).
 //!
 //! C'est la première sortie d'Ostal vers Internet : l'extension est **désactivée par défaut**, et
-//! tant qu'elle l'est, aucun appel ne part. Une fois activée, deux appels seulement :
+//! tant qu'elle l'est, aucun appel ne part. Une fois activée, trois appels seulement :
 //! - le géocodage (`geocoding-api.open-meteo.com/v1/search`) quand on cherche le lieu : le texte
 //!   saisi (ville ou code postal) part chez Open-Meteo ;
-//! - le relevé (`api.open-meteo.com/v1/forecast`) : la latitude et la longitude du lieu choisi.
+//! - le relevé (`api.open-meteo.com/v1/forecast`) : la latitude et la longitude du lieu choisi ;
+//! - l'archive (`archive-api.open-meteo.com/v1/archive`) : les mêmes coordonnées et des dates, pour
+//!   reprendre une fois les températures des 3 dernières années (tranches de 6 mois, une par relevé),
+//!   puis seulement les jours qui manquent (une tranche par jour au plus).
+//!
+//! **Historique quotidien** (`meteo-jours.json`, 0600, 3 ans) : à chaque relevé, la série horaire
+//! donne la moyenne, le minimum et le maximum des jours locaux entiers qu'elle couvre ; l'archive ne
+//! remplit que les jours qui manquent, jamais un jour déjà connu. Un autre lieu, ou l'extension
+//! éteinte, l'efface, comme le relevé.
 //!
 //! Le HTTP passe par le `curl` du système, comme la box (`wifi/bbox.rs`) : environnement vide,
 //! `--proto =https`, délai, taille bornée. Hors ligne ou en erreur, on **garde la dernière valeur**
@@ -15,6 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use chrono::{Duration as Days, Local, NaiveDate, TimeZone};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -25,6 +34,18 @@ use crate::security::write_secret;
 
 pub const ID: &str = "weather";
 pub const STATE_FILE: &str = "meteo.json";
+/// L'historique quotidien de la température (3 ans).
+pub const DAILY_FILE: &str = "meteo-jours.json";
+/// Une tranche de l'archive : 6 mois de jours.
+pub const ARCHIVE_TRANCHE_DAYS: i64 = 183;
+/// Après un échec de l'archive, ou entre deux tranches de jours manquants.
+pub const ARCHIVE_RETRY_S: f64 = 3600.0;
+pub const GAP_EVERY_S: f64 = 86400.0;
+/// Les jours plus récents viennent de la série horaire (7 jours) : jamais demandés comme manquants.
+pub const RECENT_DAYS: i64 = 7;
+
+/// Un jour : `[date locale AAAA-MM-JJ, moyenne, minimum, maximum]` en °C.
+pub type DayTemp = (String, f64, f64, f64);
 /// Écart entre deux relevés réussis.
 pub const POLL_EVERY_S: f64 = 15.0 * 60.0;
 /// Après un échec, on réessaie plus tôt.
@@ -38,7 +59,9 @@ pub static DESCRIPTOR: Descriptor = Descriptor {
     description: "Température, humidité et pression dehors, affichées sur le plan et l'accueil.",
     disclosure: "Une fois activée, Ostal interroge Open-Meteo (sur Internet) pour ce lieu : le \
 texte cherché (ville ou code postal), puis la latitude et la longitude du lieu choisi, toutes \
-les 15 minutes (au kilomètre près). Rien d'autre ne part. Désactivée, plus aucun appel.",
+les 15 minutes (au kilomètre près) ; avec ces mêmes coordonnées, l'archive d'Open-Meteo donne une \
+fois les températures des 3 dernières années, puis seulement les jours manquants. Rien d'autre ne \
+part. Désactivée, plus aucun appel.",
     secrets: &[],
     private_config: &[],
     normalize,
@@ -90,6 +113,17 @@ pub trait WeatherApi: Send + Sync {
     fn search(&self, query: &str) -> Result<Vec<Place>, WeatherError>;
     /// Le relevé actuel à ce lieu. Bloquant.
     fn current(&self, latitude: f64, longitude: f64, now: f64) -> Result<Reading, WeatherError>;
+    /// Les températures quotidiennes de l'archive, de `start` à `end` compris (dates locales du
+    /// lieu). Bloquant. Par défaut, aucun réseau : un faux n'appelle jamais rien sans le vouloir.
+    fn archive(
+        &self,
+        _latitude: f64,
+        _longitude: f64,
+        _start: NaiveDate,
+        _end: NaiveDate,
+    ) -> Result<Vec<DayTemp>, WeatherError> {
+        Err(WeatherError::Unreachable)
+    }
 }
 
 /// Valide la configuration `{"place": {"name", "latitude", "longitude"} | null}` : rien d'autre
@@ -245,6 +279,98 @@ pub fn parse_hourly(body: &[u8], now: f64) -> Vec<(f64, f64)> {
     series
 }
 
+fn round1(x: f64) -> f64 {
+    (x * 10.0).round() / 10.0
+}
+
+/// Un jour plausible : valeurs finies, dans les bornes du relevé, minimum ≤ moyenne ≤ maximum.
+fn plausible_day(mean: f64, min: f64, max: f64) -> bool {
+    [mean, min, max]
+        .iter()
+        .all(|v| v.is_finite() && (-90.0..=65.0).contains(v))
+        && min <= mean + 0.05
+        && mean <= max + 0.05
+}
+
+/// Les jours d'une réponse de l'archive (`daily.time` en `AAAA-MM-JJ`, `temperature_2m_mean`,
+/// `_min`, `_max`). Un jour incomplet (`null`, l'archive a quelques jours de retard), absurde ou à la
+/// date illisible est écarté. `None` : pas la forme attendue.
+pub fn parse_archive(body: &[u8]) -> Option<Vec<DayTemp>> {
+    let value: Value = serde_json::from_slice(body).ok()?;
+    let list = |key: &str| value.pointer(&format!("/daily/{key}"))?.as_array();
+    let times = list("time")?;
+    let (means, mins, maxs) = (
+        list("temperature_2m_mean")?,
+        list("temperature_2m_min")?,
+        list("temperature_2m_max")?,
+    );
+    let mut days: Vec<DayTemp> = Vec::new();
+    for (i, t) in times.iter().enumerate() {
+        let Some(date) = t
+            .as_str()
+            .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+        else {
+            continue;
+        };
+        let get = |l: &Vec<Value>| l.get(i).and_then(Value::as_f64);
+        let (Some(mean), Some(min), Some(max)) = (get(means), get(mins), get(maxs)) else {
+            continue;
+        };
+        if plausible_day(mean, min, max) {
+            days.push((
+                date.format("%Y-%m-%d").to_string(),
+                round1(mean),
+                round1(min),
+                round1(max),
+            ));
+        }
+    }
+    days.sort_by(|a, b| a.0.cmp(&b.0));
+    days.dedup_by(|a, b| a.0 == b.0);
+    Some(days)
+}
+
+/// Le jour local d'un instant.
+fn local_day(t: f64) -> Option<NaiveDate> {
+    Local
+        .timestamp_opt(t.floor() as i64, 0)
+        .single()
+        .map(|d| d.date_naive())
+}
+
+/// Les jours locaux **entiers** d'une série horaire, avant `today` : le premier et le dernier jour de
+/// la série (coupés) sont laissés de côté, et il faut au moins 20 heures (un jour de changement
+/// d'heure en a 23 ou 25). Moyenne, minimum et maximum à 0,1 °C.
+pub fn days_from_hourly(hourly: &[(f64, f64)], today: NaiveDate) -> Vec<DayTemp> {
+    let mut by_day: std::collections::BTreeMap<NaiveDate, Vec<f64>> = Default::default();
+    for (t, c) in hourly {
+        if let Some(day) = local_day(*t).filter(|_| c.is_finite()) {
+            by_day.entry(day).or_default().push(*c);
+        }
+    }
+    let (Some(first), Some(last)) = (
+        by_day.keys().next().copied(),
+        by_day.keys().next_back().copied(),
+    ) else {
+        return Vec::new();
+    };
+    by_day
+        .into_iter()
+        .filter(|(d, v)| *d != first && *d != last && *d < today && v.len() >= 20)
+        .map(|(d, v)| {
+            let mean = v.iter().sum::<f64>() / v.len() as f64;
+            let min = v.iter().copied().fold(f64::INFINITY, f64::min);
+            let max = v.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            (
+                d.format("%Y-%m-%d").to_string(),
+                round1(mean),
+                round1(min),
+                round1(max),
+            )
+        })
+        .collect()
+}
+
 // ---- le vrai Open-Meteo, par curl ------------------------------------------------------------
 
 #[derive(Default)]
@@ -290,6 +416,25 @@ impl WeatherApi for CurlWeather {
         reading.hourly = parse_hourly(&body, now);
         Ok(reading)
     }
+
+    fn archive(
+        &self,
+        latitude: f64,
+        longitude: f64,
+        start: NaiveDate,
+        end: NaiveDate,
+    ) -> Result<Vec<DayTemp>, WeatherError> {
+        // `timezone=auto` : les jours sont ceux du lieu (les mêmes que ceux du Mac), sans rien
+        // envoyer de plus que les coordonnées et les dates.
+        let url = format!(
+            "https://archive-api.open-meteo.com/v1/archive?latitude={latitude:.2}&longitude={longitude:.2}\
+&start_date={}&end_date={}\
+&daily=temperature_2m_mean,temperature_2m_min,temperature_2m_max&timezone=auto",
+            start.format("%Y-%m-%d"),
+            end.format("%Y-%m-%d"),
+        );
+        parse_archive(&Self::get(&url)?).ok_or(WeatherError::BadReply)
+    }
 }
 
 /// Une série plausible et déterministe : une sinusoïde jour/nuit (maximum vers 15 h UTC, 8 à 16 °C)
@@ -330,6 +475,34 @@ impl WeatherApi for DemoWeather {
             hourly: demo_hourly(now),
         })
     }
+
+    /// Des saisons plausibles et déterministes : 3 °C de moyenne mi-janvier, 21 °C mi-juillet.
+    fn archive(
+        &self,
+        _lat: f64,
+        _lon: f64,
+        start: NaiveDate,
+        end: NaiveDate,
+    ) -> Result<Vec<DayTemp>, WeatherError> {
+        use chrono::Datelike;
+        let mut out = Vec::new();
+        let mut day = start;
+        while day <= end && out.len() < 400 {
+            let doy = f64::from(day.ordinal());
+            let n = f64::from(day.num_days_from_ce());
+            let mean = 12.0 - 9.0 * (std::f64::consts::TAU * (doy - 15.0) / 365.0).cos()
+                + 2.0 * (n * 1.7).sin();
+            out.push((
+                day.format("%Y-%m-%d").to_string(),
+                round1(mean),
+                round1(mean - 4.0),
+                round1(mean + 5.0),
+            ));
+            let Some(next) = day.succ_opt() else { break };
+            day = next;
+        }
+        Ok(out)
+    }
 }
 
 // ---- l'état : dernier relevé, échec, prochain tour -------------------------------------------
@@ -346,8 +519,111 @@ struct Saved {
     hourly: Vec<(f64, f64)>,
 }
 
+/// `meteo-jours.json` : les jours, et où en est la reprise de l'archive.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct Daily {
+    #[serde(default)]
+    version: u32,
+    /// Le lieu de ces jours : un autre lieu, et tout est oublié.
+    #[serde(default)]
+    place: Option<Place>,
+    /// Triés, un par jour, 3 ans au plus.
+    #[serde(default)]
+    days: Vec<DayTemp>,
+    /// La reprise : la fin (comprise) de la prochaine tranche à demander à l'archive.
+    #[serde(default)]
+    backfill_until: Option<String>,
+    /// Les 3 ans ont été demandés une fois : ensuite, seulement les jours manquants.
+    #[serde(default)]
+    backfill_done: bool,
+    /// Le dernier appel à l'archive (réussi ou non), en secondes Unix.
+    #[serde(default)]
+    last_try: Option<f64>,
+    /// Le dernier appel a échoué : le suivant attend `ARCHIVE_RETRY_S`.
+    #[serde(default)]
+    failed: bool,
+    /// Les jours que l'archive n'a pas pu donner : jamais redemandés.
+    #[serde(default)]
+    unavailable: Vec<String>,
+}
+
+fn parse_day(text: &str) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()
+}
+
+fn key(day: NaiveDate) -> String {
+    day.format("%Y-%m-%d").to_string()
+}
+
+impl Daily {
+    fn new(place: &Place) -> Daily {
+        Daily {
+            version: 1,
+            place: Some(place.clone()),
+            ..Daily::default()
+        }
+    }
+
+    /// Ajoute des jours : `replace` les remplace s'ils sont connus (série horaire), sinon seuls les
+    /// jours absents entrent (archive). Garde 3 ans avant `today`, rien à partir d'aujourd'hui.
+    fn merge(&mut self, days: &[DayTemp], today: NaiveDate, replace: bool) {
+        let oldest = key(today - Days::days(super::conso::DAILY_KEEP_DAYS));
+        let today = key(today);
+        let mut map: std::collections::BTreeMap<String, (f64, f64, f64)> = self
+            .days
+            .drain(..)
+            .map(|(d, a, b, c)| (d, (a, b, c)))
+            .collect();
+        for (d, mean, min, max) in days {
+            if parse_day(d).is_none() || !plausible_day(*mean, *min, *max) {
+                continue;
+            }
+            if replace || !map.contains_key(d) {
+                map.insert(d.clone(), (*mean, *min, *max));
+            }
+        }
+        map.retain(|d, _| *d >= oldest && *d < today);
+        self.days = map.into_iter().map(|(d, (a, b, c))| (d, a, b, c)).collect();
+        self.days
+            .drain(..self.days.len().saturating_sub(super::conso::DAILY_MAX));
+        self.unavailable.retain(|d| *d >= oldest);
+    }
+
+    /// Le premier jour manquant (ni connu, ni indisponible) entre `from` et `to` compris.
+    fn first_gap(&self, from: NaiveDate, to: NaiveDate) -> Option<NaiveDate> {
+        let known: std::collections::HashSet<&str> = self
+            .days
+            .iter()
+            .map(|d| d.0.as_str())
+            .chain(self.unavailable.iter().map(String::as_str))
+            .collect();
+        from.iter_days()
+            .take_while(|d| *d <= to)
+            .find(|d| !known.contains(key(*d).as_str()))
+    }
+
+    /// Relu d'un fichier : jours illisibles ou absurdes écartés, triés, plafonnés.
+    fn cleaned(mut self) -> Daily {
+        self.days
+            .retain(|(d, a, b, c)| parse_day(d).is_some() && plausible_day(*a, *b, *c));
+        self.days.sort_by(|a, b| a.0.cmp(&b.0));
+        self.days.dedup_by(|a, b| a.0 == b.0);
+        self.days
+            .drain(..self.days.len().saturating_sub(super::conso::DAILY_MAX));
+        self.unavailable.drain(
+            ..self
+                .unavailable
+                .len()
+                .saturating_sub(super::conso::DAILY_MAX),
+        );
+        self
+    }
+}
+
 #[derive(Default)]
 struct Inner {
+    /// L'historique quotidien (`meteo-jours.json`), d'accord avec `place`.
+    daily: Daily,
     reading: Option<Reading>,
     /// Comme le relevé : gardée telle quelle quand un appel échoue, oubliée avec lui.
     hourly: Vec<(f64, f64)>,
@@ -404,10 +680,16 @@ impl Weather {
             .and_then(|d| std::fs::read(d.join(STATE_FILE)).ok())
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        let daily: Daily = dir
+            .and_then(|d| std::fs::read(d.join(DAILY_FILE)).ok())
+            .and_then(|b| serde_json::from_slice::<Daily>(&b).ok())
+            .map(Daily::cleaned)
+            .unwrap_or_default();
         Self {
             dir: dir.map(Path::to_path_buf),
             api,
             inner: Mutex::new(Inner {
+                daily,
                 reading: saved.reading,
                 hourly: {
                     let mut hourly = saved.hourly;
@@ -454,6 +736,16 @@ impl Weather {
         }
     }
 
+    /// La température jour par jour (`[date, moyenne, min, max]`, triés) : rien tant que l'extension
+    /// est éteinte, sans lieu, ou pour un autre lieu.
+    pub fn daily_view(&self, enabled: bool, place: Option<&Place>) -> Vec<DayTemp> {
+        let inner = self.lock();
+        match place.filter(|_| enabled) {
+            Some(place) if inner.daily.place.as_ref() == Some(place) => inner.daily.days.clone(),
+            _ => Vec::new(),
+        }
+    }
+
     /// La configuration a changé (activée, éteinte, autre lieu) : on oublie ce qui ne vaut plus, on
     /// invalide les relevés en vol et on relève au prochain tour.
     pub fn reset(&self, enabled: bool, place: Option<&Place>) {
@@ -461,6 +753,15 @@ impl Weather {
         if !enabled || inner.place.as_ref() != place {
             inner.reading = None;
             inner.hourly.clear();
+        }
+        // L'historique quotidien suit la même règle : éteinte ou autre lieu, il est effacé.
+        let keep = enabled && place.is_some() && inner.daily.place.as_ref() == place;
+        if !keep {
+            inner.daily = place
+                .filter(|_| enabled)
+                .map(Daily::new)
+                .unwrap_or_default();
+            self.save_daily(&inner);
         }
         inner.place = place.cloned();
         inner.failing = false;
@@ -507,6 +808,7 @@ impl Weather {
         };
         let result = self.api().current(place.latitude, place.longitude, now);
         let failed = result.as_ref().err().copied();
+        let ok = result.is_ok();
         // Une ligne au journal seulement quand l'état de santé change (jamais le lieu).
         if self.record(generation, now, result) == Some(true) {
             match failed {
@@ -520,6 +822,108 @@ impl Weather {
                 ),
             }
         }
+        // L'archive seulement derrière un relevé réussi : au plus un appel de plus par relevé.
+        if ok {
+            self.archive_step(now, place, generation);
+        }
+        true
+    }
+
+    /// Une tranche de l'archive, s'il en faut une : d'abord les 3 ans, du plus récent au plus ancien
+    /// (une tranche par relevé, une heure d'attente après un échec), puis une fois par jour au plus
+    /// la première suite de jours manquants. `true` : un appel est parti. Bloquant.
+    pub fn archive_step(&self, now: f64, place: &Place, generation: u64) -> bool {
+        let Some(today) = local_day(now) else {
+            return false;
+        };
+        let oldest = today - Days::days(super::conso::DAILY_KEEP_DAYS);
+        let last_gap = today - Days::days(RECENT_DAYS);
+        let (start, end, gap) = {
+            let mut inner = self.lock();
+            if inner.generation != generation || inner.place.as_ref() != Some(place) {
+                return false;
+            }
+            if inner.daily.place.as_ref() != Some(place) {
+                inner.daily = Daily::new(place);
+            }
+            let d = &inner.daily;
+            // Après la reprise, une tranche de trous par jour au plus, même après un échec.
+            let wait = if d.backfill_done {
+                GAP_EVERY_S
+            } else if d.failed {
+                ARCHIVE_RETRY_S
+            } else {
+                0.0
+            };
+            // Une horloge qui recule ne bloque rien.
+            if d.last_try.is_some_and(|t| now >= t && now - t < wait) {
+                return false;
+            }
+            if !d.backfill_done {
+                let yesterday = today - Days::days(1);
+                let end = d
+                    .backfill_until
+                    .as_deref()
+                    .and_then(parse_day)
+                    .unwrap_or(yesterday)
+                    .min(yesterday);
+                if end < oldest {
+                    inner.daily.backfill_done = true;
+                    self.save_daily(&inner);
+                    return false;
+                }
+                let start = (end - Days::days(ARCHIVE_TRANCHE_DAYS - 1)).max(oldest);
+                (start, end, false)
+            } else {
+                let Some(first) = d.first_gap(oldest, last_gap) else {
+                    return false;
+                };
+                let end = (first + Days::days(ARCHIVE_TRANCHE_DAYS - 1)).min(last_gap);
+                (first, end, true)
+            }
+        };
+        let result = self
+            .api()
+            .archive(place.latitude, place.longitude, start, end);
+        let mut inner = self.lock();
+        if inner.generation != generation || inner.daily.place.as_ref() != Some(place) {
+            return true;
+        }
+        inner.daily.last_try = Some(now);
+        inner.daily.failed = result.is_err();
+        match result {
+            Ok(days) => {
+                let days: Vec<DayTemp> = days
+                    .into_iter()
+                    .filter(|d| parse_day(&d.0).is_some_and(|x| x >= start && x <= end))
+                    .collect();
+                inner.daily.merge(&days, today, false);
+                if gap {
+                    // Ce que l'archive n'a pas donné ne sera plus demandé.
+                    let known: std::collections::HashSet<String> =
+                        inner.daily.days.iter().map(|d| d.0.clone()).collect();
+                    let missing: Vec<String> = start
+                        .iter_days()
+                        .take_while(|d| *d <= end)
+                        .map(key)
+                        .filter(|k| !known.contains(k))
+                        .collect();
+                    inner.daily.unavailable.extend(missing);
+                    inner.daily.unavailable.sort();
+                    inner.daily.unavailable.dedup();
+                } else {
+                    inner.daily.backfill_until = start.pred_opt().map(key);
+                    if start <= oldest {
+                        inner.daily.backfill_done = true;
+                        log::info!("météo : historique des températures repris");
+                    }
+                }
+            }
+            Err(_) => {
+                log::warn!("météo : archive des températures injoignable, nouvel essai plus tard")
+            }
+        }
+        self.save_daily(&inner);
         true
     }
 
@@ -545,6 +949,18 @@ impl Weather {
                 inner.reading = Some(reading);
                 inner.failing = false;
                 self.save(&inner);
+                // Les jours entiers de la série horaire entrent dans l'historique (et y remplacent
+                // ceux de l'archive : ce sont nos relevés).
+                if let (Some(place), Some(today)) = (inner.place.clone(), local_day(now)) {
+                    if inner.daily.place.as_ref() != Some(&place) {
+                        inner.daily = Daily::new(&place);
+                    }
+                    let days = days_from_hourly(&inner.hourly, today);
+                    if !days.is_empty() {
+                        inner.daily.merge(&days, today, true);
+                        self.save_daily(&inner);
+                    }
+                }
             }
             Err(_) => inner.failing = true,
         }
@@ -572,6 +988,28 @@ impl Weather {
         };
         if let Err(e) = result {
             log::warn!("météo : relevé non gardé sur disque : {e:#}");
+        }
+    }
+
+    /// Écrit (ou efface, sans rien à garder) `meteo-jours.json`. Sous le verrou de l'état.
+    fn save_daily(&self, inner: &Inner) {
+        let Some(dir) = &self.dir else { return };
+        let path = dir.join(DAILY_FILE);
+        let d = &inner.daily;
+        let empty = d.place.is_none()
+            || (d.days.is_empty() && d.backfill_until.is_none() && d.last_try.is_none());
+        let result = if empty {
+            match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+                _ => Ok(()),
+            }
+        } else {
+            serde_json::to_vec(d)
+                .map_err(anyhow::Error::from)
+                .and_then(|b| write_secret(&path, &b))
+        };
+        if let Err(e) = result {
+            log::warn!("météo : historique quotidien non gardé sur disque : {e:#}");
         }
     }
 }
@@ -766,11 +1204,14 @@ mod tests {
         }
     }
 
-    /// Compte ses appels ; peut être mis « hors ligne ».
+    /// Compte ses appels ; peut être mis « hors ligne ». L'archive : `archive_mode` 0 = jours de la
+    /// démonstration, 1 = aucun jour (tout `null`), 2 = injoignable.
     #[derive(Default)]
     struct Fake {
         reads: AtomicUsize,
         offline: AtomicBool,
+        archives: AtomicUsize,
+        archive_mode: AtomicUsize,
     }
     impl WeatherApi for Fake {
         fn search(&self, q: &str) -> Result<Vec<Place>, WeatherError> {
@@ -783,6 +1224,223 @@ mod tests {
             }
             DemoWeather.current(la, lo, now)
         }
+        fn archive(
+            &self,
+            la: f64,
+            lo: f64,
+            start: NaiveDate,
+            end: NaiveDate,
+        ) -> Result<Vec<DayTemp>, WeatherError> {
+            self.archives.fetch_add(1, Ordering::SeqCst);
+            assert!(start <= end && end - start < Days::days(ARCHIVE_TRANCHE_DAYS));
+            match self.archive_mode.load(Ordering::SeqCst) {
+                0 => DemoWeather.archive(la, lo, start, end),
+                1 => Ok(Vec::new()),
+                _ => Err(WeatherError::Unreachable),
+            }
+        }
+    }
+
+    const ARCHIVE: &str = include_str!("fixtures/archive.json");
+    /// Le 27 novembre 2025, 13 h UTC.
+    const NOW: f64 = 1_764_250_800.0;
+
+    fn local_ts(day: NaiveDate, hour: u32) -> f64 {
+        Local
+            .from_local_datetime(&day.and_hms_opt(hour, 0, 0).unwrap())
+            .earliest()
+            .unwrap()
+            .timestamp() as f64
+    }
+
+    #[test]
+    fn parses_the_recorded_archive() {
+        // Reconstituée d'après la forme documentée par Open-Meteo (jamais appelée d'ici) : deux
+        // jours absurdes (95 °C ; moyenne sous le minimum) et deux jours `null` (le retard de
+        // l'archive) sont écartés.
+        let days = parse_archive(ARCHIVE.as_bytes()).unwrap();
+        assert_eq!(
+            days,
+            vec![
+                ("2026-11-01".into(), 9.4, 4.1, 14.0),
+                ("2026-11-02".into(), 7.9, 3.2, 12.6),
+                ("2026-11-03".into(), 11.2, 6.0, 15.8),
+            ]
+        );
+        for bad in [&b"<html>"[..], b"{}", br#"{"daily":{"time":[]}}"#] {
+            assert!(parse_archive(bad).is_none());
+        }
+        let empty = br#"{"daily":{"time":[],"temperature_2m_mean":[],"temperature_2m_min":[],"temperature_2m_max":[]}}"#;
+        assert_eq!(parse_archive(empty), Some(Vec::new()));
+    }
+
+    #[test]
+    fn whole_local_days_only_from_the_hourly_series() {
+        let today = NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
+        let first = today - Days::days(3);
+        // De 6 h le 17 à 10 h le 20 (heure locale) : le 17 et le 20 sont coupés.
+        let mut hourly = Vec::new();
+        let mut t = local_ts(first, 6);
+        while t <= local_ts(today, 10) {
+            let day = local_day(t).unwrap();
+            let base = if day == first + Days::days(1) {
+                4.0
+            } else {
+                10.0
+            };
+            let hour = (t - local_ts(day, 0)) / 3600.0;
+            hourly.push((t, base + if hour >= 12.0 { 2.0 } else { 0.0 }));
+            t += 3600.0;
+        }
+        let days = days_from_hourly(&hourly, today);
+        assert_eq!(
+            days,
+            vec![
+                ("2026-11-18".into(), 5.0, 4.0, 6.0),
+                ("2026-11-19".into(), 11.0, 10.0, 12.0),
+            ]
+        );
+        assert!(days_from_hourly(&[], today).is_empty());
+        // Un jour à moitié vide (trou dans la série) n'entre pas.
+        let holed: Vec<_> = hourly
+            .iter()
+            .copied()
+            .filter(|(t, _)| {
+                local_day(*t) != Some(first + Days::days(1)) || (*t as i64) % 7200 == 0
+            })
+            .collect();
+        assert_eq!(days_from_hourly(&holed, today).len(), 1);
+    }
+
+    #[test]
+    fn the_archive_is_read_once_then_only_the_gaps_and_never_overwrites() {
+        let dir = temp("archive");
+        let api = Arc::new(Fake::default());
+        let w = Weather::new(Some(&dir), api.clone());
+        w.reset(true, Some(&lyon()));
+        // Un relevé toutes les 15 minutes pendant 25 heures.
+        for k in 0..100 {
+            assert!(w.poll(NOW + POLL_EVERY_S * f64::from(k), true, Some(&lyon())));
+        }
+        // 3 ans en tranches de 6 mois : 6 appels, puis plus rien (aucun trou).
+        assert_eq!(api.archives.load(Ordering::SeqCst), 6);
+        let days = w.daily_view(true, Some(&lyon()));
+        assert!(days.len() >= 3 * 365, "{}", days.len());
+        assert!(
+            days.windows(2).all(|p| p[0].0 < p[1].0),
+            "triés, sans doublon"
+        );
+        // Les jours récents viennent de nos relevés (entre 8 et 16 °C), pas de l'archive.
+        let today = local_day(NOW + POLL_EVERY_S * 99.0).unwrap();
+        let recent = key(today - Days::days(3));
+        let day = days.iter().find(|d| d.0 == recent).unwrap();
+        assert!((8.0..=16.0).contains(&day.2) && (8.0..=16.0).contains(&day.3));
+        // Gardé sur disque (0600), relu au redémarrage, sans nouvel appel.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join(DAILY_FILE))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let again = Weather::new(Some(&dir), api.clone());
+        again.reconcile(true, Some(&lyon()));
+        assert_eq!(again.daily_view(true, Some(&lyon())), days);
+        // Éteinte : rien de montré ; un autre lieu ou éteinte : effacé.
+        assert!(again.daily_view(false, Some(&lyon())).is_empty());
+        let paris = Place {
+            name: "Paris".into(),
+            latitude: 48.86,
+            longitude: 2.35,
+        };
+        assert!(again.daily_view(true, Some(&paris)).is_empty());
+        again.reset(true, Some(&paris));
+        assert!(!dir.join(DAILY_FILE).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_archive_without_data_or_unreachable_is_never_asked_in_a_loop() {
+        // Tout `null` : 6 tranches, puis au plus une tranche de trous par jour (50 heures ici).
+        let api = Arc::new(Fake::default());
+        api.archive_mode.store(1, Ordering::SeqCst);
+        let w = Weather::new(None, api.clone());
+        w.reset(true, Some(&lyon()));
+        for k in 0..200 {
+            w.poll(NOW + POLL_EVERY_S * f64::from(k), true, Some(&lyon()));
+        }
+        let calls = api.archives.load(Ordering::SeqCst);
+        assert!((6..=8).contains(&calls), "{calls}");
+        assert!(!w.lock().daily.unavailable.is_empty());
+        // Injoignable : au plus un essai par heure.
+        let down = Arc::new(Fake::default());
+        down.archive_mode.store(2, Ordering::SeqCst);
+        let w = Weather::new(None, down.clone());
+        w.reset(true, Some(&lyon()));
+        for k in 0..100 {
+            w.poll(NOW + POLL_EVERY_S * f64::from(k), true, Some(&lyon()));
+        }
+        let calls = down.archives.load(Ordering::SeqCst);
+        assert!(calls <= 26, "{calls}");
+        // Reprise finie, puis l'archive tombe : au plus une tranche de trous par jour (50 heures ici).
+        let later = Arc::new(Fake::default());
+        later.archive_mode.store(1, Ordering::SeqCst);
+        let w = Weather::new(None, later.clone());
+        w.reset(true, Some(&lyon()));
+        for k in 0..6 {
+            w.poll(NOW + POLL_EVERY_S * f64::from(k), true, Some(&lyon()));
+        }
+        assert!(w.lock().daily.backfill_done);
+        let before = later.archives.load(Ordering::SeqCst);
+        later.archive_mode.store(2, Ordering::SeqCst);
+        for k in 6..206 {
+            w.poll(NOW + POLL_EVERY_S * f64::from(k), true, Some(&lyon()));
+        }
+        let extra = later.archives.load(Ordering::SeqCst) - before;
+        assert!(extra <= 3, "{extra}");
+        // Un relevé raté n'appelle pas l'archive ; éteinte, rien du tout.
+        let off = Arc::new(Fake::default());
+        off.offline.store(true, Ordering::SeqCst);
+        let w = Weather::new(None, off.clone());
+        w.reset(true, Some(&lyon()));
+        assert!(w.poll(NOW, true, Some(&lyon())));
+        assert!(!w.poll(NOW + 86400.0, false, Some(&lyon())));
+        assert_eq!(off.archives.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn archive_days_fill_only_the_missing_ones() {
+        let today = NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
+        let mut d = Daily::new(&lyon());
+        d.merge(&[("2026-11-10".into(), 5.0, 1.0, 9.0)], today, true);
+        d.merge(
+            &[
+                ("2026-11-10".into(), 7.0, 2.0, 12.0),
+                ("2026-11-11".into(), 6.0, 2.0, 10.0),
+                ("2026-11-20".into(), 6.0, 2.0, 10.0),
+                ("2020-01-01".into(), 6.0, 2.0, 10.0),
+                ("2026-11-12".into(), 6.0, 9.0, 10.0),
+            ],
+            today,
+            false,
+        );
+        assert_eq!(
+            d.days,
+            vec![
+                ("2026-11-10".into(), 5.0, 1.0, 9.0),
+                ("2026-11-11".into(), 6.0, 2.0, 10.0),
+            ],
+            "l'archive ne remplace rien ; ni aujourd'hui, ni plus de 3 ans, ni un jour absurde"
+        );
+        assert_eq!(
+            d.first_gap(
+                NaiveDate::from_ymd_opt(2026, 11, 10).unwrap(),
+                NaiveDate::from_ymd_opt(2026, 11, 13).unwrap()
+            ),
+            NaiveDate::from_ymd_opt(2026, 11, 12)
+        );
     }
 
     fn temp(name: &str) -> PathBuf {

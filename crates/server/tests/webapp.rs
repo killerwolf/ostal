@@ -200,7 +200,7 @@ fn mode_chip_is_wired_into_the_shell_and_the_service_worker_cache_is_bumped() {
         let sw = client.request("GET", "/app/sw.js", None, None).await.text();
         assert!(sw.contains("\"mode.js\""), "mode.js absent du cache");
         assert!(
-            sw.contains("ostal-shell-v29")
+            sw.contains("ostal-shell-v30")
                 && sw.contains("\"events.js\"")
                 && sw.contains("\"energie.js\""),
             "le cache du service worker doit changer de version"
@@ -820,7 +820,7 @@ fn widgets_page_is_wired_into_the_app_and_never_cached_by_the_service_worker() {
         let js = widgets.text();
         assert!(!js.contains("eval(") && !js.contains("innerHTML"));
         let sw = client.request("GET", "/app/sw.js", None, None).await.text();
-        assert!(sw.contains("\"widgets.js\"") && sw.contains("ostal-shell-v29"));
+        assert!(sw.contains("\"widgets.js\"") && sw.contains("ostal-shell-v30"));
         // Les raccourcis et le script ne sont ni listés ni gardés par le service worker.
         assert!(sw.contains("/app/raccourcis/"));
         assert!(!sw.contains("\"raccourcis/"));

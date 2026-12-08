@@ -168,6 +168,10 @@ const EXEMPT: &[(&str, &str)] = &[
     ),
     ("/api/weather", "lecture"),
     (
+        "/api/mode/history",
+        "lecture (le mode de la maison jour par jour, jamais qui l'a changé)",
+    ),
+    (
         "/api/energy",
         "lecture (jamais le numéro du compteur, le PCE, le jeton, l'identifiant ni le mot de passe)",
     ),

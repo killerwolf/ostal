@@ -711,6 +711,14 @@ impl Extensions {
         (enabled, self.weather.view(enabled, place.as_ref()))
     }
 
+    /// La température extérieure jour par jour, pour `GET /api/energy` (`outside`) : rien tant que
+    /// la Météo est éteinte ou sans lieu.
+    pub fn outside_daily(&self) -> (bool, Vec<weather::DayTemp>) {
+        let enabled = self.is_enabled(weather::ID);
+        let place = self.weather_place();
+        (enabled, self.weather.daily_view(enabled, place.as_ref()))
+    }
+
     // ---- boîtes internet ---------------------------------------------------------------------
 
     /// Les connecteurs de box que cette version connaît (activés ou non) : le cœur de la présence
@@ -778,6 +786,7 @@ mod tests {
     struct Counting {
         searches: AtomicUsize,
         reads: AtomicUsize,
+        archives: AtomicUsize,
         offline: std::sync::atomic::AtomicBool,
     }
     impl WeatherApi for Counting {
@@ -791,6 +800,16 @@ mod tests {
                 return Err(WeatherError::Unreachable);
             }
             DemoWeather.current(la, lo, now)
+        }
+        fn archive(
+            &self,
+            la: f64,
+            lo: f64,
+            start: chrono::NaiveDate,
+            end: chrono::NaiveDate,
+        ) -> Result<Vec<weather::DayTemp>, WeatherError> {
+            self.archives.fetch_add(1, Ordering::SeqCst);
+            DemoWeather.archive(la, lo, start, end)
         }
     }
 
@@ -849,10 +868,12 @@ mod tests {
         assert_eq!(
             (
                 api.searches.load(Ordering::SeqCst),
-                api.reads.load(Ordering::SeqCst)
+                api.reads.load(Ordering::SeqCst),
+                api.archives.load(Ordering::SeqCst)
             ),
-            (0, 0)
+            (0, 0, 0)
         );
+        assert_eq!(ext.outside_daily(), (false, Vec::new()));
     }
 
     #[test]
@@ -891,6 +912,9 @@ mod tests {
         assert!(!again.tick(100_000.0));
         assert_eq!(again.weather_search("x"), Err(SearchError::Disabled));
         assert_eq!(api.reads.load(Ordering::SeqCst), 1);
+        // Une seule tranche d'archive, derrière le relevé ; éteinte, l'historique n'est plus montré.
+        assert_eq!(api.archives.load(Ordering::SeqCst), 1);
+        assert_eq!(again.outside_daily(), (false, Vec::new()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

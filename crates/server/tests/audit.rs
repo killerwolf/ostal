@@ -491,6 +491,34 @@ fn a_shortcut_says_where_it_comes_from_and_presence_changes_the_mode_automatical
         assert_eq!(r.status, 200, "{}", r.text());
         assert_eq!(r.json()["mode"], "absent");
 
+        // La page Consommation relit ces changements : le mode et ses heures, jamais qui ni d'où.
+        let h = client.get("/api/mode/history", &session).await;
+        assert_eq!(h.status, 200, "{}", h.text());
+        let h = h.json();
+        assert_eq!(h["mode"], "absent");
+        assert_eq!(
+            h["daily"].as_array().unwrap().len(),
+            30,
+            "30 jours par défaut"
+        );
+        let intervals = h["intervals"].as_array().unwrap();
+        let modes: Vec<&str> = intervals.iter().map(|i| i[2].as_str().unwrap()).collect();
+        assert_eq!(modes, vec!["nuit", "present", "absent"], "{h}");
+        let text = h.to_string();
+        assert!(
+            !text.contains("iPhone") && !text.contains(USER) && !text.contains("raccourci"),
+            "{text}"
+        );
+        let long = client
+            .get("/api/mode/history?since=2001-01-01", &session)
+            .await
+            .json();
+        assert_eq!(long["since"], long["oldest"], "6 mois au plus");
+        let bad = client.get("/api/mode/history?since=hier", &session).await;
+        assert_eq!(bad.status, 400);
+        let anonymous = client.request("GET", "/api/mode/history", None, None).await;
+        assert_eq!(anonymous.status, 401);
+
         let now = entries(&dir);
         let modes = of(&now, Action::ModeChanged);
         // La plus récente d'abord : absent (automatique), présent, nuit (raccourcis).

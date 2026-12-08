@@ -236,3 +236,115 @@ export function linkyStatusText(view) {
     default: return "";
   }
 }
+
+// ---- Graphique combiné de la page Consommation ------------------------------------------------------
+// Routes lues en plus : `outside` de GET /api/energy → { enabled, daily: [[AAAA-MM-JJ, moyenne, min, max]] }
+// (°C, 3 ans au plus ; vide tant que la Météo est éteinte), et GET /api/mode/history?since=AAAA-MM-JJ →
+// { since, oldest, mode, intervals: [[début, fin, mode]], daily: [[AAAA-MM-JJ, part du temps vide (0 à 1)
+// ou null]] } (« Absent » ou « Vacances », 6 mois au plus). Un jour inconnu reste `null`, jamais 0.
+
+/** La température extérieure par jour : `Map(clé → { mean, min, max })` (vide sans Météo). */
+export function outsideByDay(energy) {
+  const o = energy?.outside;
+  const map = new Map();
+  if (!o?.enabled || !Array.isArray(o.daily)) return map;
+  for (const p of o.daily) {
+    if (Array.isArray(p) && typeof p[0] === "string" && [p[1], p[2], p[3]].every(Number.isFinite)) map.set(p[0], { mean: p[1], min: p[2], max: p[3] });
+  }
+  return map;
+}
+
+/** La part du temps où la maison était vide, par jour : `Map(clé → 0 à 1)` (les jours inconnus n'y sont pas). */
+export function awayByDay(history) {
+  const map = new Map();
+  for (const p of history?.daily ?? []) {
+    if (Array.isArray(p) && typeof p[0] === "string" && Number.isFinite(p[1])) map.set(p[0], Math.min(1, Math.max(0, p[1])));
+  }
+  return map;
+}
+
+const valueMap = (fluid) => new Map((fluid?.daily ?? []).filter((p) => Array.isArray(p) && Number.isFinite(p[1])).map((p) => [p[0], p[1]]));
+const round1 = (v) => Math.round(v * 10) / 10;
+
+/** Une entrée par jour des `n` jours qui finissent la veille de `today` : `{ key, label, title, electricity, gas,
+ *  away, temp: { mean, min, max } | null }` ; une valeur inconnue est `null`, jamais 0. */
+export function comboDays(energy, history, n, today) {
+  const e = valueMap(electricity(energy));
+  const g = valueMap(gas(energy));
+  const away = awayByDay(history);
+  const out = outsideByDay(energy);
+  return dayBars([], n, today).map((b) => ({
+    key: b.key, label: b.label, title: b.title,
+    electricity: e.has(b.key) ? e.get(b.key) : null,
+    gas: g.has(b.key) ? g.get(b.key) : null,
+    away: away.has(b.key) ? away.get(b.key) : null,
+    temp: out.get(b.key) ?? null,
+  }));
+}
+
+/** Une entrée par mois des `n` derniers mois : sommes des kWh relevés, moyenne des parts d'absence connues et des
+ *  températures moyennes connues (avec le minimum et le maximum du mois) ; `null` sans aucun jour connu. */
+export function comboMonths(energy, history, n, today) {
+  const months = monthBars([], n, today);
+  const acc = new Map(months.map((m) => [m.key, { electricity: [0, 0], gas: [0, 0], away: [0, 0], temp: [0, 0, Infinity, -Infinity] }]));
+  const add = (key, field, v) => { const a = acc.get(key.slice(0, 7)); if (a) { a[field][0] += v; a[field][1] += 1; } };
+  for (const [k, v] of valueMap(electricity(energy))) add(k, "electricity", v);
+  for (const [k, v] of valueMap(gas(energy))) add(k, "gas", v);
+  for (const [k, v] of awayByDay(history)) add(k, "away", v);
+  for (const [k, t] of outsideByDay(energy)) {
+    const a = acc.get(k.slice(0, 7));
+    if (!a) continue;
+    a.temp[0] += t.mean; a.temp[1] += 1; a.temp[2] = Math.min(a.temp[2], t.min); a.temp[3] = Math.max(a.temp[3], t.max);
+  }
+  return months.map((m) => {
+    const a = acc.get(m.key);
+    return {
+      key: m.key, label: m.label, title: m.title,
+      electricity: a.electricity[1] ? round1(a.electricity[0]) : null,
+      gas: a.gas[1] ? round1(a.gas[0]) : null,
+      away: a.away[1] ? Math.round((a.away[0] / a.away[1]) * 1000) / 1000 : null,
+      temp: a.temp[1] ? { mean: round1(a.temp[0] / a.temp[1]), min: a.temp[2], max: a.temp[3] } : null,
+    };
+  });
+}
+
+/** « 40 % » d'une part de 0 à 1. */
+export const percentText = (share) => `${Math.round(share * 100)} %`;
+
+/** « 7,2 °C ». */
+export const celsiusText = (v) => `${v.toLocaleString("fr-FR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} °C`;
+
+/** Les séries du graphique combiné : clé (celle des entrées), nom, classe de couleur et présence de données. */
+export function comboSeries(entries) {
+  const has = (f) => entries.some((d) => (f === "temp" ? d.temp !== null : Number.isFinite(d[f])));
+  return [
+    { key: "electricity", name: "Électricité", cls: "s1", present: has("electricity") },
+    { key: "gas", name: "Gaz", cls: "s2", present: has("gas") },
+    { key: "away", name: "Maison vide", cls: "away", present: has("away") },
+    { key: "temp", name: "Dehors", cls: "s0", present: has("temp") },
+  ];
+}
+
+/** La lecture d'un jour (ou d'un mois) sous le doigt : `[{ key, name, cls, value }]`, une par série cochée et
+ *  présente (`show[key]`) ; « — » pour une valeur inconnue. */
+export function comboReadout(entry, show) {
+  if (!entry) return [];
+  const kwh = (v) => (Number.isFinite(v) ? kwhText(v) : "—");
+  const all = [
+    { key: "electricity", name: "Électricité", cls: "s1", value: kwh(entry.electricity) },
+    { key: "gas", name: "Gaz", cls: "s2", value: kwh(entry.gas) },
+    { key: "away", name: "Maison vide", cls: "away", value: Number.isFinite(entry.away) ? percentText(entry.away) : "—" },
+    { key: "temp", name: "Dehors", cls: "s0", value: entry.temp ? celsiusText(entry.temp.mean) : "—" },
+  ];
+  return all.filter((i) => show[i.key]);
+}
+
+/** La phrase sous le graphique : ce que montrent le fond et la courbe, et leurs limites ; `""` sans eux. */
+export function comboNote(entries, history, months) {
+  const present = new Map(comboSeries(entries).map((s) => [s.key, s.present]));
+  const notes = [];
+  if (present.get("away")) notes.push(`Fond grisé : part du temps où la maison était en mode Absent ou Vacances${months ? " (moyenne du mois)" : ""}, d'après le journal du mode (6 mois au plus).`);
+  else if (history) notes.push("Aucun changement de mode connu sur cette période (le journal du mode remonte à 6 mois au plus).");
+  if (present.get("temp")) notes.push(`Courbe en tirets : température extérieure moyenne ${months ? "du mois" : "du jour"} (°C, axe de droite), d'Open-Meteo.`);
+  return notes.join(" ");
+}

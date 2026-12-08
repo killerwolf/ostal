@@ -15,16 +15,26 @@
 //!   last_ok, backfilling}` (jours `[date locale, kWh]` et `[date locale, m³]`) ; vide tant que
 //!   l'extension Gaz est éteinte ou sans compte. Jamais le numéro du compteur, le PCE, le jeton,
 //!   l'identifiant ni le mot de passe ;
+//!   et `"outside": {enabled, daily}` : la température extérieure jour par jour (`[date locale, moyenne,
+//!   min, max]` en °C, 3 ans au plus), pour la page Consommation ; vide tant que la Météo est éteinte
+//!   ou sans lieu. Ici plutôt que dans `/api/weather` : l'app relit la météo chaque minute (étiquette
+//!   du plan) mais les consommations toutes les 10 minutes, et la page lit tout d'une requête ;
+//! - `GET /api/mode/history?since=AAAA-MM-JJ` : pour la page Consommation, le mode de la maison jour
+//!   par jour, tiré du journal d'audit (`mode_history.rs`) : `{since, oldest, mode, intervals: [[début,
+//!   fin, mode]], daily: [[date locale, part du temps « Absent » ou « Vacances » (0 à 1) ou null]]}`.
+//!   6 mois au plus (`since` plus ancien est ramené à `oldest`) ; 30 jours sans `since` ; une date mal
+//!   formée : 400. Comme `/api/energy`, pour toute personne connectée : seulement le mode de la
+//!   maison, jamais qui l'a changé ni qui est là ;
 //! - `PUT /api/extensions/{id}`, `GET /api/extensions/weather/search`,
 //!   `GET /api/extensions/somfy/devices` et `POST /api/extensions/somfy/refresh` : **refusés à
 //!   tous** (403), avec la phrase qui renvoie vers Ostal Server. Une extension inconnue : 404.
 //!
 //! Les volets d'une extension se pilotent comme les autres appareils (`/api/devices/{id}/cover`).
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use protocol::wire::{ApiError, ErrorCode};
 
@@ -32,6 +42,7 @@ use super::routes::ApiErr;
 use super::AppState;
 use crate::extensions::weather::Status;
 use crate::extensions::{bbox, gazpar, linky, somfy, weather, View};
+use crate::mode_history::{self, ModeHistory};
 
 /// La phrase renvoyée quand un compte tente de régler la box par l'API.
 pub const BOX_ON_THE_MAC: &str = "La box se règle dans Ostal Server, sur le Mac";
@@ -52,6 +63,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/extensions/somfy/refresh", post(somfy_on_the_mac))
         .route("/api/weather", get(weather))
         .route("/api/energy", get(energy))
+        .route("/api/mode/history", get(mode_history_route))
 }
 
 #[derive(Serialize)]
@@ -132,13 +144,58 @@ async fn weather(State(state): State<AppState>) -> Json<Weather> {
 struct Energy {
     electricity: linky::Energy,
     gas: gazpar::Gas,
+    outside: Outside,
 }
 
-/// Les consommations (électricité et gaz ; l'eau viendra à côté).
+/// La température extérieure jour par jour, pour lire les consommations à côté.
+#[derive(Serialize)]
+struct Outside {
+    enabled: bool,
+    daily: Vec<weather::DayTemp>,
+}
+
+/// Les consommations (électricité et gaz ; l'eau viendra à côté) et la température dehors.
 async fn energy(State(state): State<AppState>) -> Json<Energy> {
     let extensions = state.hub.extensions();
+    let (enabled, daily) = extensions.outside_daily();
     Json(Energy {
         electricity: extensions.electricity(),
         gas: extensions.gas(),
+        outside: Outside { enabled, daily },
     })
+}
+
+#[derive(Deserialize)]
+struct HistoryParams {
+    since: Option<String>,
+}
+
+/// Le mode de la maison jour par jour (6 mois au plus), lu dans le journal d'audit.
+async fn mode_history_route(
+    State(state): State<AppState>,
+    Query(params): Query<HistoryParams>,
+) -> Result<Json<ModeHistory>, ApiErr> {
+    let bad = || {
+        ApiErr(ApiError::with_detail(
+            ErrorCode::BadRequest,
+            "since : une date AAAA-MM-JJ",
+        ))
+    };
+    let now = crate::events::now_unix();
+    let since = match params.since.as_deref() {
+        None => mode_history::default_since(now),
+        Some(text) => Some(mode_history::parse_day(text).ok_or_else(bad)?),
+    };
+    let (Some(since), Some(oldest)) = (since, mode_history::oldest_day(now)) else {
+        return Err(bad());
+    };
+    let current = state.hub.mode();
+    let log = state.hub.audit().clone();
+    let history = tokio::task::spawn_blocking(move || {
+        let entries = log.read_at(&crate::audit::Filter::default(), now);
+        mode_history::build(&entries, current, since, oldest, now)
+    })
+    .await
+    .map_err(|_| ApiErr(ApiError::new(ErrorCode::Internal)))?;
+    Ok(Json(history))
 }
