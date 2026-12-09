@@ -7,10 +7,11 @@
 
 ### Ce qui est fait (lot 2, branche `claude/visages-serveur`)
 
-- Trait `FaceEngine` et **moteur factice** pour les essais (`crates/server/src/faces/`) ; **pas de
-  moteur réel** : YuNet et SFace attendent l'accord d'Hamdi pour le téléchargement (`TODO` dans
-  `faces/engine.rs`, fonction `default_engine`). Sans moteur, l'interrupteur allumé dit « moteur
-  indisponible » et rien ne tourne.
+- Trait `FaceEngine` et **moteur factice** pour les essais (`crates/server/src/faces/`), et le
+  **moteur réel** YuNet + SFace (`faces/real.rs`, `yunet.rs`, `geometry.rs`), écrit mais **jamais
+  lancé sur les vrais modèles** (voir « Moteur réel » plus bas). Sans modèles, ou si un fichier est
+  refusé, l'interrupteur allumé dit « moteur indisponible » (avec la raison quand un fichier est
+  refusé) et rien ne tourne.
 - Réglages (`serveur/visages/reglages.json`, éteinte par défaut, seuils 0,45 / 0,55), interrupteur
   **refusé à l'API** (`PUT /api/faces/settings` : 403 pour tous, il se règle sur le Mac).
 - Analyse après la fin du passage, sur la **capture** du passage (une image ; « quelques images du
@@ -25,8 +26,8 @@
 
 ### Ce qui reste
 
-- Le **moteur réel** (lot 1 : banc d'essai `faces-essai`, choix des seuils, YuNet + SFace via ONNX
-  Runtime).
+- **Lancer le moteur réel une première fois** et **choisir les seuils** avec `faces-essai` sur de
+  vraies captures (lot 1) : la netteté et les seuils 0,45 / 0,55 ne sont pas étalonnés.
 - Les **écrans** (lots 3 et 4 : app web, app de bureau, fenêtre d'Ostal Server avec l'interrupteur,
   le seuil et « Tout effacer », déjà disponible côté code : `Faces::update` et `Faces::erase_all`).
 - **Notifications, automatisations, `{qui}`** (lot 5) : rien n'est fait, une notification part
@@ -175,6 +176,46 @@ reconnaissance n'a pas fait ses preuves.
   CoreML »), « Tout effacer ».
 - Droit : nommer et corriger demandent le droit **caméras** ; chacun peut toujours effacer **son**
   visage.
+
+## Moteur réel (lot 1)
+
+- **Où mettre les modèles** : dans le dossier des modèles (celui de l'application, sinon
+  `<données>/models/`, comme `detector.onnx`), sous ces noms, depuis l'OpenCV Zoo :
+
+  | Fichier | Modèle | Licence | Taille | SHA-256 (épinglé dans `faces/real.rs`) |
+  |---|---|---|---|---|
+  | `face-detector.onnx` | `face_detection_yunet_2023mar.onnx` | MIT | 232 589 o | `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4` |
+  | `face-recognizer.onnx` | `face_recognition_sface_2021dec.onnx` | Apache-2.0 | 38 696 353 o | `0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79` |
+
+  Un fichier dont l'empreinte diffère, qui n'est pas à l'utilisateur ou que d'autres peuvent
+  modifier, est **refusé** avec un message clair. Pas encore embarqué dans l'application
+  (`bundle-server-app.sh` et `detection-assets.sha256` : à faire). ONNX Runtime est celui de la
+  détection (`libonnxruntime.dylib`, `ORT_DYLIB_PATH`).
+- **Ce que lit chaque modèle** (relu dans les fichiers, pas deviné) : YuNet, entrée `input`
+  `[1, 3, 640, 640]` en BGR 0 à 255, douze sorties `cls`, `obj`, `bbox`, `kps` aux pas 8, 16, 32
+  (sigmoïdes dans le modèle) ; image mise à l'échelle dans le carré (coin haut gauche), score
+  `√(cls·obj)` ≥ 0,6, doublons supprimés à 0,3, 5 visages au plus. SFace, entrée `data`
+  `[1, 3, 112, 112]` en RGB 0 à 255 (soustraction et division dans le modèle), sortie `fc1`
+  `[1, 128]`, normalisée.
+- **Alignement** : similitude de Umeyama des 5 repères vers le gabarit 112 × 112 d'`alignCrop`
+  d'OpenCV, rééchantillonnage bilinéaire.
+- **Qualité** (0 à 1, le plus faible de cinq critères, chacun à 0,5 à sa limite ; le serveur
+  retient à partir de 0,5) : hauteur du cadre (64 px), score de YuNet, nez centré entre les yeux
+  (décalage de 0,3 fois l'écart des yeux), inclinaison (35°), netteté (variance du laplacien de
+  l'imagette, 20). **La netteté est une valeur de départ non étalonnée.** « Nuit » : imagette
+  quasi grise.
+- **CoreML** d'abord (cache dans `models/coreml-cache`), sinon processeur. **Décodage JPEG** :
+  `zune-jpeg`, déjà dans le `Cargo.lock` (le client s'en sert).
+- **Banc d'essai `faces-essai`** : `ORT_DYLIB_PATH=<libonnxruntime.dylib> cargo run --offline
+  --release -p ostal-server --example faces-essai -- <dossier d'images JPEG> <dossier des
+  modèles>`. Pour chaque image : visages, taille, score, netteté, jour ou nuit, qualité, retenu ou
+  écarté ; puis la matrice de similarité et l'histogramme des scores (jour et nuit) avec les
+  seuils 0,45 et 0,55 repérés. N'écrit que sur la sortie (processeur seul, aucun cache), ne lit
+  que les deux dossiers donnés.
+- **Essai manuel** (`#[ignore]`) : `MH_FACE_MODELS=<dossier des deux modèles> ORT_DYLIB_PATH=…
+  cargo test --offline -p ostal-server faces::real -- --ignored --nocapture` : charge les vrais
+  modèles, vérifie qu'une image synthétique sans visage n'en donne aucun et qu'une imagette donne
+  128 nombres de norme 1. Aucune photo de personne dans le dépôt.
 
 ## Données
 

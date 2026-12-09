@@ -15,21 +15,23 @@
 //!
 //! - **Éteinte par défaut, et seulement sur le Mac** : l'interrupteur (`serveur/visages/reglages.json`)
 //!   n'a aucune route d'écriture. Éteinte, rien ne tourne, aucun fichier n'est écrit.
-//! - **Sans moteur réel** (les modèles YuNet et SFace ne sont pas encore autorisés au
-//!   téléchargement : [`engine::default_engine`]), l'interrupteur allumé dit « moteur
-//!   indisponible » et rien ne tourne.
+//! - **Sans moteur** (modèles YuNet et SFace absents ou refusés : [`engine::default_engine`],
+//!   [`real`]), l'interrupteur allumé dit « moteur indisponible » et rien ne tourne.
 //! - **Rien ne bloque** : ni le fil d'analyse des caméras ni le fil d'écriture des événements
 //!   ne font l'analyse ; tout passe par la file et le fil des visages.
 //! - **Dans le doute, alerte** : un visage de qualité insuffisante n'est pas compté ; un score sous
 //!   le seuil est « inconnu ».
 //! - **Rien dans les journaux** : ni signature, ni score, ni nom ; seulement des nombres de visages.
-//! - **Reste à faire** : notifications et règles (lot 5), écrans (lots 3 et 4), moteur réel.
+//! - **Reste à faire** : notifications et règles (lot 5), écrans (lots 3 et 4).
 
 pub mod engine;
 #[doc(hidden)]
 pub mod fake;
+pub mod geometry;
 pub mod library;
+pub mod real;
 pub mod settings;
+pub mod yunet;
 
 #[cfg(test)]
 mod tests;
@@ -109,6 +111,8 @@ pub struct Faces {
     engine: Mutex<Option<Arc<dyn FaceEngine>>>,
     /// Le moteur réel a déjà été cherché (une seule fois).
     engine_tried: Mutex<bool>,
+    /// Pourquoi les modèles ont été refusés (empreinte, droits…) ; `None` : absents ou chargés.
+    engine_error: Mutex<Option<String>>,
     library: Mutex<Library>,
     shared: Arc<Shared>,
     worker_started: Mutex<bool>,
@@ -159,6 +163,7 @@ impl Faces {
             settings: Mutex::new(settings),
             engine: Mutex::new(None),
             engine_tried: Mutex::new(false),
+            engine_error: Mutex::new(None),
             shared: Arc::new(Shared {
                 queue: Mutex::new(Queue::default()),
                 wake: Condvar::new(),
@@ -203,10 +208,21 @@ impl Faces {
         let mut tried = lock(&self.engine_tried);
         if !*tried {
             *tried = true;
-            let found = engine::default_engine(&self.models_dir);
-            if found.is_none() {
-                log::warn!("visages : allumée, mais le moteur est indisponible (aucun modèle)");
-            }
+            let found = match engine::default_engine(&self.models_dir) {
+                Ok(found) => {
+                    if found.is_none() {
+                        log::warn!(
+                            "visages : allumée, mais le moteur est indisponible (modèles absents)"
+                        );
+                    }
+                    found
+                }
+                Err(why) => {
+                    log::warn!("visages : allumée, mais le moteur est indisponible : {why}");
+                    *lock(&self.engine_error) = Some(why);
+                    None
+                }
+            };
             *lock(&self.engine) = found;
         }
         lock(&self.engine).clone()
@@ -227,7 +243,10 @@ impl Faces {
             engine: match (&engine, settings.enabled) {
                 (_, false) => OFF.into(),
                 (Some(e), true) => e.name(),
-                (None, true) => ENGINE_UNAVAILABLE.into(),
+                (None, true) => match lock(&self.engine_error).as_ref() {
+                    Some(why) => format!("{ENGINE_UNAVAILABLE} : {why}"),
+                    None => ENGINE_UNAVAILABLE.into(),
+                },
             },
             threshold_day: settings.threshold_day,
             threshold_night: settings.threshold_night,

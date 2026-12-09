@@ -2,8 +2,8 @@
 //!
 //! Un trait, pour que tout le reste (groupes, comparaison, fichiers, API) se teste avec un moteur
 //! factice ([`super::fake`]) sans aucun modèle. Le moteur réel (YuNet pour trouver les visages,
-//! SFace pour la signature, via ONNX Runtime comme la détection) n'est **pas écrit** : les modèles
-//! ne sont pas encore autorisés au téléchargement. Voir [`default_engine`].
+//! SFace pour la signature, via ONNX Runtime comme la détection) est dans [`super::real`] ; voir
+//! [`default_engine`].
 
 use std::sync::Arc;
 
@@ -93,16 +93,11 @@ pub trait FaceEngine: Send + Sync {
     fn analyse(&self, jpeg: &[u8]) -> Result<Vec<FoundFace>, String>;
 }
 
-/// Le moteur réel, s'il est disponible. **Aujourd'hui toujours `None`.**
-///
-/// TODO (moteur réel, lot 1 de `docs/reconnaissance-visages.md`, après l'accord d'Hamdi pour
-/// télécharger les modèles) : charger YuNet (`face_detection_yunet_2023mar.onnx`) et SFace
-/// (`face_recognition_sface_2021dec.onnx`) depuis `data_dir/models/` (déposés par
-/// `scripts/fetch-detection-assets.sh`, empreintes SHA-256 épinglées) avec le même ONNX Runtime
-/// que `detection/onnx.rs`, puis : trouver le visage, vérifier la qualité (≥ 64 px, de face,
-/// net), redresser à 112 × 112 sur les 5 repères, calculer la signature, et rendre un
-/// `FoundFace`. Tant que ce n'est pas fait, l'interrupteur allumé affiche « moteur indisponible »
-/// et rien ne tourne.
-pub fn default_engine(_models_dir: &std::path::Path) -> Option<Arc<dyn FaceEngine>> {
-    None
+/// Le moteur réel (YuNet + SFace, [`super::real`]) : `Ok(None)` si les modèles sont absents
+/// (« moteur indisponible »), `Err(raison)` s'ils sont refusés (empreinte, droits) ou ne se
+/// chargent pas. Cherché une seule fois, et seulement quand l'interrupteur est allumé : éteint,
+/// aucun modèle n'est chargé.
+pub fn default_engine(models_dir: &std::path::Path) -> Result<Option<Arc<dyn FaceEngine>>, String> {
+    Ok(super::real::OnnxFaceEngine::load(models_dir, true)?
+        .map(|engine| Arc::new(engine) as Arc<dyn FaceEngine>))
 }
