@@ -55,9 +55,7 @@ impl Fixture {
     }
 
     fn consent(&self, person: &str) {
-        self.faces()
-            .set_consent(&self.hub, person, true)
-            .unwrap();
+        self.faces().set_consent(&self.hub, person, true).unwrap();
     }
 
     fn event(&self, n: u64) -> DetectionEventView {
@@ -210,7 +208,10 @@ fn a_passage_is_analysed_by_the_worker_and_the_event_gets_its_faces() {
             .is_some_and(|e| e.faces.len() == 2)
     });
     let faces = f.hub.detection().store().get(&event.id).unwrap().faces;
-    assert!(faces.iter().all(|m| m.person.is_none()), "personne n'est nommé");
+    assert!(
+        faces.iter().all(|m| m.person.is_none()),
+        "personne n'est nommé"
+    );
     assert_eq!(f.faces().status(None).unknown_groups, 2);
     // Pas une personne (chien seul) : rien.
     let mut dog = f.event(2);
@@ -231,7 +232,11 @@ fn faces_are_grouped_then_named_then_recognised_with_the_best_person() {
     let c = f.seen(3, "7~2");
     let d = f.seen(4, "8");
     assert_eq!(a.faces.len(), 1);
-    assert_eq!(f.faces().status(None).unknown_groups, 2, "7 ensemble, 8 à part");
+    assert_eq!(
+        f.faces().status(None).unknown_groups,
+        2,
+        "7 ensemble, 8 à part"
+    );
     let group = f.group_of(&a);
     assert_eq!(group, f.group_of(&b));
     assert_eq!(group, f.group_of(&c));
@@ -257,7 +262,11 @@ fn faces_are_grouped_then_named_then_recognised_with_the_best_person() {
     f.seen(6, "7~3");
     assert_eq!(f.faces().status(Some(ANNA)).my_signatures, 4);
     f.seen(7, "7~3");
-    assert_eq!(f.faces().status(Some(ANNA)).my_signatures, 4, "doublon refusé");
+    assert_eq!(
+        f.faces().status(Some(ANNA)).my_signatures,
+        4,
+        "doublon refusé"
+    );
 }
 
 #[test]
@@ -295,7 +304,6 @@ fn thresholds_differ_by_day_and_night() {
             enabled: true,
             threshold_day: cosine - 0.02,
             threshold_night: cosine + 0.02,
-            ..Settings::default()
         })
         .unwrap();
     // De nuit d'abord (une vue reconnue est apprise : la même vue ensuite serait un doublon exact).
@@ -328,7 +336,8 @@ fn a_person_without_consent_cannot_be_named() {
         Err(FacesError::NoConsent)
     ));
     assert!(matches!(
-        f.faces().assign_signature(&f.hub, "0123456789abcdef", Some(ANNA)),
+        f.faces()
+            .assign_signature(&f.hub, "0123456789abcdef", Some(ANNA)),
         Err(FacesError::NoConsent)
     ));
     assert!(matches!(
@@ -379,7 +388,10 @@ fn forgetting_erases_everything_and_old_events_go_back_to_person() {
     let after = store.get(&a.id).unwrap();
     assert_eq!(after.faces.len(), 1, "l'entrée d'Anna a disparu");
     assert_eq!(after.faces[0].person, None, "l'inconnu 8 est resté");
-    assert!(store.get(&f.event(2).id).unwrap().faces.is_empty(), "« Personne »");
+    assert!(
+        store.get(&f.event(2).id).unwrap().faces.is_empty(),
+        "« Personne »"
+    );
     assert_eq!(f.faces().status(Some(ANNA)).my_signatures, 0);
     // Le rang de l'inconnu a suivi : le nommer corrige bien l'événement.
     f.faces()
@@ -403,7 +415,14 @@ fn withdrawing_consent_forgets_the_face() {
     f.faces().set_consent(&f.hub, ANNA, false).unwrap();
     assert!(!f.faces().status(Some(ANNA)).my_consent);
     assert_eq!(f.faces().status(Some(ANNA)).my_signatures, 0);
-    assert!(f.hub.detection().store().get(&a.id).unwrap().faces.is_empty());
+    assert!(f
+        .hub
+        .detection()
+        .store()
+        .get(&a.id)
+        .unwrap()
+        .faces
+        .is_empty());
     assert_eq!(f.files_in("personnes"), 0);
     assert_eq!(f.files_in("vignettes"), 0);
     assert!(!f.visages().join("consentements.json").exists());
@@ -442,7 +461,9 @@ fn a_correction_moves_a_signature_between_people_and_unknowns() {
     assert_eq!(f.faces().status(None).unknown_groups, 1);
     assert!(f.faces().thumb(&sig).is_some(), "la vignette a suivi");
     // « C'est Hamdi » : elle entre dans sa fiche.
-    f.faces().assign_signature(&f.hub, &sig, Some(HAMDI)).unwrap();
+    f.faces()
+        .assign_signature(&f.hub, &sig, Some(HAMDI))
+        .unwrap();
     assert_eq!(f.faces().status(Some(HAMDI)).my_signatures, 1);
     assert_eq!(f.faces().status(None).unknown_groups, 0);
     assert!(matches!(
@@ -465,7 +486,10 @@ fn an_unknown_group_can_be_merged_ignored_and_expires_with_its_thumbnails() {
     let view = f.faces().groups(&|_| None);
     assert_eq!(view.groups.len(), 1);
     assert_eq!(view.groups[0].count, 2);
-    assert!(!view.groups[0].ignored, "proposé dès que l'un des deux l'était");
+    assert!(
+        !view.groups[0].ignored,
+        "proposé dès que l'un des deux l'était"
+    );
     assert!(matches!(
         f.faces().merge_groups(&f.hub, &ga, &ga),
         Err(FacesError::Invalid(_))
@@ -526,13 +550,21 @@ fn files_are_private_and_the_binary_format_round_trips() {
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         if path.is_dir() {
             assert_eq!(mode, 0o700, "{}", path.display());
-            stack.extend(std::fs::read_dir(&path).unwrap().flatten().map(|e| e.path()));
+            stack.extend(
+                std::fs::read_dir(&path)
+                    .unwrap()
+                    .flatten()
+                    .map(|e| e.path()),
+            );
         } else {
             assert_eq!(mode, 0o600, "{}", path.display());
             checked += 1;
         }
     }
-    assert!(checked >= 4, "réglages, consentements, personne, inconnus, vignettes");
+    assert!(
+        checked >= 4,
+        "réglages, consentements, personne, inconnus, vignettes"
+    );
 
     // Rouvert : mêmes personnes, mêmes groupes.
     let reopened = Library::open(Some(&f.dir));
@@ -583,12 +615,17 @@ fn erase_all_removes_the_whole_folder_but_the_settings() {
     f.enable();
     f.consent(ANNA);
     let a = f.seen(1, "7;8");
-    f.faces()
-        .assign_group(&f.hub, &f.group_of(&a), ANNA)
-        .ok();
+    f.faces().assign_group(&f.hub, &f.group_of(&a), ANNA).ok();
     let erased = f.faces().erase_all(&f.hub).unwrap();
     assert!(erased >= 2);
-    assert!(f.hub.detection().store().get(&a.id).unwrap().faces.is_empty());
+    assert!(f
+        .hub
+        .detection()
+        .store()
+        .get(&a.id)
+        .unwrap()
+        .faces
+        .is_empty());
     assert_eq!(f.files_in("personnes"), 0);
     assert_eq!(f.files_in("vignettes"), 0);
     assert!(!f.visages().join("inconnus.json").exists());

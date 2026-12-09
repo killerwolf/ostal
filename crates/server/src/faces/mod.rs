@@ -142,13 +142,15 @@ impl Faces {
                     .join(library::DIR)
                     .join(settings::FILE)
             })
-            .map(|file| match crate::persistence::load_json::<Settings>(&file) {
-                Ok(found) => found.unwrap_or_default().sanitized(),
-                Err(_) => {
-                    log::warn!("visages : réglages illisibles, reconnaissance éteinte");
-                    Settings::default()
-                }
-            })
+            .map(
+                |file| match crate::persistence::load_json::<Settings>(&file) {
+                    Ok(found) => found.unwrap_or_default().sanitized(),
+                    Err(_) => {
+                        log::warn!("visages : réglages illisibles, reconnaissance éteinte");
+                        Settings::default()
+                    }
+                },
+            )
             .unwrap_or_default();
         Faces {
             library: Mutex::new(Library::open(data_dir.as_deref())),
@@ -268,7 +270,9 @@ impl Faces {
         };
         self.shared.wake.notify_one();
         if let Some(id) = dropped {
-            log::warn!("visages : file pleine, les visages de l'événement {id} ne sont pas cherchés");
+            log::warn!(
+                "visages : file pleine, les visages de l'événement {id} ne sont pas cherchés"
+            );
         }
     }
 

@@ -77,6 +77,11 @@ les données restent sur le Mac qui le fait tourner, dans :
 | `cameras.json` | caméras RTSP : nom, adresses, identifiant, emplacement et comportement par mode, et **mot de passe en clair** (droits 0600) ; inclus dans la sauvegarde `.ostal` |
 | `history/<appareil>.jsonl` | historique des mesures, une ligne par mesure ou changement d'état |
 | `events/<id>.json`, `.jpg`, `.mp4` | événements de détection (ticket n° 18) : fiche, capture, clip ; 7 jours et 2 Go au plus ; **pas** dans la sauvegarde `.ostal` (voir [Détection](detection.md)) |
+| `serveur/visages/reglages.json` | la reconnaissance des visages (voir [Reconnaissance des visages](reconnaissance-visages.md)) : interrupteur (**éteint par défaut**, réglable seulement sur le Mac) et seuils de similarité (0,45 le jour, 0,55 la nuit) ; droits 0600, dossier 0700 ; **jamais créé** tant que rien n'est réglé ; jamais exporté |
+| `serveur/visages/personnes/<compte>.bin` | les **signatures** (128 nombres, jour ou nuit) d'une personne qui a donné son accord, 50 au plus ; une donnée biométrique : 0600, jamais exportée, jamais dans les journaux ; effacée par « Oublier mon visage » ou en retirant son accord |
+| `serveur/visages/vignettes/<signature>.jpg` | une vignette 112 × 112 par signature gardée, pour l'app ; 0600 ; part avec sa signature |
+| `serveur/visages/inconnus.json` | les groupes de visages inconnus (signatures, événement d'origine, dates), 7 jours comme les événements ; 0600 |
+| `serveur/visages/consentements.json` | les comptes qui ont accepté d'être reconnus ; 0600 |
 | `models/` | facultatif (utilisateurs avancés) : modèle de détection et ONNX Runtime pris quand l'application n'embarque pas les siens ; `coreml-cache/` (modèle compilé par CoreML, 0700) ; pas dans la sauvegarde |
 | `serveur/descriptions.json` | réglages des [descriptions](descriptions.md) (ticket n° 19) **et clé d'API Anthropic**, en clair, droits 0600 ; propre à ce Mac, **jamais exportée** dans la sauvegarde (la clé se ressaisit sur un autre Mac) |
 | `serveur/push-vapid.json` | clé privée VAPID des [notifications](notifications.md) (ticket n° 17), droits 0600 ; propre à ce Mac, **jamais exportée** (une nouvelle clé oublie les abonnements : les appareils se réabonnent) |

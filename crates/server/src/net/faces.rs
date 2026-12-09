@@ -225,7 +225,10 @@ async fn thumb(State(state): State<AppState>, Path(id): Path<String>) -> Result<
     let mut response = (StatusCode::OK, jpeg).into_response();
     let h = response.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg"));
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
     Ok(response)
 }
 

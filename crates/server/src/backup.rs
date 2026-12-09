@@ -1821,7 +1821,10 @@ mod tests {
         }
         std::fs::set_permissions(&faces, std::fs::Permissions::from_mode(0o700)).unwrap();
         for (name, text) in [
-            ("personnes/aude0123.bin", &b"OSF1 SIGNATURE-DE-VISAGE-FACTICE"[..]),
+            (
+                "personnes/aude0123.bin",
+                &b"OSF1 SIGNATURE-DE-VISAGE-FACTICE"[..],
+            ),
             ("vignettes/0123456789abcdef.jpg", b"VIGNETTE-FACTICE"),
             ("inconnus.json", br#"{"groups":["GROUPE-INCONNU-FACTICE"]}"#),
             ("consentements.json", br#"{"accounts":["aude0123"]}"#),

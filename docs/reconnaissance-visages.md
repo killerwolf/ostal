@@ -2,8 +2,36 @@
 
 [← Retour au README](../README.md) · [Détection](detection.md) · [Présence](comptes-presence.md) · [Notifications](notifications.md) · [Automatisations](automatisations.md) · [Données](donnees.md)
 
-**Statut : proposition, rien n'est écrit.** Cible : version 2.2 (après la 2.1.0). Rédigée le
+**Statut : lot 2 (serveur) en cours, sans modèles.** Cible : version 2.2 (après la 2.1.0). Rédigée le
 9/12/2026 à partir de la discussion avec Hamdi.
+
+### Ce qui est fait (lot 2, branche `claude/visages-serveur`)
+
+- Trait `FaceEngine` et **moteur factice** pour les essais (`crates/server/src/faces/`) ; **pas de
+  moteur réel** : YuNet et SFace attendent l'accord d'Hamdi pour le téléchargement (`TODO` dans
+  `faces/engine.rs`, fonction `default_engine`). Sans moteur, l'interrupteur allumé dit « moteur
+  indisponible » et rien ne tourne.
+- Réglages (`serveur/visages/reglages.json`, éteinte par défaut, seuils 0,45 / 0,55), interrupteur
+  **refusé à l'API** (`PUT /api/faces/settings` : 403 pour tous, il se règle sur le Mac).
+- Analyse après la fin du passage, sur la **capture** du passage (une image ; « quelques images du
+  passage » viendra avec le moteur réel), dans un fil à part ; comparaison cosinus, meilleure
+  personne au-dessus du seuil, sinon inconnu ; qualité minimale 0,5.
+- Signatures par compte (50 au plus, la plus redondante part, un doublon à 0,98 ou plus n'est pas
+  gardé), groupes d'inconnus (rattachement au centre le plus proche au-dessus du seuil, 50 au plus,
+  7 jours), vignettes, consentement par compte, « oublier mon visage ».
+- Champ `faces` de l'événement (`[{person, score}]`, absent = vide) et événement `faces_changed`.
+- Routes de la section « API » ci-dessous, toutes écrites ; essais de bout en bout avec visages
+  factices ; la sauvegarde `.ostal` n'en contient rien (essai dans `backup.rs`).
+
+### Ce qui reste
+
+- Le **moteur réel** (lot 1 : banc d'essai `faces-essai`, choix des seuils, YuNet + SFace via ONNX
+  Runtime).
+- Les **écrans** (lots 3 et 4 : app web, app de bureau, fenêtre d'Ostal Server avec l'interrupteur,
+  le seuil et « Tout effacer », déjà disponible côté code : `Faces::update` et `Faces::erase_all`).
+- **Notifications, automatisations, `{qui}`** (lot 5) : rien n'est fait, une notification part
+  toujours comme avant.
+- Présence par la caméra et signatures « nuit » séparées (lot 6), contacts sans compte.
 
 ## Le but
 
@@ -162,7 +190,19 @@ reconnaissance n'a pas fait ses preuves.
 - À ajouter à [Données et confidentialité](donnees.md) et au tableau « ce qui sort du serveur » du
   README (réponse : rien).
 
-## API (esquisse)
+## API (écrite dans le lot 2)
+
+Droits : lire (statut, groupes, vignettes) est ouvert à toute personne connectée, comme les captures
+d'événement ; nommer, réunir, ignorer et corriger demandent le droit des événements des caméras
+(`ControlDevices`, il n'y a pas de droit « caméras » à part) ; l'accord et « oublier mon visage »
+ne concernent que son propre compte et sont toujours permis. Détails dans `crates/server/src/net/faces.rs`.
+`POST /api/faces/groups/{id}/assign {person}` : `person` obligatoire (compte actif qui a accepté).
+`POST /api/faces/{signature}/assign {person|null}` : `null` renvoie la signature aux inconnus ; corriger
+une signature **ne change pas** l'événement quand elle vient de la fiche d'une personne (seuls les
+groupes d'inconnus gardent le lien vers l'événement d'origine). `POST /api/me/faces/consent {consent}` :
+retirer l'accord efface aussi le visage.
+
+Esquisse d'origine :
 
 - `GET /api/faces/status` : moteur, interrupteur (lecture seule).
 - `GET /api/faces/groups` · `POST /api/faces/groups/{id}/assign {person}` ·

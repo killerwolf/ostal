@@ -33,7 +33,9 @@ pub fn signature(seed: u64, variant: u64) -> Signature {
     if variant > 0 {
         let extra = noise(seed.wrapping_mul(7919).wrapping_add(variant), DIM);
         let amount = 0.3 * variant as f32;
-        base.iter_mut().zip(extra).for_each(|(b, e)| *b += amount * e);
+        base.iter_mut()
+            .zip(extra)
+            .for_each(|(b, e)| *b += amount * e);
     }
     Signature::new(base).expect("signature factice valide")
 }
@@ -103,7 +105,10 @@ mod tests {
         assert!(a.cosine(&signature(8, 0)).abs() < 0.4);
         let near = a.cosine(&signature(7, 1));
         assert!(near > 0.85 && near < 1.0, "{near}");
-        assert!(a.cosine(&signature(7, 4)) < near, "plus de bruit, moins proche");
+        assert!(
+            a.cosine(&signature(7, 4)) < near,
+            "plus de bruit, moins proche"
+        );
     }
 
     #[test]

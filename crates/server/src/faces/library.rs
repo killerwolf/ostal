@@ -164,10 +164,8 @@ pub fn decode(bytes: &[u8]) -> Option<Vec<Sig>> {
         let id = hex::encode(&chunk[..8]);
         let night = chunk[8] != 0;
         let at = f64::from_le_bytes(chunk[9..17].try_into().ok()?);
-        let values: Vec<f32> = chunk[17..]
-            .chunks_exact(4)
-            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-            .collect();
+        let (floats, _) = chunk[17..].as_chunks::<4>();
+        let values: Vec<f32> = floats.iter().map(|b| f32::from_le_bytes(*b)).collect();
         out.push(Sig {
             id,
             night,
@@ -529,7 +527,8 @@ impl Library {
         group.members.push(member);
         let mut evicted = None;
         if group.members.len() > MAX_PER_GROUP {
-            let worst = most_redundant(&group.members.iter().map(|m| &m.sig.vec).collect::<Vec<_>>());
+            let worst =
+                most_redundant(&group.members.iter().map(|m| &m.sig.vec).collect::<Vec<_>>());
             evicted = Some(group.members.remove(worst).sig.id);
         }
         let group_id = group.id.clone();
@@ -609,7 +608,13 @@ impl Library {
         target.members.extend(moved.members);
         let mut evicted = Vec::new();
         while target.members.len() > MAX_PER_GROUP {
-            let worst = most_redundant(&target.members.iter().map(|m| &m.sig.vec).collect::<Vec<_>>());
+            let worst = most_redundant(
+                &target
+                    .members
+                    .iter()
+                    .map(|m| &m.sig.vec)
+                    .collect::<Vec<_>>(),
+            );
             evicted.push(target.members.remove(worst).sig.id);
         }
         evicted.iter().for_each(|id| self.remove_thumb(id));
