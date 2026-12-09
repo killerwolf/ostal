@@ -22,6 +22,7 @@ pub mod hub;
 pub mod legacy;
 pub mod logfile;
 pub mod matter;
+pub mod mode_history;
 pub mod net;
 pub mod persistence;
 pub mod presence;

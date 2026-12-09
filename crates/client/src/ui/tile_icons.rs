@@ -1,8 +1,8 @@
-//! Les icônes d'état des tuiles de l'écran Appareils et de la fenêtre de détail : dessinées avec
+//! Les icônes d'état des rangées de Maison et de la fiche : dessinées avec
 //! des formes d'egui (cercles, rectangles, traits), jamais avec un glyphe de police (un glyphe
 //! absent s'affiche en carré vide). Aplats et traits fins, sans ombre ni animation.
 
-use eframe::egui::{Color32, Painter, Pos2, Rect, Stroke, Vec2};
+use eframe::egui::{Painter, Pos2, Rect, Stroke, Vec2};
 
 use super::plan::opening::{self, OpeningIcon};
 use super::theme::Palette;
@@ -118,13 +118,5 @@ pub fn paint(painter: &Painter, center: Pos2, size: f32, icon: IconKind, pal: &P
         IconKind::Generic => {
             painter.circle_stroke(center, 0.3 * size, stroke);
         }
-    }
-}
-
-/// Trois points : le bouton « détail » d'une tuile (dessiné, pas un glyphe).
-pub fn paint_more(painter: &Painter, rect: Rect, color: Color32) {
-    let c = rect.center();
-    for dx in [-5.0, 0.0, 5.0] {
-        painter.circle_filled(Pos2::new(c.x + dx, c.y), 1.6, color);
     }
 }

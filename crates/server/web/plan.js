@@ -276,13 +276,16 @@ function fovPath(kind) {
 
 /**
  * Monte le plan dans `root`. `ctx` : { getPlan, getDevices (Map id -> appareil), getCameras,
- * getExpect(id) (commande en cours), loaded (booléen), onOpenDevice(id), onOpenCameras() }.
+ * getExpect(id) (commande en cours), loaded (booléen), onOpenDevice(id), onOpenCameras(),
+ * floorId (facultatif : l'identifiant de l'étage vu en dernier, gardé par Maison), onFloor(id) (facultatif :
+ * appelé quand on choisit un étage), floorsHost (facultatif : l'élément qui reçoit le segment d'étages, la barre
+ * d'outils de Maison ; sinon il est en haut du plan) }. Un étage disparu ramène au premier étage non vide.
  * Rend { update(), destroy() } ; update() se rappelle à chaque changement d'état.
  */
 export function mountPlan(root, ctx) {
   const wrap = html("div", "plan");
   // Les étages : un segment en haut, seulement s'il y en a au moins deux.
-  const floorsBox = html("div", "segment");
+  const floorsBox = html("div", "segment plan-floors");
   floorsBox.setAttribute("role", "group");
   floorsBox.setAttribute("aria-label", "Étage");
   floorsBox.hidden = true;
@@ -294,11 +297,19 @@ export function mountPlan(root, ctx) {
   const message = html("div", "empty-state plan-empty");
   message.hidden = true;
   stage.append(svg, message);
-  wrap.append(floorsBox, stage);
+  if (ctx.floorsHost) {
+    ctx.floorsHost.appendChild(floorsBox);
+    wrap.append(stage);
+  } else wrap.append(floorsBox, stage);
   root.appendChild(wrap);
 
-  let floorIndex = firstFilledFloor(ctx.getPlan());
-  let userChoseFloor = false;
+  // L'étage choisi est retenu par son identifiant (les étages peuvent être réordonnés ou retirés sur le Mac).
+  let chosenFloor = ctx.floorId != null ? String(ctx.floorId) : null;
+  const floorIndexOf = (plan) => {
+    const i = chosenFloor == null ? -1 : (plan?.floors ?? []).findIndex((f) => String(f.id) === chosenFloor);
+    return i < 0 ? firstFilledFloor(plan) : i;
+  };
+  let floorIndex = floorIndexOf(ctx.getPlan());
   let signature = null;
   let bounds = null;
   let fit = null;
@@ -637,7 +648,12 @@ export function mountPlan(root, ctx) {
       b.type = "button";
       b.appendChild(html("span", "", f.name));
       b.setAttribute("aria-pressed", String(i === floorIndex));
-      b.addEventListener("click", () => { floorIndex = i; userChoseFloor = true; signature = null; fitted = true; view = null; update(); });
+      b.addEventListener("click", () => {
+        floorIndex = i;
+        chosenFloor = String(f.id);
+        ctx.onFloor?.(chosenFloor);
+        signature = null; fitted = true; view = null; update();
+      });
       floorsBox.appendChild(b);
     });
   }
@@ -653,8 +669,7 @@ export function mountPlan(root, ctx) {
       setMessage(EMPTY_TITLE, EMPTY_TEXT);
       return;
     }
-    if (!userChoseFloor) floorIndex = firstFilledFloor(plan);
-    else if (floorIndex >= plan.floors.length) floorIndex = 0;
+    floorIndex = floorIndexOf(plan);
     const next = JSON.stringify([floorIndex, plan.floors.map((f) => [f.id, f.name, f.rooms, f.items]), plan.shutters ?? null]);
     if (next !== signature) {
       const hadView = view != null;
@@ -789,6 +804,7 @@ export function mountPlan(root, ctx) {
       observer?.disconnect();
       document.removeEventListener("click", swallowGhostClick, true);
       if (raf) cancelAnimationFrame(raf);
+      floorsBox.remove();
       wrap.remove();
     },
   };

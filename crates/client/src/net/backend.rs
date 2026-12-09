@@ -551,6 +551,16 @@ impl Backend {
         self.shared.store.account()
     }
 
+    /// Les réglages de Maison gardés sur ce Mac (`affichage.json`, à côté du fichier de connexion).
+    pub fn load_affichage(&self) -> crate::affichage::Affichage {
+        self.shared.store.load_affichage()
+    }
+
+    /// Enregistre les réglages de Maison ; `false` si le disque refuse.
+    pub fn save_affichage(&self, affichage: &crate::affichage::Affichage) -> bool {
+        self.shared.store.save_affichage(affichage)
+    }
+
     /// « Changer de serveur » : revient à l'écran de connexion **sans** révoquer le jeton ni
     /// l'effacer du fichier de connexion. La session reste ouverte côté serveur (« Mes
     /// connexions ») et reprend au prochain démarrage ; seule une déconnexion

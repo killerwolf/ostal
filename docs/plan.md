@@ -2,7 +2,10 @@
 
 [← Retour au README](../README.md)
 
-Onglet **« Plan »** (le deuxième, après « Appareils »).
+Onglet **Maison**, segment **Liste · Plan** › **Plan** (⌘2). Le plan est sans cadre et s'ajuste à
+la largeur avec une marge de 26 px ; les appareils sont des pastilles rondes de 36 pt. À partir de
+deux étages, un segment d'étages choisit l'étage affiché (retenu sur ce Mac ; sinon le premier
+étage non vide).
 
 ## Consultation
 

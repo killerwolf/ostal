@@ -1,5 +1,49 @@
 # App web mobile (PWA)
 
+## Maison : Liste · Plan (décisions d'Hamdi du 8/12)
+
+Planches `D-*` du canevas « Refonte d'Ostal : serveur et app » (page « Décisions du 8/12 »).
+
+- **Trois onglets** : Maison · Températures · Caméras. **L'onglet Plan est retiré** : Maison a sous son titre un
+  segment **Liste · Plan** (le segment habituel : 36 pt visibles, 44 de cible, pictogramme et libellé). La **Liste**
+  montre toujours **toute la maison**, sans filtre d'étage. Le **Plan** garde tout ce qu'il faisait (`plan.js`,
+  variante A sans cadre, pastilles, gestes) et **son propre segment d'étages** (à partir de deux étages, un étage à la
+  fois, jamais « Tous ») ; il s'ouvre sur l'étage vu en dernier, sinon le premier étage garni.
+- **Réglages gardés sur l'appareil**, dans une seule clé `localStorage` **`ostal.vue`** :
+  `{ vue: "liste" | "plan", grouper, tri, dernierEtage }` (`affichage.js`, essayé par `affichage.test.mjs`) ; une valeur
+  illisible reprend sa valeur par défaut. La clé `ostal.rooms` (ordre personnel des pièces) ne change pas ; un appareil
+  qui en avait déjà une démarre sur le tri « Mon ordre ».
+- **Anciennes adresses** : `#plan` (signet, écran d'accueil, ancien lien) ouvre **Maison › Plan**, au démarrage comme
+  en cours de route (`hashchange`), puis l'adresse redevient celle de l'app.
+- **Menu Affichage** (planches `D-Affichage`, `D-Maison-groupee`) : un bouton « Affichage » dans la barre de la Liste
+  (caché sur le Plan) ouvre une feuille (rayon `radius.sheet`, « OK » pour fermer) : interrupteur **« Grouper par
+  étage »** (éteint par défaut), **« Trier les pièces »** (Ordre du plan · Mon ordre · Nom (A → Z)), lien **« Modifier
+  mon ordre… »** et la phrase « Ces réglages restent sur cet appareil. ». Le lien « Modifier l'ordre des pièces » de
+  fin de liste est retiré : on passe par ce menu.
+- **Liste groupée** : un titre d'étage « Rez-de-chaussée · 3 pièces » au-dessus de ses cartes ; « Sans pièce » et les
+  ponts vont à la fin sous **« Autres »**.
+- **Mon ordre** : le mode à poignées existant (glisser, flèches au clavier, « Terminé »). Groupé, une pièce se déplace
+  **dans son étage seulement**, une liste par étage, sans changer la place absolue des pièces des autres étages dans
+  `ostal.rooms` ; une pièce nouvelle va à la fin de son étage. Annonce : « Salon, position 2 sur 3, Rez-de-chaussée ».
+  Choisir **Nom** n'efface pas Mon ordre. Logique pure dans `affichage.js` (`arrange`, `mergeOrder`, `moveInFloor`,
+  `orderToSave`, `movedText`), essayée par `affichage.test.mjs` sur la fixture
+  `crates/server/web/fixtures/maison-groupes.json` (à reprendre plus tard par un test Rust).
+- **Grands écrans** (planches `D-Tablette-Maison`, `D-Bureau-Maison`) : deux seuils écrits en dur, 768 et 1200 px,
+  commentés en fin d'`app.css`, et une seule constante JS `BREAKPOINTS` (`app.js`) pour `matchMedia`.
+  - **Téléphone** (< 768) : rien ne change.
+  - **Tablette** (768 à 1199) : barre d'outils en une ligne (Liste · Plan, puis le segment d'étages du Plan ou
+    « Affichage » avec son libellé) ; menu Affichage **ancré** sous son bouton (340 px, voile transparent, ni poignée
+    ni glissement) ; cartes de pièce en **2 colonnes** ; barre d'onglets compacte (pictogramme et libellé côte à côte).
+  - **Bureau** (≥ 1200) : onglets **soulignés en haut** (42 px, avec le mode et « ⋯ »), plus de barre du bas ; titre de
+    26 px qui ne se replie pas ; **une carte par pièce en grille** (3 colonnes au plus) ; non groupé, une petite note
+    d'étage à côté du nom de la pièce ; la **fiche d'un appareil** devient un **panneau de 360 px à droite**, non modal
+    (pas de voile, l'app reste utilisable, Tab en sort, Échap le ferme ; changer d'onglet le ferme) et le contenu, Plan
+    compris, se resserre à côté. Températures et Caméras passent de 1000 à 1200 px (caméras : 3 colonnes au plus).
+  - Le segment d'étages du Plan est rangé dans la barre d'outils de Maison (`plan.js`, `ctx.floorsHost`) ; sur
+    téléphone il garde sa propre ligne sous Liste · Plan.
+- Rayons : `design/tokens.json` a maintenant `radius.group` (12) et `radius.sheet` (20) ; `--web-radius-group` et
+  `--web-radius-sheet` d'`app.css` les reprennent (rendu inchangé).
+
 ## Refonte iPhone : la coquille (lot 1, préversion)
 
 Maquettes : `docs/refonte-mobile/canvas` (`Mob-*`), cotes dans `docs/refonte-mobile/GABARIT-MOBILE.md`,
@@ -11,7 +55,7 @@ Caméras, Événements et Plan (lot 3).
   22, Body 17, Subheadline 15, Footnote 13, Caption 12). Seul le libellé d'onglet reste à 10 px. Cibles de
   44 pt au moins, zones sûres `env(safe-area-inset-*)`, thèmes clair et sombre par `prefers-color-scheme`
   (le voile des feuilles est tiré des jetons).
-- **Quatre onglets** : Maison · Températures · Caméras · Plan (libellés entiers, 49 pt + zone sûre). « Mode »
+- **Trois onglets** depuis le 8/12 (voir plus haut ; avant : quatre, avec Plan) : Maison · Températures · Caméras (libellés entiers, 49 pt + zone sûre). « Mode »
   n'est plus un onglet. Un second toucher sur l'onglet actif remonte en haut ; chaque onglet garde son
   défilement. Pas d'adresse par onglet pour l'instant (`#evenement=` d'une notification et le retour du plein
   écran caméra n'y sont pas mêlés).
@@ -141,7 +185,7 @@ pas de framework, pas de nouvelle dépendance Rust.
   le coin de sa section), listes de Réglages, d'Événements et du choix du téléphone, ligne d'alerte, bouton principal
   et secondaire, champs (10), vignettes de caméra, liste de Températures, boutons et rangées de fin d'une feuille,
   toast, bandeaux. La barre d'onglets, l'en-tête, les graphiques et le plan (sans cadre) restent bord à bord.
-- **Ordre des pièces** (Maison) : le lien « Modifier l'ordre des pièces » ouvre un mode à poignées (`tiles.js` :
+- **Ordre des pièces** (Maison) : « Modifier mon ordre… » (menu Affichage, depuis le 8/12) ouvre un mode à poignées (`tiles.js` :
   `applyRoomOrder`, `moveItem`, `differsFromPlan`). L'ordre est gardé sur l'appareil (`localStorage`, clé
   `ostal.rooms`, identifiants « étage/pièce ») ; sans clé, l'ordre du plan s'applique ; « Rétablir l'ordre du plan »
   supprime la clé. L'app de bureau garde l'ordre du plan.
@@ -225,7 +269,7 @@ pas de framework, pas de nouvelle dépendance Rust.
   du serveur vers la caméra : connexion, attente d'une image clé, fermeture après 5 s. Une caméra
   qui a un flux réduit mais dont la vignette dépasse les 4 flux en subit autant. Elle est évitée si la
   caméra est déjà regardée (la capture se joint au flux ouvert) ou testée.
-- **Plan** (lecture seule, lot 3) : `plan.js`. Le plan et les pièces arrivent déjà aux clients : dans le
+- **Plan** (lecture seule, lot 3 ; depuis le 8/12, la vue « Plan » de Maison) : `plan.js`. Le plan et les pièces arrivent déjà aux clients : dans le
   `snapshot` du WebSocket (`plan`) puis `plan_changed` (voir [protocole](protocole.md)), donc **aucune
   route de plus**. Le plan est **sans cadre** sous le titre (il prend toute la hauteur libre, rotation et iPad
   compris ; ni boîte autour, ni boîte dans la boîte) ; sur téléphone il s'ajuste à la largeur avec une **marge de
@@ -360,7 +404,7 @@ bloc (`req.headers = headers`) : Scriptable ignore une clé ajoutée après coup
 ## Fichiers
 
 Sources : `crates/server/web/` (`index.html`, `app.css`, `app.js` et ses modules `api.js`,
-`tiles.js`, `icons.js`, `charts.js`, `temps.js`, `cameras.js`, `plan.js`, `mode.js`, `push.js`, `widgets.js`, `sw.js`, `manifest.webmanifest`, icônes PNG
+`tiles.js`, `icons.js`, `charts.js`, `temps.js`, `cameras.js`, `plan.js`, `affichage.js`, `mode.js`, `push.js`, `widgets.js`, `sw.js`, `manifest.webmanifest`, icônes PNG
 192 et 512, et `raccourcis/ostal.js`, le modèle du script du widget, rempli par le serveur). Les **tokens** ne sont pas recopiés : `design/tokens.css` est intégré tel quel
 (`/app/tokens.css`), et un test vérifie que le fichier servi est celui du dépôt.
 

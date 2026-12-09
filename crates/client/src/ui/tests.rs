@@ -62,11 +62,14 @@ impl Fixture {
     fn new() -> Fixture {
         // Le moteur réseau n'a aucune session (fichier de connexion inexistant, dossier
         // temporaire) : il ne contacte personne. Les événements viennent de `tx`.
+        // Un dossier par essai (les réglages de Maison y sont écrits : jamais partagés).
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let path = std::env::temp_dir()
             .join(format!(
-                "mhd-ui-test-{}-{}",
+                "mhd-ui-test-{}-{}-{}",
                 std::process::id(),
-                now_unix() as u64
+                now_unix() as u64,
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             ))
             .join("connexion.json");
         let (backend, _backend_events) =
@@ -382,7 +385,7 @@ fn history_is_read_on_demand_filled_live_and_errors_are_shown() {
     };
     f.connect(snapshot(1, vec![view(node(1, "Salon", caps), vec![])]));
     // Le plan est l'onglet d'ouverture : l'historique se lit quand l'onglet Appareils est ouvert.
-    f.app.view = View::Devices;
+    f.app.view = View::Maison;
     f.app.selected = Some(1); // un clic sur la ligne
                               // Aucune lecture avant qu'une fiche ne la demande.
     assert!(f.app.series.is_empty());
@@ -1038,7 +1041,7 @@ fn a_plan_without_floors_never_reaches_the_drawing_code() {
     // Dessin réel du plan, sans fenêtre : ne panique pas.
     let ctx = egui::Context::default();
     ctx.run_ui(egui::RawInput::default(), |ui| {
-        let _ = f.app.plan.show(ui, &f.app.model);
+        let _ = f.app.plan.show(ui, &f.app.model, |_| {});
     })
     .textures_delta
     .clear();
@@ -1046,7 +1049,7 @@ fn a_plan_without_floors_never_reaches_the_drawing_code() {
     f.app.plan.force_no_floor();
     ctx.run_ui(egui::RawInput::default(), |ui| {
         assert!(matches!(
-            f.app.plan.show(ui, &f.app.model),
+            f.app.plan.show(ui, &f.app.model, |_| {}),
             plan::PlanAction::None
         ));
     })
@@ -1357,7 +1360,7 @@ fn a_pending_draft_shows_in_the_top_bar_and_can_be_dropped() {
     let mut f = Fixture::new();
     f.connect(snapshot(1, vec![]));
     assert!(f.app.sync_alerts().is_empty());
-    f.app.view = View::Devices;
+    f.app.view = View::Maison;
     f.app.rules.add_webhook_rule("");
     let alerts = f.app.sync_alerts();
     assert_eq!(alerts.len(), 1, "{alerts:?}");
@@ -1386,7 +1389,7 @@ fn a_pending_draft_shows_in_the_top_bar_and_can_be_dropped() {
     assert_eq!(alerts.len(), 1, "{alerts:?}");
     assert_eq!(
         (alerts[0].view, alerts[0].label.as_str()),
-        (View::Plan, "⚠ Plan modifié ailleurs")
+        (View::Maison, "⚠ Plan modifié ailleurs")
     );
     assert!(f.app.plan.revert_to_server());
     assert_eq!(f.app.plan.show_name(), "Étage d'un autre");
@@ -1397,7 +1400,7 @@ fn a_pending_draft_shows_in_the_top_bar_and_can_be_dropped() {
     disconnect(&mut f);
     let alerts = f.app.sync_alerts();
     assert!(
-        alerts.iter().any(|a| a.view == View::Plan
+        alerts.iter().any(|a| a.view == View::Maison
             && a.label == "⚠ Plan non enregistré"
             && a.detail.contains("coupée")),
         "{alerts:?}"
@@ -1483,8 +1486,7 @@ fn the_draft_widgets_draw_without_a_window() {
     };
     let ctx = egui::Context::default();
     for view in [
-        View::Devices,
-        View::Plan,
+        View::Maison,
         View::Rules,
         View::Temperatures,
         View::Cameras,
@@ -1494,8 +1496,13 @@ fn the_draft_widgets_draw_without_a_window() {
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             f.app.chrome(ui);
             match view {
-                View::Plan => {
-                    let _ = f.app.plan.show(ui, &f.app.model);
+                View::Maison => {
+                    // La Liste, puis le Plan.
+                    let layout = devices::groups(&f.app.model.devices, f.app.plan.plan());
+                    f.app.maison_page(ui, &layout);
+                    f.app.affichage.vue = Vue::Plan;
+                    f.app.maison_page(ui, &layout);
+                    f.app.affichage.vue = Vue::Liste;
                 }
                 View::Rules => {
                     let _ = f
@@ -1506,7 +1513,6 @@ fn the_draft_widgets_draw_without_a_window() {
                 View::Temperatures => f.app.temperatures_page(ui),
                 View::Cameras => cameras::show(ui, &f.app.model, f.app.plan.plan()),
                 View::Connections => f.app.connections_page(ui),
-                View::Devices => {}
             }
             f.app.close_prompt_window(&ui.ctx().clone());
         });
@@ -1836,7 +1842,7 @@ fn entering_the_plan_edit_mode_closes_the_detail() {
         ..Default::default()
     };
     f.connect(snapshot(1, vec![view(node(1, "Salon", caps), vec![])]));
-    f.app.view = View::Plan;
+    f.app.show_plan();
     f.app.selected = Some(1);
     f.app.device_edit = Some(customize::DeviceEdit::from_info(
         &f.app.model.devices[&1].info,
@@ -1934,7 +1940,7 @@ fn clicking_a_shutter_tile_opens_or_closes_it_and_shows_the_movement() {
 #[test]
 fn a_tile_detail_request_opens_the_window_and_the_usual_rules_close_it() {
     let mut f = lamp_and_shutter_fixture();
-    f.app.view = View::Devices;
+    f.app.view = View::Maison;
     f.app.apply_tiles(devices::Outcome {
         detail: Some(1),
         ..Default::default()
@@ -1949,7 +1955,7 @@ fn a_tile_detail_request_opens_the_window_and_the_usual_rules_close_it() {
     assert_eq!(f.app.selected, None);
 }
 
-/// Une image de `width` px de large : le panneau de détail à droite (ou plein cadre si étroit).
+/// Une image de `width` px de large : la Liste, la fiche à droite (ou en feuille si étroit).
 fn detail_frame(f: &mut Fixture, ctx: &egui::Context, width: f32, events: Vec<egui::Event>) {
     let layout = devices::groups(&f.app.model.devices, f.app.plan.plan());
     let input = egui::RawInput {
@@ -1962,18 +1968,8 @@ fn detail_frame(f: &mut Fixture, ctx: &egui::Context, width: f32, events: Vec<eg
     };
     let mut out = ctx.run_ui(input, |ui| {
         f.app.detail_panel(ui, &layout);
-        egui::CentralPanel::default().show(ui, |ui| {
-            if !f.app.detail_full(ui, &layout) {
-                let out = devices::show(
-                    ui,
-                    &f.app.model.devices,
-                    &layout,
-                    &f.app.expect,
-                    f.app.selected,
-                );
-                f.app.apply_tiles(out);
-            }
-        });
+        egui::CentralPanel::default().show(ui, |ui| f.app.maison_page(ui, &layout));
+        f.app.detail_sheet(ui, &layout);
     });
     out.textures_delta.clear();
 }
@@ -2025,7 +2021,7 @@ fn the_detail_panel_closes_when_its_device_disappears() {
 }
 
 #[test]
-fn a_narrow_window_shows_the_detail_in_place_of_the_grid() {
+fn a_narrow_window_shows_the_detail_in_a_sheet() {
     let mut f = lamp_and_shutter_fixture();
     let ctx = egui::Context::default();
     f.app.selected = Some(1);
@@ -2040,16 +2036,16 @@ fn a_narrow_window_shows_the_detail_in_place_of_the_grid() {
     };
     let mut drawn = false;
     let mut out = ctx.run_ui(input(narrow), |ui| {
-        egui::CentralPanel::default().show(ui, |ui| drawn = f.app.detail_full(ui, &layout));
+        drawn = f.app.detail_sheet(ui, &layout);
     });
     out.textures_delta.clear();
-    assert!(drawn, "étroit : le détail remplace la grille");
+    assert!(drawn, "étroit : la fiche s'ouvre en feuille");
     let mut drawn = true;
     let mut out = ctx.run_ui(input(1200.0), |ui| {
-        egui::CentralPanel::default().show(ui, |ui| drawn = f.app.detail_full(ui, &layout));
+        drawn = f.app.detail_sheet(ui, &layout);
     });
     out.textures_delta.clear();
-    assert!(!drawn, "large : la grille reste, le détail est à côté");
+    assert!(!drawn, "large : pas de feuille, la fiche est à côté");
     // Étroit aussi, Échap ferme.
     detail_frame(&mut f, &ctx, narrow, vec![escape_event()]);
     assert_eq!(f.app.selected, None);
@@ -2552,20 +2548,64 @@ fn a_command_error_stays_and_can_be_retried() {
     assert!(f.app.error_retry.is_none());
 }
 
-/// Les onglets, dans l'ordre de la maquette ; Règles s'appelle Automatisations.
+/// Les onglets, comme l'app web : Maison · Températures · Caméras (le Plan est dans Maison, les
+/// Automatisations dans le menu Présentation).
 #[test]
-fn the_tabs_follow_the_mockup_order() {
+fn the_tabs_follow_the_web_app() {
     let titles: Vec<_> = View::ALL.iter().map(|v| v.title()).collect();
+    assert_eq!(titles, ["Maison", "Températures", "Caméras"]);
+    assert_eq!(View::Rules.title(), "Automatisations");
+}
+
+/// ⌘1 Maison, ⌘2 Maison › Plan (puis bascule Liste · Plan), ⌘3 Températures, ⌘4 Caméras,
+/// ⌥⌘A Automatisations ; Liste ou Plan est retenu sur ce Mac.
+#[test]
+fn shortcuts_follow_the_presentation_menu_and_the_view_is_kept() {
+    use native_menu::Place;
+    let mut f = lamp_and_shutter_fixture();
+    f.app.go(Place::Temperatures);
+    assert_eq!(f.app.view, View::Temperatures);
+    f.app.go(Place::Plan);
+    assert!(f.app.on_plan(), "⌘2 depuis un autre onglet : Maison › Plan");
+    f.app.go(Place::Plan);
     assert_eq!(
-        titles,
-        [
-            "Appareils",
-            "Plan",
-            "Températures",
-            "Caméras",
-            "Automatisations"
-        ]
+        (f.app.view, f.app.affichage.vue),
+        (View::Maison, Vue::Liste),
+        "⌘2 sur Maison : bascule"
     );
+    f.app.go(Place::Cameras);
+    assert_eq!(f.app.view, View::Cameras);
+    f.app.go(Place::Rules);
+    assert_eq!(f.app.view, View::Rules);
+    f.app.go(Place::Maison);
+    assert_eq!(f.app.view, View::Maison);
+    // Le choix est écrit sur ce Mac (fichier à côté du fichier de connexion, dossier temporaire).
+    f.app.set_maison_vue(Vue::Plan);
+    assert_eq!(f.app.backend.load_affichage().vue, Vue::Plan);
+    // Sans liaison : rien ne bouge.
+    disconnect(&mut f);
+    f.app.go(Place::Temperatures);
+    assert_eq!(f.app.view, View::Maison);
+}
+
+/// Menu Affichage : grouper par étage et Mon ordre changent la Liste et sont retenus sur ce Mac.
+#[test]
+fn the_list_is_drawn_grouped_and_sorted_and_settings_are_kept() {
+    let mut f = lamp_and_shutter_fixture();
+    let ctx = egui::Context::default();
+    f.app.set_affichage(|a| {
+        a.grouper = true;
+        a.tri = Tri::Nom;
+    });
+    detail_frame(&mut f, &ctx, 1280.0, vec![]);
+    detail_frame(&mut f, &ctx, 700.0, vec![]);
+    let kept = f.app.backend.load_affichage();
+    assert!(kept.grouper);
+    assert_eq!(kept.tri, Tri::Nom);
+    // Le mode Modifier mon ordre se dessine, et « Terminé » n'est pas cliqué tout seul.
+    f.app.room_edit = Some(maison::RoomEdit::default());
+    detail_frame(&mut f, &ctx, 1280.0, vec![]);
+    assert!(f.app.room_edit.is_some());
 }
 
 /// Après « Changer de serveur », l'écran de connexion propose de revenir au serveur quitté ;
