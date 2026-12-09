@@ -1,0 +1,212 @@
+# Reconnaissance des visages de la maison (spécification)
+
+[← Retour au README](../README.md) · [Détection](detection.md) · [Présence](comptes-presence.md) · [Notifications](notifications.md) · [Automatisations](automatisations.md) · [Données](donnees.md)
+
+**Statut : proposition, rien n'est écrit.** Cible : version 2.2 (après la 2.1.0). Rédigée le
+9/12/2026 à partir de la discussion avec Hamdi.
+
+## Le but
+
+Aujourd'hui, toute personne vue par une caméra en **Surveillance** fait un événement « Personne »,
+et donc une alerte, même quand c'est Hamdi ou Anna qui rentre. Le but : **reconnaître les visages
+des gens de la maison**, les rattacher à leur compte, et ne plus alerter pour eux.
+
+- Le serveur apprend seul à **regrouper** les photos d'une même personne ; on lui dit qui c'est **une
+  fois**, depuis l'app.
+- Un événement dit **qui** : « Personne · Anna » au lieu de « Personne ».
+- Un visage connu ne déclenche pas d'alerte (sauf exceptions plus bas) ; un inconnu, si.
+
+## Ce que ça ne fait pas
+
+- **Rien ne sort du Mac** : ni image de visage, ni signature, ni nom. Aucun service en ligne.
+- **Pas d'identification d'inconnus** : un visage non nommé reste « Inconnu », jamais rapproché
+  d'une base extérieure.
+- **Pas une clé** : un visage reconnu n'ouvre rien, ne désarme rien et **ne coupe jamais une alerte
+  en mode Absent ou Vacances** (une photo tenue devant la caméra pourrait tromper le modèle).
+- **Pas de suivi** : pas de « où était Anna à 15 h » ni de journal de passages par personne au-delà
+  des événements, qui gardent leur rétention actuelle (7 jours).
+
+## Principes
+
+1. **Éteint par défaut.** Un interrupteur « Reconnaître les visages de la maison », **seulement sur
+   le Mac** dans Ostal Server (comme la box : l'API refuse de l'allumer).
+2. **Consentement de chacun.** Une personne n'est reconnue que si **son compte** l'a accepté (case
+   « M'enregistrer pour la reconnaissance » dans Mon compte). Sans elle, ses visages restent
+   « Inconnu » et ne peuvent pas lui être rattachés. Le visage est une donnée biométrique : Anna doit
+   pouvoir dire non, et tout effacer seule.
+3. **Effaçable.** « Oublier mon visage » efface tout de suite toutes les signatures et vignettes de
+   la personne. Éteindre l'interrupteur propose d'effacer tout le dossier.
+4. **Dans le doute, alerte.** Un visage trop petit, flou, de profil, ou un score sous le seuil, compte
+   comme « Inconnu ».
+5. **Aucune nouvelle crate.** On réutilise ONNX Runtime (CoreML), déjà embarqué pour la
+   [détection](detection.md), avec deux petits modèles de plus.
+
+## Comment ça marche
+
+Pour chaque événement « Personne » (sur la capture, puis sur quelques images du passage) :
+
+1. **Trouver le visage** dans la boîte de la personne : **YuNet** (détecteur de visages, 5 repères :
+   yeux, nez, coins de la bouche).
+2. **Vérifier la qualité** : visage d'au moins 64 px de haut, de face (écart des yeux / repères),
+   net (variance du laplacien). Sinon : pas de visage exploitable, l'événement reste « Personne ».
+3. **Redresser et recadrer** à 112 × 112 à partir des repères (alignement standard).
+4. **Calculer la signature** : **SFace**, un vecteur de 128 nombres, normalisé.
+5. **Comparer** aux signatures connues (similarité cosinus) : la meilleure personne au-dessus du
+   seuil gagne ; sinon « Inconnu ».
+6. **Ranger** la signature : chez la personne reconnue, ou dans un groupe d'inconnus.
+
+Un passage peut donner plusieurs visages : on garde le meilleur score par personne ; l'événement
+liste toutes les personnes vues (« Hamdi, Inconnu »).
+
+### Modèles
+
+| Rôle | Modèle | Taille | Licence | Source |
+|---|---|---|---|---|
+| Trouver le visage | YuNet (`face_detection_yunet_2023mar.onnx`) | ~230 Ko | MIT | OpenCV Zoo |
+| Signature | SFace (`face_recognition_sface_2021dec.onnx`) | ~37 Mo | Apache-2.0 | OpenCV Zoo |
+
+- **Pas d'InsightFace** (ArcFace, SCRFD, buffalo) : leurs poids pré-entraînés sont réservés à la
+  recherche non commerciale.
+- Comme YOLOX : téléchargés par `scripts/fetch-detection-assets.sh`, **empreintes SHA-256
+  épinglées**, licences copiées dans l'app. **Le premier téléchargement demande l'accord d'Hamdi**
+  (règle du dépôt).
+- À vérifier au premier lot : que les deux modèles passent par CoreML (sinon processeur : SFace fait
+  ~10 ms par visage sur un Mac récent, acceptable).
+
+### Seuils
+
+- Similarité cosinus SFace : **0,363** est le seuil publié pour « même personne » ; on part plus
+  strict (**0,45**) et on règle sur nos propres images (lot 1).
+- **Nuit (infrarouge, image grise)** : les signatures sont moins fiables. Seuil plus strict de nuit
+  (**0,55** de départ) et, si besoin, des signatures « nuit » séparées par personne.
+- Le seuil se règle dans Ostal Server (curseur « Plus prudent · Plus tolérant »), jamais à distance.
+
+## Apprendre sans entraînement
+
+Il n'y a pas d'entraînement au sens strict : on accumule des signatures.
+
+1. **Regroupement automatique.** Les visages inconnus se regroupent entre eux (regroupement par
+   proximité : un visage rejoint le groupe dont le centre est assez proche, sinon en ouvre un).
+   L'app montre « Inconnu 1 · 14 photos », « Inconnu 2 · 3 photos », avec des vignettes.
+2. **Nommer.** Sur un groupe : « C'est… » → choisir un **compte** de la maison (Hamdi, Anna). Seuls
+   les comptes qui ont donné leur accord sont proposés. Tout le groupe passe à cette personne.
+3. **Corriger.** Sur une vignette ou sur un événement : « Ce n'est pas Anna » (la signature sort de sa
+   fiche et retourne aux inconnus), « C'est Hamdi » (elle entre dans la sienne).
+4. **Fusionner / séparer** deux groupes d'inconnus.
+5. **Ignorer** un groupe (« Ne pas me le proposer ») : affiches, télévision, photo au mur.
+6. **Garder la fiche propre.** Au plus 50 signatures par personne (jour et nuit), les plus variées ;
+   au-delà, la plus redondante est retirée. Les groupes d'inconnus suivent la rétention des événements
+   (7 jours) ; un groupe nommé est gardé.
+
+On peut aussi **inscrire** quelqu'un exprès : « Ajouter des photos » depuis l'app (3 à 5 photos de
+face, prises sur place ou choisies dans les événements), utile pour démarrer sans attendre les passages.
+
+## Ce que ça change
+
+### Événements
+
+- Un champ `faces` sur l'événement : `[{ "person": "<id de compte>" | null, "score": 0.62 }]`.
+  `null` = inconnu. Pas de signature dans l'événement.
+- Titre : « Personne · Anna », « Personnes · Hamdi, Inconnu », ou « Personne » sans visage exploitable.
+- Le visage reconnu s'ajoute **après coup** (l'analyse se fait à la fin du passage, comme la
+  description) : l'événement « en cours » reste « Personne ».
+
+### Alertes et notifications
+
+Nouvelle règle par défaut pour les **détections caméra** :
+
+| Mode | Personne reconnue (toutes les personnes vues) | Inconnu ou pas de visage |
+|---|---|---|
+| Présent, Nuit | **pas de notification** | notification, comme aujourd'hui |
+| Absent, Vacances | **notification quand même**, avec le nom (« Personne · Anna ») | notification |
+
+- Le choix « Ne pas me prévenir pour les gens de la maison » se règle **par personne** dans
+  Notifications (coché par défaut en Présent et Nuit).
+- Si une description est attendue, la notification part toujours avec elle ; le nom n'est jamais
+  envoyé à l'API Anthropic (seule l'image part, comme aujourd'hui).
+
+### Automatisations
+
+- Le déclencheur « une caméra détecte une personne » gagne un filtre : **quelqu'un d'inconnu**,
+  **quelqu'un de la maison**, ou **une personne précise** (Anna).
+- Nouvelle variable `{qui}` : « Anna », « Inconnu ».
+
+### Présence
+
+Option (éteinte au départ) : « Une caméra qui reconnaît quelqu'un compte comme sa présence ». Elle
+peut faire passer une personne « à la maison » (jamais « partie »). À garder séparée tant que la
+reconnaissance n'a pas fait ses preuves.
+
+## Interface
+
+- **App web et bureau** : Réglages › **Visages** (groupes d'inconnus, personnes, « C'est… »,
+  « Ce n'est pas… », fusionner, ignorer, effacer). Sur la fiche d'un événement : le nom sous la
+  vignette et les boutons de correction.
+- **Mon compte** : « M'enregistrer pour la reconnaissance » et « Oublier mon visage ».
+- **Ostal Server (Mac)** : l'interrupteur général, le seuil, l'état du moteur (« visages : prêt,
+  CoreML »), « Tout effacer ».
+- Droit : nommer et corriger demandent le droit **caméras** ; chacun peut toujours effacer **son**
+  visage.
+
+## Données
+
+| Fichier | Contenu |
+|---|---|
+| `serveur/visages/reglages.json` | interrupteur, seuils, option présence ; 0600 |
+| `serveur/visages/personnes/<compte>.bin` | signatures de la personne (128 nombres chacune, jour / nuit), 0600 |
+| `serveur/visages/vignettes/<id>.jpg` | une petite vignette (112 × 112) par signature gardée, pour l'app ; 0600 |
+| `serveur/visages/inconnus.json` | groupes d'inconnus (centres, ids des signatures, événements d'origine) ; suit la rétention des événements |
+
+- Comme le reste de `serveur/` : **propre à ce Mac, jamais dans la sauvegarde `.ostal`**, jamais
+  dans les journaux (ni signature, ni score par personne au-delà du niveau debug).
+- À ajouter à [Données et confidentialité](donnees.md) et au tableau « ce qui sort du serveur » du
+  README (réponse : rien).
+
+## API (esquisse)
+
+- `GET /api/faces/status` : moteur, interrupteur (lecture seule).
+- `GET /api/faces/groups` · `POST /api/faces/groups/{id}/assign {person}` ·
+  `POST /api/faces/groups/{a}/merge {b}` · `POST /api/faces/groups/{id}/ignore`.
+- `POST /api/faces/{signature}/assign {person|null}` (corriger une vignette).
+- `GET /api/faces/thumb/{id}` (vignette, même contrôle d'accès que les captures d'événement).
+- `POST /api/me/faces/consent {bool}` · `DELETE /api/me/faces` (oublier mon visage).
+- Événement `faces_changed` sur le WebSocket, pour mettre à jour les écrans ouverts.
+
+## Charge machine
+
+Seulement sur les événements « Personne », après le passage : 1 à 5 images, YuNet (~2 ms) puis
+SFace par visage (~10 ms en processeur). Négligeable devant la détection continue. Rien ne tourne
+quand l'interrupteur est éteint.
+
+## Lots
+
+1. **Banc d'essai, sans interface** : outil `faces-essai` (comme `gazpar-essai`) qui passe les
+   captures des 7 derniers jours dans YuNet + SFace et sort des groupes et une matrice de
+   similarité. Sert à choisir les seuils jour / nuit sur nos vraies caméras. Accord d'Hamdi pour
+   télécharger les modèles.
+2. **Serveur** : interrupteur, analyse après passage, groupes, fichiers, API, consentement, effacer.
+3. **App web** : Réglages › Visages, Mon compte, nom sur les événements.
+4. **App de bureau** : même écran, mêmes mots (test de parité avec l'app web).
+5. **Alertes et automatisations** : règle par défaut des notifications, filtre du déclencheur,
+   `{qui}`.
+6. **(Plus tard)** présence par la caméra, signatures « nuit » séparées.
+
+## Questions ouvertes
+
+- Faut-il **garder les vignettes**, ou seulement les signatures (plus discret, mais impossible de
+  revoir ce qui a été appris) ? Proposition : les garder, effaçables.
+- **Invités réguliers** (famille, ménage) sans compte : leur créer un « contact » sans compte, ou
+  seulement « Ignorer » ? Proposition : un contact sans compte, avec le même consentement demandé
+  oralement et une case « La personne a donné son accord ».
+- **Enfants** : même règle de consentement, donné par un parent.
+- Le seuil se règle-t-il **par caméra** (une caméra loin de la porte voit des visages plus petits) ?
+
+## Essais
+
+- Faux visages générés (aucune photo réelle dans le dépôt) : même personne / personnes différentes,
+  jour / infrarouge simulé, visage trop petit, flou, de profil.
+- Un visage reconnu en Absent **notifie quand même** ; en Présent, ne notifie pas.
+- « Oublier mon visage » : plus aucun fichier de la personne, et ses anciens événements repassent à
+  « Personne ».
+- Sauvegarde `.ostal` : ne contient rien de `serveur/visages/`.
+- Interrupteur éteint : aucun modèle chargé, aucun fichier écrit.
