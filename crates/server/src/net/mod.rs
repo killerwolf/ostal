@@ -10,6 +10,7 @@ mod camera_snapshot;
 mod camera_stream;
 mod events;
 mod extensions;
+mod faces;
 mod install;
 mod mcp;
 mod push;

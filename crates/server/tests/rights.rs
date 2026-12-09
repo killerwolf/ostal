@@ -155,6 +155,36 @@ fn gated() -> Vec<Gated> {
             None,
             ControlDevices,
         ),
+        // Reconnaissance des visages : nommer et corriger demandent le droit des événements des
+        // caméras (`ControlDevices`).
+        g(
+            "POST",
+            "/api/faces/groups/{id}/assign",
+            "/api/faces/groups/0123456789abcdef/assign",
+            Some(json!({"person": "abc"})),
+            ControlDevices,
+        ),
+        g(
+            "POST",
+            "/api/faces/groups/{id}/merge",
+            "/api/faces/groups/0123456789abcdef/merge",
+            Some(json!({"b": "fedcba9876543210"})),
+            ControlDevices,
+        ),
+        g(
+            "POST",
+            "/api/faces/groups/{id}/ignore",
+            "/api/faces/groups/0123456789abcdef/ignore",
+            Some(json!({})),
+            ControlDevices,
+        ),
+        g(
+            "POST",
+            "/api/faces/{signature}/assign",
+            "/api/faces/0123456789abcdef/assign",
+            Some(json!({"person": null})),
+            ControlDevices,
+        ),
     ]
 }
 
@@ -269,6 +299,24 @@ const EXEMPT: &[(&str, &str)] = &[
         "choisit son propre téléphone",
     ),
     ("wire::EVENT_SNAPSHOT_PATH", "lecture"),
+    ("wire::FACES_STATUS_PATH", "lecture (interrupteur en lecture seule)"),
+    (
+        "/api/faces/settings",
+        "refusé à tous (403) : l'interrupteur de la reconnaissance des visages se règle dans Ostal Server, sur le Mac",
+    ),
+    (
+        "wire::FACES_GROUPS_PATH",
+        "lecture (groupes, personnes, comptes qui ont accepté ; jamais de signature)",
+    ),
+    ("wire::FACES_THUMB_PATH", "lecture (vignette, comme les captures d'événement)"),
+    (
+        "/api/me/faces/consent",
+        "son propre accord à la reconnaissance : jamais celui d'un autre compte",
+    ),
+    (
+        "/api/me/faces",
+        "« oublier mon visage » : efface seulement les données de son propre compte, toujours permis",
+    ),
     ("wire::EVENT_CLIP_PATH", "lecture"),
     ("wire::CAMERA_STREAM_PATH", "lecture (flux caméra)"),
     ("wire::CAMERA_SNAPSHOT_PATH", "lecture"),

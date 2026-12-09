@@ -1,0 +1,216 @@
+//! La reconnaissance des visages de bout en bout (lot 2, serveur) : un vrai serveur HTTPS dans le
+//! processus, dossier jetable, 127.0.0.1, moteur **factice** et visages factices (aucune photo,
+//! aucun modèle).
+
+mod common;
+#[path = "support/fake_camera.rs"]
+mod fake_camera;
+#[path = "support/in_process.rs"]
+mod in_process;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::json;
+
+use common::Client;
+use ostal_server::faces::fake::{image, FakeEngine};
+use ostal_server::faces::settings::Settings;
+use ostal_server::rights::Capability;
+use protocol::wire::{DetectedClass, DetectionEventView, PROTOCOL_VERSION};
+
+const PASSWORD: &str = "mot-de-passe-jetable-du-test";
+
+fn event(rig: &in_process::Rig, n: u64) -> DetectionEventView {
+    DetectionEventView {
+        id: format!("{}-{}", 1_763_500_000_000 + n, rig.with_sub),
+        camera_id: rig.with_sub,
+        camera_name: "Entrée".into(),
+        classes: vec![DetectedClass::Personne],
+        score: 0.9,
+        start: 1_763_500_000.0 + n as f64,
+        end: 1_763_500_012.0 + n as f64,
+        has_clip: false,
+        clip_s: 0.0,
+        in_progress: false,
+        description: None,
+        niveau: None,
+        faces: Vec::new(),
+    }
+}
+
+#[test]
+fn faces_end_to_end_with_the_fake_engine() {
+    let dir = common::temp_dir("faces");
+    let rig = in_process::start(in_process::Setup {
+        data_dir: &dir,
+        listen: "127.0.0.1:0",
+        password: PASSWORD,
+        camera_addr: "127.0.0.1:0",
+        camera: Default::default(),
+        client_write_timeout: Duration::from_secs(10),
+    });
+    let client = Client::new(rig.server.addr, &rig.fingerprint);
+    let faces = rig.hub.detection().faces();
+    common::runtime().block_on(async {
+        // Sans jeton : tout est refusé.
+        for (method, path) in [
+            ("GET", "/api/faces/status"),
+            ("GET", "/api/faces/groups"),
+            ("GET", "/api/faces/thumb/0123456789abcdef"),
+            ("POST", "/api/me/faces/consent"),
+            ("DELETE", "/api/me/faces"),
+        ] {
+            assert_eq!(client.request(method, path, None, None).await.status, 401, "{path}");
+        }
+        let resp = client
+            .login_as(in_process::USER, PASSWORD, PROTOCOL_VERSION)
+            .await;
+        assert_eq!(resp.status, 200, "{}", resp.text());
+        let token = resp.json()["token"].as_str().unwrap().to_string();
+
+        // Éteinte par défaut ; l'interrupteur est en lecture seule pour l'API.
+        let status = client.get("/api/faces/status", &token).await.json();
+        assert_eq!(status["enabled"], false);
+        assert_eq!(status["available"], false);
+        assert_eq!(status["engine"], "éteinte");
+        for method in ["PUT", "POST"] {
+            let r = client
+                .send_json(method, "/api/faces/settings", &token, &json!({"enabled": true}))
+                .await;
+            assert_eq!((r.status, r.code().as_str()), (403, "forbidden"), "{method}");
+            assert!(r.text().contains("Ostal Server"), "{}", r.text());
+        }
+        assert!(!faces.settings().enabled, "l'API n'a rien changé");
+        assert!(!dir.join("serveur").join("visages").exists(), "rien d'écrit");
+
+        // Allumée sur le Mac, sans moteur réel : « moteur indisponible ».
+        faces
+            .update(Settings {
+                enabled: true,
+                ..Settings::default()
+            })
+            .unwrap();
+        let status = client.get("/api/faces/status", &token).await.json();
+        assert_eq!(status["engine"], "moteur indisponible");
+        assert_eq!(status["available"], false);
+        // Avec le moteur factice : prête.
+        faces.set_engine(Some(Arc::new(FakeEngine)));
+        let status = client.get("/api/faces/status", &token).await.json();
+        assert_eq!(status["available"], true);
+        assert_eq!(status["my_consent"], false);
+
+        // Mon accord : sans lui, je ne suis pas proposé.
+        let mut ws = client.ws(&token, PROTOCOL_VERSION).await.expect("ws");
+        let me = &rig.user_id;
+        let groups = client.get("/api/faces/groups", &token).await.json();
+        assert_eq!(groups["consenting"].as_array().unwrap().len(), 0);
+        let r = client
+            .send_json("POST", "/api/me/faces/consent", &token, &json!({"consent": true}))
+            .await;
+        assert_eq!(r.status, 202, "{}", r.text());
+        let status = client.get("/api/faces/status", &token).await.json();
+        assert_eq!(status["my_consent"], true);
+
+        // Un passage fini : le fil des visages cherche, regroupe, et le dit.
+        let ev = event(&rig, 1);
+        let jpeg = image("7");
+        rig.hub
+            .detection()
+            .store()
+            .save(ev.clone(), Some(&jpeg), None)
+            .unwrap();
+        faces.on_close(&rig.hub, &ev, &jpeg);
+        common::wait_event(&mut ws, "faces_changed", Duration::from_secs(10), |_| true).await;
+        let one = client.get(&format!("/api/events/{}", ev.id), &token).await.json();
+        assert_eq!(one["faces"].as_array().unwrap().len(), 1);
+        assert!(one["faces"][0]["person"].is_null(), "pas encore nommé");
+
+        let groups = client.get("/api/faces/groups", &token).await.json();
+        let list = groups["groups"].as_array().unwrap();
+        assert_eq!(list.len(), 1);
+        let group = list[0]["id"].as_str().unwrap().to_string();
+        let thumb_id = list[0]["thumbs"][0].as_str().unwrap().to_string();
+        assert_eq!(groups["consenting"][0]["person"], me.as_str());
+        // Jamais de signature dans ce qui sort.
+        assert!(!groups.to_string().contains("vec"), "{groups}");
+
+        // La vignette : un JPEG ; identifiant invalide 400, inconnu 404.
+        let thumb = client
+            .get(&format!("/api/faces/thumb/{thumb_id}"), &token)
+            .await;
+        assert_eq!(thumb.status, 200);
+        assert_eq!(thumb.headers["content-type"], "image/jpeg");
+        assert_eq!(&thumb.body[..2], b"\xff\xd8");
+        assert_eq!(client.get("/api/faces/thumb/../../etc", &token).await.status, 404);
+        assert_eq!(client.get("/api/faces/thumb/zz", &token).await.status, 400);
+        assert_eq!(
+            client.get("/api/faces/thumb/0123456789abcdef", &token).await.status,
+            404
+        );
+
+        // Nommer demande le droit ; un compte inconnu ou invalide est refusé.
+        rig.hub.rights().deny(Capability::ControlDevices);
+        let path = format!("/api/faces/groups/{group}/assign");
+        let r = client.send_json("POST", &path, &token, &json!({"person": me})).await;
+        assert_eq!((r.status, r.code().as_str()), (403, "forbidden"));
+        rig.hub.rights().allow_all();
+        let r = client
+            .send_json("POST", &path, &token, &json!({"person": "inconnu"}))
+            .await;
+        assert_eq!(r.status, 404, "{}", r.text());
+        let r = client.send_json("POST", &path, &token, &json!({"person": "../x"})).await;
+        assert_eq!(r.status, 400);
+        let r = client.send_json("POST", &path, &token, &json!({})).await;
+        assert_eq!(r.status, 400, "compte manquant");
+        let r = client.send_json("POST", &path, &token, &json!({"person": me})).await;
+        assert_eq!(r.status, 202, "{}", r.text());
+        let one = client.get(&format!("/api/events/{}", ev.id), &token).await.json();
+        assert_eq!(one["faces"][0]["person"], me.as_str());
+        let status = client.get("/api/faces/status", &token).await.json();
+        assert_eq!(status["my_signatures"], 1);
+        assert_eq!(status["unknown_groups"], 0);
+
+        // Corriger : « ce n'est pas moi » renvoie la signature aux inconnus ; « c'est moi » la reprend.
+        let sig_path = format!("/api/faces/{thumb_id}/assign");
+        let r = client.send_json("POST", &sig_path, &token, &json!({"person": null})).await;
+        assert_eq!(r.status, 202, "{}", r.text());
+        let status = client.get("/api/faces/status", &token).await.json();
+        assert_eq!((status["my_signatures"].as_u64(), status["unknown_groups"].as_u64()), (Some(0), Some(1)));
+        let r = client.send_json("POST", &sig_path, &token, &json!({"person": me})).await;
+        assert_eq!(r.status, 202);
+        // Réunir, ignorer : identifiants vérifiés.
+        let r = client
+            .send_json("POST", "/api/faces/groups/0123456789abcdef/ignore", &token, &json!({}))
+            .await;
+        assert_eq!(r.status, 404);
+        let r = client
+            .send_json("POST", "/api/faces/groups/xyz/merge", &token, &json!({"b": "zz"}))
+            .await;
+        assert_eq!(r.status, 400);
+
+        // Oublier mon visage : toujours permis, même sans le droit « commandes », même éteinte.
+        rig.hub.rights().deny(Capability::ControlDevices);
+        faces.update(Settings::default()).unwrap();
+        let r = client.request("DELETE", "/api/me/faces", Some(&token), None).await;
+        assert_eq!(r.status, 202, "{}", r.text());
+        rig.hub.rights().allow_all();
+        let one = client.get(&format!("/api/events/{}", ev.id), &token).await.json();
+        assert!(one["faces"].as_array().is_none_or(Vec::is_empty), "« Personne »");
+        let status = client.get("/api/faces/status", &token).await.json();
+        assert_eq!(status["my_signatures"], 0);
+        assert_eq!(
+            client.get(&format!("/api/faces/thumb/{thumb_id}"), &token).await.status,
+            404,
+            "plus de vignette"
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(dir.join("serveur/visages/vignettes"))
+            .map(|d| d.flatten().collect())
+            .unwrap_or_default();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        let r = client
+            .send_json("POST", "/api/me/faces/consent", &token, &json!({"consent": false}))
+            .await;
+        assert_eq!(r.status, 202);
+    });
+}
