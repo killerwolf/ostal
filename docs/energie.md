@@ -91,7 +91,12 @@ jamais l'identifiant, le PCE ni le mot de passe.
 ## Connexion et appels
 
 1. `GET https://monespace.grdf.fr/` : redirection vers la page de connexion Okta de
-   `connexion.grdf.fr`, qui porte un `stateToken` (les `-` écrits `\x2D`).
+   `connexion.grdf.fr`, qui porte un `stateToken` (les `-` écrits `\x2D`). Comme pygazpar, on prend
+   la première occurrence qui a une valeur lisible (une `null` ou vide plus haut est sautée) ; la clé
+   et la valeur peuvent aussi être entre guillemets échappés (`\"`, `\x22`, `\u0022`, `&quot;`, d'une
+   configuration écrite dans une chaîne ou un attribut), simples ou sans guillemets, avec des `\`
+   doublés et des `\/` ; en dernier recours un `?stateToken=…` d'une adresse, puis un `stateHandle`
+   de la page. Le cookie `ln` (l'identifiant) n'est posé qu'après cette page, comme pygazpar.
 2. `POST https://connexion.grdf.fr/idp/idx/identify` (`identifier`, `stateHandle`), puis
    `POST …/idp/idx/challenge/answer` (`credentials.passcode`, `stateHandle`).
 3. `success.href` est suivi jusqu'à monespace.grdf.fr, qui pose le cookie de session.
@@ -148,7 +153,12 @@ suivies et le nombre de cookies reçus pour monespace.grdf.fr). Étapes : page d
 `stateToken`, `identify`, `challenge/answer`, `success.href` et redirections, cookie de session, liste des
 PCE, relevés. Jamais de corps de réponse, d'adresse complète, de cookie, de jeton (`stateToken`,
 `stateHandle`), d'identifiant, de mot de passe ni de PCE : les clés qui ressemblent à un PCE ou à une
-donnée sont écrites `<masqué>`.
+donnée sont écrites `<masqué>`. À l'étape `stateToken`, le motif dit pourquoi le jeton manque
+(`absent de la page`, ou `illisible :` valeur à caractère inattendu, valeur vide, sans valeur entre
+guillemets (null ?), mot sans « : ») et la ligne ajoute
+`page : stateToken ×N (formes), stateHandle ×N (formes), repères […]` : le nombre d'occurrences, leurs
+formes et des mots connus présents dans la page (`interactionHandle`, `introspect`, `oktaData`,
+`OktaSignIn`, `captcha`, `<form`, `<noscript`…), en mots fixes, jamais une valeur ni sa longueur.
 
 # La feuille Consommation : un graphique combiné
 
