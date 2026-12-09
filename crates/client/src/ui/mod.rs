@@ -490,7 +490,9 @@ impl MatterApp {
     /// Menu natif : grise les éléments selon la connexion, puis traite les clics reçus. Mêmes
     /// fonctions que l'ancien menu de la fenêtre.
     fn pump_native_menu(&mut self, ctx: &egui::Context) {
-        let state = native_menu::FileMenuState::new(self.connected(), self.session_open());
+        let mode = (self.connected() && self.model.has_mode).then_some(self.model.mode);
+        let state =
+            native_menu::FileMenuState::new(self.connected(), self.session_open()).with_mode(mode);
         let Some(menu) = self.native_menu.as_mut() else {
             return;
         };
@@ -506,6 +508,27 @@ impl MatterApp {
                 continue;
             }
             match command {
+                native_menu::MenuCommand::About => {
+                    let server = match &self.link {
+                        Link::Connected { server_version, .. } => Some(server_version.clone()),
+                        _ => None,
+                    };
+                    let info = native_menu::AboutInfo::current(server.as_deref());
+                    if let Some(menu) = &self.native_menu {
+                        menu.show_about(&info);
+                    }
+                }
+                native_menu::MenuCommand::AddDevice => self.open_add(),
+                native_menu::MenuCommand::CopyAddress => {
+                    if let Link::Connected { server, .. } = &self.link {
+                        ctx.copy_text(server_address(server));
+                    }
+                }
+                native_menu::MenuCommand::SetMode(mode) => {
+                    if mode != self.model.mode {
+                        self.set_mode(mode);
+                    }
+                }
                 native_menu::MenuCommand::Export => self.export_data(),
                 native_menu::MenuCommand::Import => self.import_data(),
                 native_menu::MenuCommand::Connections => {
@@ -3167,12 +3190,24 @@ impl eframe::App for MatterApp {
                 View::Temperatures => self.temperatures_page(ui),
                 View::Connections => self.connections_page(ui),
                 View::Cameras => {
-                    // Les événements à droite, la mosaïque (ou la caméra ouverte) à gauche.
+                    // Les événements à droite, la mosaïque (ou la caméra ouverte) à gauche. Un
+                    // trait les sépare, avec 20 px de chaque côté : rien ne touche le trait.
+                    let p = *theme::palette(ui);
                     egui::Panel::right("events-panel")
                         .resizable(false)
                         .exact_size(360.0)
+                        .show_separator_line(true)
+                        .frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin {
+                            left: EVENTS_GAP,
+                            ..Default::default()
+                        }))
                         .show(ui, |ui| self.events_view.show(ui, &self.model));
-                    cameras::show(ui, &self.model, self.plan.plan());
+                    egui::Frame::new()
+                        .inner_margin(egui::Margin {
+                            right: EVENTS_GAP,
+                            ..Default::default()
+                        })
+                        .show(ui, |ui| cameras::show(ui, &self.model, self.plan.plan()));
                 }
                 View::Rules => {
                     self.rules.cameras = self
@@ -3239,8 +3274,8 @@ impl MatterApp {
     }
 }
 
-/// Au-delà, l'adresse affichée dans la barre du haut est tronquée par « … ».
-const MAX_ADDRESS_CHARS: usize = 48;
+/// L'écart entre la mosaïque des caméras et le trait du panneau Événements, de chaque côté.
+const EVENTS_GAP: i8 = 20;
 
 /// L'adresse à montrer pour un serveur (`Link::Connected::server` : « https://hôte:port#empreinte ») :
 /// sans le schéma ni l'empreinte.
@@ -3250,15 +3285,6 @@ fn server_address(server: &str) -> String {
         .unwrap_or(url)
         .trim_end_matches('/')
         .to_string()
-}
-
-/// Tronque à `max` caractères au plus, « … » compris.
-fn shorten(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        return text.to_string();
-    }
-    let kept: String = text.chars().take(max.saturating_sub(1)).collect();
-    format!("{kept}…")
 }
 
 #[cfg(test)]

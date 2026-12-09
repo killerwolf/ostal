@@ -180,7 +180,8 @@ impl EventsView {
                                 );
                             }
                             if ev.has_clip {
-                                ui.horizontal(|ui| {
+                                // Les deux boutons passent à la ligne s'ils ne tiennent pas.
+                                ui.horizontal_wrapped(|ui| {
                                     if playing_id.as_deref() == Some(ev.id.as_str()) {
                                         if ui.small_button("Fermer le clip").clicked() {
                                             action = Some(Action::Close);

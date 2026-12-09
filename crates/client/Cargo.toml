@@ -57,8 +57,9 @@ zune-core = "0.5"
 # (tirés par eframe et rfd) ; aucune caisse de plus.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSMenu", "NSMenuItem", "NSResponder", "NSPasteboard", "NSEvent", "NSWindow"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSObject"] }
+# Fenêtre À propos : texte enrichi (lien vers le site, centré), coche du menu Mode.
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSMenu", "NSMenuItem", "NSResponder", "NSPasteboard", "NSEvent", "NSWindow", "NSAttributedString", "NSParagraphStyle", "NSText", "NSCell"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSObject", "NSAttributedString", "NSDictionary", "NSRange", "NSURL"] }
 
 [dev-dependencies]
 # Fabrique le JPEG d'essai du décodeur (le serveur utilise la même caisse pour ses images).

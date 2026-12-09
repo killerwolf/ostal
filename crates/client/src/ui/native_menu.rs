@@ -1,5 +1,12 @@
-//! Barre de menus native de macOS (ticket n° 20) : menu de l'application, Fichier, Édition,
+//! Barre de menus native de macOS (ticket n° 20) : menu de l'application, Fichier, Mode,
 //! Présentation et Fenêtre, en haut de l'écran, à la place de la rangée « Fichier » de la fenêtre.
+//!
+//! Pas de menu Édition visible : macOS y ajouterait de lui-même Remplir, Dictée, Emoji et
+//! symboles, Outils d'écriture, inutiles ici. Annuler, Couper, Copier, Coller et Tout
+//! sélectionner restent dans Fichier, cachés, et gardent leurs raccourcis (⌘Z, ⌘X, ⌘C, ⌘V, ⌘A) :
+//! dans les champs d'egui comme dans les fenêtres du système (sélecteur de fichier).
+//!
+//! Mode : les quatre modes de la maison, en un clic, le mode en cours coché.
 //!
 //! Présentation suit la barre d'onglets (planche App-Barre-menus) : Maison ⌘1, Maison › Plan ⌘2
 //! (bascule Liste · Plan quand Maison est ouvert), Températures ⌘3, Caméras ⌘4, puis
@@ -17,6 +24,7 @@
 use std::sync::mpsc;
 
 use eframe::egui;
+use protocol::mode::HomeMode;
 
 /// Commandes du menu Édition, rejouées dans le champ de texte qui a le focus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +65,14 @@ impl Place {
 /// Ce qu'un clic sur la barre de menus demande à l'application.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuCommand {
+    /// À propos d'Ostal : la fenêtre du système, avec la version détaillée.
+    About,
+    /// Ajouter un appareil (⌘N), comme « + Ajouter ».
+    AddDevice,
+    /// Copier l'adresse du serveur, comme dans le menu de la pastille de liaison.
+    CopyAddress,
+    /// Menu Mode : changer le mode de la maison.
+    SetMode(HomeMode),
     Export,
     Import,
     /// Mes connexions : la page des téléphones et ordinateurs où le compte est ouvert.
@@ -70,7 +86,7 @@ pub enum MenuCommand {
     Go(Place),
 }
 
-/// Éléments du menu Fichier utilisables (les autres sont grisés).
+/// Éléments de la barre de menus utilisables (les autres sont grisés).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileMenuState {
     pub export: bool,
@@ -79,12 +95,18 @@ pub struct FileMenuState {
     pub logout: bool,
     /// Le menu Présentation (les vues n'existent que liées au serveur).
     pub views: bool,
+    /// Ajouter un appareil, copier l'adresse : liés au serveur.
+    pub add_device: bool,
+    pub copy_address: bool,
+    /// Le mode en cours, coché dans le menu Mode ; `None` grise le menu (pas de liaison, ou
+    /// serveur sans modes).
+    pub mode: Option<HomeMode>,
 }
 
 impl FileMenuState {
     /// Comme l'ancien menu de la fenêtre : exporter et importer demandent une connexion ;
-    /// « Se déconnecter » existe dès qu'une session est ouverte (pas sur l'écran de connexion,
-    /// où l'ancien menu n'était pas affiché).
+    /// « Changer de serveur » existe dès qu'une session est ouverte (pas sur l'écran de
+    /// connexion, où l'ancien menu n'était pas affiché). Sans mode connu, le menu Mode est grisé.
     pub fn new(connected: bool, session_open: bool) -> Self {
         Self {
             export: connected,
@@ -92,7 +114,16 @@ impl FileMenuState {
             connections: connected,
             logout: session_open,
             views: connected,
+            add_device: connected,
+            copy_address: connected,
+            mode: None,
         }
+    }
+
+    /// Le mode en cours (`None` : menu Mode grisé). Ignoré sans liaison.
+    pub fn with_mode(mut self, mode: Option<HomeMode>) -> Self {
+        self.mode = mode.filter(|_| self.views);
+        self
     }
 
     /// Une commande est-elle permise dans cet état ? (Un clic peut arriver juste après que
@@ -104,9 +135,87 @@ impl FileMenuState {
             MenuCommand::Connections => self.connections,
             MenuCommand::Logout => self.logout,
             MenuCommand::Go(_) => self.views,
-            MenuCommand::Quit | MenuCommand::Edit(_) => true,
+            MenuCommand::AddDevice => self.add_device,
+            MenuCommand::CopyAddress => self.copy_address,
+            MenuCommand::SetMode(_) => self.mode.is_some(),
+            MenuCommand::About | MenuCommand::Quit | MenuCommand::Edit(_) => true,
         }
     }
+}
+
+/// Le site du projet, en bas de la fenêtre À propos.
+pub const WEBSITE: &str = "https://h4md1.fr/ostal/";
+/// L'auteur, dans la fenêtre À propos.
+pub const AUTHOR: &str = "Hamdi LAADHARI";
+
+/// Ce que montre la fenêtre À propos.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AboutInfo {
+    /// « 2.1.0-rc.9 » : la version complète, pré-version comprise (le système écrit « Version »
+    /// devant).
+    pub version: String,
+    /// Entre parenthèses après la version : le commit de la compilation, ou « compilation
+    /// locale ».
+    pub build: String,
+    /// « © Hamdi LAADHARI · Licence MIT ».
+    pub copyright: String,
+    /// Les lignes du texte du bas ; la dernière est le lien vers le site.
+    pub credits: Vec<String>,
+}
+
+impl AboutInfo {
+    /// `tag` : la version du tag de publication (`OSTAL_VERSION`, « 2.1.0-rc.9 »), absente d'une
+    /// compilation locale ; `crate_version` : celle de Cargo.toml ; `commit` : le commit compilé
+    /// (`GITHUB_SHA` sur GitHub) ; `server` : la version du serveur relié, s'il l'est.
+    pub fn new(
+        tag: Option<&str>,
+        crate_version: &str,
+        commit: Option<&str>,
+        server: Option<&str>,
+    ) -> Self {
+        let version = tag
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(|t| t.trim_start_matches('v'))
+            .unwrap_or(crate_version)
+            .to_string();
+        let build = match commit.map(str::trim).filter(|c| !c.is_empty()) {
+            Some(c) => format!("commit {}", c.chars().take(7).collect::<String>()),
+            None => "compilation locale".into(),
+        };
+        let server_line = match server {
+            Some(v) => format!("Serveur relié : version {v}"),
+            None => "Aucun serveur relié".into(),
+        };
+        Self {
+            version,
+            build,
+            copyright: format!("© {AUTHOR} · Licence MIT"),
+            credits: vec![
+                format!("Conçu et développé par {AUTHOR}"),
+                server_line,
+                WEBSITE
+                    .trim_start_matches("https://")
+                    .trim_end_matches('/')
+                    .into(),
+            ],
+        }
+    }
+
+    /// Celle de cette compilation.
+    pub fn current(server: Option<&str>) -> Self {
+        Self::new(
+            option_env!("OSTAL_VERSION"),
+            env!("CARGO_PKG_VERSION"),
+            option_env!("GITHUB_SHA"),
+            server,
+        )
+    }
+}
+
+/// Le menu Mode : les quatre modes, dans l'ordre du sélecteur.
+pub fn mode_titles() -> Vec<&'static str> {
+    HomeMode::ALL.iter().map(|m| m.label()).collect()
 }
 
 /// La ligne du menu Fichier qui dit qui est connecté : « Compte : famille ».
@@ -180,7 +289,15 @@ impl NativeMenu {
         self.rx.try_recv().ok()
     }
 
-    /// Grise ou dégrise les éléments du menu Fichier (rien si l'état n'a pas changé).
+    /// Ouvre la fenêtre À propos du système, avec la version détaillée et le lien vers le site.
+    pub fn show_about(&self, info: &AboutInfo) {
+        #[cfg(target_os = "macos")]
+        appkit::show_about(info);
+        #[cfg(not(target_os = "macos"))]
+        let _ = info;
+    }
+
+    /// Grise ou dégrise les éléments de la barre, coche le mode (rien si l'état n'a pas changé).
     pub fn set_state(&mut self, state: FileMenuState) {
         if self.last_state == Some(state) {
             return;
@@ -223,12 +340,17 @@ mod appkit {
     use objc2::runtime::{AnyObject, NSObjectProtocol, Sel};
     use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
     use objc2_app_kit::{
-        NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem, NSPasteboard,
-        NSPasteboardTypeString,
+        NSAboutPanelOptionApplicationVersion, NSAboutPanelOptionCredits, NSAboutPanelOptionKey,
+        NSAboutPanelOptionVersion, NSApplication, NSControlStateValueOff, NSControlStateValueOn,
+        NSEventModifierFlags, NSLinkAttributeName, NSMenu, NSMenuItem, NSMutableParagraphStyle,
+        NSParagraphStyleAttributeName, NSPasteboard, NSPasteboardTypeString, NSTextAlignment,
     };
-    use objc2_foundation::{NSObject, NSString};
+    use objc2_foundation::{
+        NSDictionary, NSMutableAttributedString, NSObject, NSRange, NSString, NSURL,
+    };
+    use protocol::mode::HomeMode;
 
-    use super::{EditCommand, FileMenuState, MenuCommand, Place};
+    use super::{AboutInfo, EditCommand, FileMenuState, MenuCommand, Place};
 
     /// Ce que la cible garde : où déposer la commande, et qui réveiller.
     struct Ivars {
@@ -245,6 +367,29 @@ mod appkit {
         struct Target;
 
         impl Target {
+            #[unsafe(method(showAbout:))]
+            fn show_about(&self, _sender: Option<&AnyObject>) {
+                self.send(MenuCommand::About);
+            }
+
+            #[unsafe(method(addDevice:))]
+            fn add_device(&self, _sender: Option<&AnyObject>) {
+                self.send(MenuCommand::AddDevice);
+            }
+
+            #[unsafe(method(copyAddress:))]
+            fn copy_address(&self, _sender: Option<&AnyObject>) {
+                self.send(MenuCommand::CopyAddress);
+            }
+
+            #[unsafe(method(setHomeMode:))]
+            fn set_home_mode(&self, sender: Option<&AnyObject>) {
+                // Le rang du mode dans `HomeMode::ALL` est le `tag` de l'élément.
+                if let Some(mode) = tag_of(sender).and_then(|i| HomeMode::ALL.get(i)) {
+                    self.send(MenuCommand::SetMode(*mode));
+                }
+            }
+
             #[unsafe(method(exportData:))]
             fn export_data(&self, _sender: Option<&AnyObject>) {
                 self.send(MenuCommand::Export);
@@ -298,13 +443,7 @@ mod appkit {
             #[unsafe(method(goPlace:))]
             fn go_place(&self, sender: Option<&AnyObject>) {
                 // Le rang de l'élément dans `Place::MENU` est son `tag`.
-                let tag = sender
-                    .and_then(|s| s.downcast_ref::<NSMenuItem>())
-                    .map_or(-1, |item| item.tag());
-                if let Some((place, ..)) = usize::try_from(tag)
-                    .ok()
-                    .and_then(|i| Place::MENU.get(i))
-                {
+                if let Some((place, ..)) = tag_of(sender).and_then(|i| Place::MENU.get(i)) {
                     self.send(MenuCommand::Go(*place));
                 }
             }
@@ -312,6 +451,14 @@ mod appkit {
 
         unsafe impl NSObjectProtocol for Target {}
     );
+
+    /// Le `tag` de l'élément cliqué, en rang de liste.
+    fn tag_of(sender: Option<&AnyObject>) -> Option<usize> {
+        let tag = sender
+            .and_then(|s| s.downcast_ref::<NSMenuItem>())
+            .map_or(-1, |item| item.tag());
+        usize::try_from(tag).ok()
+    }
 
     impl Target {
         fn new(mtm: MainThreadMarker, ivars: Ivars) -> Retained<Self> {
@@ -351,10 +498,14 @@ mod appkit {
     /// ensuite (les éléments grisables).
     pub struct Handles {
         _target: Retained<Target>,
+        _hidden_edit: Vec<Retained<NSMenuItem>>,
         export: Retained<NSMenuItem>,
         import: Retained<NSMenuItem>,
         connections: Retained<NSMenuItem>,
         logout: Retained<NSMenuItem>,
+        add_device: Retained<NSMenuItem>,
+        copy_address: Retained<NSMenuItem>,
+        modes: Vec<Retained<NSMenuItem>>,
         views: Vec<Retained<NSMenuItem>>,
         account: Retained<NSMenuItem>,
         account_separator: Retained<NSMenuItem>,
@@ -375,8 +526,18 @@ mod appkit {
             self.import.setEnabled(state.import);
             self.connections.setEnabled(state.connections);
             self.logout.setEnabled(state.logout);
+            self.add_device.setEnabled(state.add_device);
+            self.copy_address.setEnabled(state.copy_address);
             for item in &self.views {
                 item.setEnabled(state.views);
+            }
+            for (item, mode) in self.modes.iter().zip(HomeMode::ALL) {
+                item.setEnabled(state.mode.is_some());
+                item.setState(if state.mode == Some(mode) {
+                    NSControlStateValueOn
+                } else {
+                    NSControlStateValueOff
+                });
             }
         }
     }
@@ -449,13 +610,7 @@ mod appkit {
             mtm,
             name,
             &[
-                &item_to(
-                    mtm,
-                    None,
-                    &format!("À propos de {name}"),
-                    sel!(orderFrontStandardAboutPanel:),
-                    "",
-                ),
+                &item_to(mtm, t, &format!("À propos de {name}"), sel!(showAbout:), ""),
                 &NSMenuItem::separatorItem(mtm),
                 &item_to(mtm, None, &format!("Masquer {name}"), sel!(hide:), "h"),
                 &hide_others,
@@ -465,46 +620,66 @@ mod appkit {
             ],
         );
 
-        // Fichier : mêmes actions que l'ancien menu de la fenêtre.
+        // Fichier : ajouter un appareil, les données, le serveur et le compte.
+        let add_device = item_to(mtm, t, "Ajouter un appareil…", sel!(addDevice:), "n");
         let export = item_to(mtm, t, "Exporter mes données…", sel!(exportData:), "");
         let import = item_to(mtm, t, "Importer des données…", sel!(importData:), "");
+        let copy_address = item_to(
+            mtm,
+            t,
+            "Copier l'adresse du serveur",
+            sel!(copyAddress:),
+            "",
+        );
         let connections = item_to(mtm, t, "Mes connexions…", sel!(showConnections:), "");
-        let logout = item_to(mtm, t, "Se déconnecter", sel!(logOut:), "");
+        let logout = item_to(mtm, t, "Changer de serveur…", sel!(logOut:), "");
         // Qui est connecté : ligne grisée en tête, cachée tant que le compte est inconnu.
         let account = item(mtm, "Compte", None, "");
         account.setEnabled(false);
         account.setHidden(true);
         let account_separator = NSMenuItem::separatorItem(mtm);
         account_separator.setHidden(true);
-        let file = submenu(
-            mtm,
-            "Fichier",
-            &[
-                &account,
-                &account_separator,
-                &export,
-                &import,
-                &NSMenuItem::separatorItem(mtm),
-                &connections,
-                &logout,
-            ],
-        );
+        // Édition, cachée : seulement les raccourcis, rejoués dans le champ de texte d'egui (ou
+        // envoyés à la fenêtre du système au premier plan). Un vrai menu Édition ferait ajouter
+        // par macOS Remplir, Dictée, Emoji et symboles, Outils d'écriture.
+        let hidden_edit: Vec<Retained<NSMenuItem>> = [
+            ("Annuler", sel!(editUndo:), "z"),
+            ("Couper", sel!(editCut:), "x"),
+            ("Copier", sel!(editCopy:), "c"),
+            ("Coller", sel!(editPaste:), "v"),
+            ("Tout sélectionner", sel!(editSelectAll:), "a"),
+        ]
+        .into_iter()
+        .map(|(title, action, key)| {
+            let it = item_to(mtm, t, title, action, key);
+            it.setHidden(true);
+            it.setAllowsKeyEquivalentWhenHidden(true);
+            it
+        })
+        .collect();
+        let mut file_items: Vec<&NSMenuItem> = vec![&account, &account_separator, &add_device];
+        let sep1 = NSMenuItem::separatorItem(mtm);
+        let sep2 = NSMenuItem::separatorItem(mtm);
+        file_items.extend([&*sep1, &*export, &*import, &*sep2]);
+        file_items.extend([&*copy_address, &*connections, &*logout]);
+        file_items.extend(hidden_edit.iter().map(|it| &**it));
+        let file = submenu(mtm, "Fichier", &file_items);
         // Griser à la main (selon la connexion), pas selon ce que la cible sait faire.
         menu_of(&file).setAutoenablesItems(false);
 
-        // Édition : rejoue les commandes dans le champ de texte d'egui.
-        let edit = submenu(
-            mtm,
-            "Édition",
-            &[
-                &item_to(mtm, t, "Annuler", sel!(editUndo:), "z"),
-                &NSMenuItem::separatorItem(mtm),
-                &item_to(mtm, t, "Couper", sel!(editCut:), "x"),
-                &item_to(mtm, t, "Copier", sel!(editCopy:), "c"),
-                &item_to(mtm, t, "Coller", sel!(editPaste:), "v"),
-                &item_to(mtm, t, "Tout sélectionner", sel!(editSelectAll:), "a"),
-            ],
-        );
+        // Mode : les quatre modes de la maison, le mode en cours coché.
+        let modes: Vec<Retained<NSMenuItem>> = super::mode_titles()
+            .into_iter()
+            .enumerate()
+            .map(|(i, title)| {
+                let it = item_to(mtm, t, title, sel!(setHomeMode:), "");
+                it.setTag(i as isize);
+                it
+            })
+            .collect();
+        let mode_items: Vec<&NSMenuItem> = modes.iter().map(|m| &**m).collect();
+        let mode = submenu(mtm, "Mode", &mode_items);
+        menu_of(&mode).setAutoenablesItems(false);
 
         // Présentation : les onglets et leurs raccourcis (⌘1 à ⌘4), puis Automatisations (⌥⌘A).
         let views: Vec<Retained<NSMenuItem>> = Place::MENU
@@ -539,26 +714,76 @@ mod appkit {
         );
 
         let bar = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(""));
-        for top in [&app_menu, &file, &edit, &presentation, &window] {
+        for top in [&app_menu, &file, &mode, &presentation, &window] {
             bar.addItem(top);
         }
         // Remplace le menu par défaut installé par winit.
         app.setMainMenu(Some(&bar));
-        app.setWindowsMenu(Some(&menu_of(&window)));
+        // Pas de `setWindowsMenu` : macOS y ajouterait la liste des fenêtres et ses huit
+        // commandes de disposition (en anglais). La fenêtre se range toujours par son bouton vert.
 
         // État de départ : rien n'est connecté.
         let handles = Handles {
             _target: target,
+            _hidden_edit: hidden_edit,
             export,
             import,
             connections,
             logout,
+            add_device,
+            copy_address,
+            modes,
             views,
             account,
             account_separator,
         };
         handles.apply(FileMenuState::new(false, false));
         Some(handles)
+    }
+
+    /// La fenêtre À propos du système, avec nos textes : version complète et commit, auteur,
+    /// version du serveur relié, lien vers le site (cliquable), centrés.
+    pub fn show_about(info: &AboutInfo) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let text = info.credits.join("\n");
+        let credits = NSMutableAttributedString::from_nsstring(&NSString::from_str(&text));
+        let all = NSRange::new(0, credits.length());
+        let centered = NSMutableParagraphStyle::new();
+        centered.setAlignment(NSTextAlignment::Center);
+        // Le lien : la dernière ligne (longueurs en UTF-16, comme NSString).
+        let link_text = info.credits.last().cloned().unwrap_or_default();
+        let link_len = link_text.encode_utf16().count();
+        let link_start = text.encode_utf16().count() - link_len;
+        let url = NSURL::URLWithString(&NSString::from_str(super::WEBSITE));
+        unsafe {
+            credits.addAttribute_value_range(NSParagraphStyleAttributeName, &centered, all);
+            if let Some(url) = &url {
+                credits.addAttribute_value_range(
+                    NSLinkAttributeName,
+                    url,
+                    NSRange::new(link_start, link_len),
+                );
+            }
+        }
+        let version = NSString::from_str(&info.version);
+        let build = NSString::from_str(&info.build);
+        let copyright = NSString::from_str(&info.copyright);
+        // « Copyright » n'a pas de constante dans AppKit : la clé documentée est ce mot.
+        let copyright_key = NSString::from_str("Copyright");
+        let keys: [&NSAboutPanelOptionKey; 4] = unsafe {
+            [
+                NSAboutPanelOptionApplicationVersion,
+                NSAboutPanelOptionVersion,
+                NSAboutPanelOptionCredits,
+                &copyright_key,
+            ]
+        };
+        let values: [&AnyObject; 4] = [&version, &build, &credits, &copyright];
+        let options = NSDictionary::from_slices(&keys, &values);
+        let app = NSApplication::sharedApplication(mtm);
+        unsafe { app.orderFrontStandardAboutPanelWithOptions(&options) };
     }
 
     pub fn clipboard_text() -> Option<String> {
@@ -588,6 +813,56 @@ mod tests {
         );
         assert!(!FileMenuState::new(false, true).allows(MenuCommand::Go(Place::Plan)));
         assert!(FileMenuState::new(true, true).allows(MenuCommand::Go(Place::Plan)));
+    }
+
+    #[test]
+    fn the_mode_menu_checks_the_current_mode_and_needs_the_server() {
+        assert_eq!(mode_titles(), ["Présent", "Absent", "Nuit", "Vacances"]);
+        let on = FileMenuState::new(true, true).with_mode(Some(HomeMode::Nuit));
+        assert_eq!(on.mode, Some(HomeMode::Nuit));
+        assert!(on.allows(MenuCommand::SetMode(HomeMode::Absent)));
+        assert!(on.allows(MenuCommand::AddDevice) && on.allows(MenuCommand::CopyAddress));
+        // Sans liaison, le mode connu ne compte pas : menu grisé, comme Ajouter et Copier.
+        let off = FileMenuState::new(false, true).with_mode(Some(HomeMode::Nuit));
+        assert_eq!(off.mode, None);
+        assert!(!off.allows(MenuCommand::SetMode(HomeMode::Present)));
+        assert!(!off.allows(MenuCommand::AddDevice));
+        assert!(!off.allows(MenuCommand::CopyAddress));
+        assert!(off.allows(MenuCommand::About));
+        // Serveur sans modes.
+        let none = FileMenuState::new(true, true).with_mode(None);
+        assert!(!none.allows(MenuCommand::SetMode(HomeMode::Present)));
+    }
+
+    #[test]
+    fn the_about_window_tells_the_full_version_the_author_and_the_website() {
+        let info = AboutInfo::new(
+            Some("2.1.0-rc.9"),
+            "2.1.0",
+            Some("47e7809abcdef0123"),
+            Some("2.1.0"),
+        );
+        assert_eq!(info.version, "2.1.0-rc.9");
+        assert_eq!(info.build, "commit 47e7809");
+        assert_eq!(info.copyright, "© Hamdi LAADHARI · Licence MIT");
+        assert_eq!(
+            info.credits,
+            [
+                "Conçu et développé par Hamdi LAADHARI",
+                "Serveur relié : version 2.1.0",
+                "h4md1.fr/ostal",
+            ]
+        );
+        assert_eq!(WEBSITE, "https://h4md1.fr/ostal/");
+        // Compilation locale, sans serveur : la version de Cargo.toml.
+        let local = AboutInfo::new(None, "2.1.0", None, None);
+        assert_eq!(local.version, "2.1.0");
+        assert_eq!(local.build, "compilation locale");
+        assert_eq!(local.credits[1], "Aucun serveur relié");
+        assert_eq!(
+            AboutInfo::new(Some("v3.0.0"), "1", None, None).version,
+            "3.0.0"
+        );
     }
 
     #[test]
