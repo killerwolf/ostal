@@ -396,6 +396,32 @@ mod tests {
         assert!(decode_jpeg(&[]).is_none());
     }
 
+    /// CoreML et processeur : mêmes signatures (cosinus > 0,99) si CoreML démarre. Même mode d'emploi
+    /// que l'essai ci-dessous ; CoreML écrit son cache dans `<MH_FACE_MODELS>/coreml-cache`.
+    #[test]
+    #[ignore = "manuel : MH_FACE_MODELS et ORT_DYLIB_PATH"]
+    fn coreml_and_cpu_give_the_same_signatures() {
+        let dir =
+            std::path::PathBuf::from(std::env::var("MH_FACE_MODELS").expect("MH_FACE_MODELS"));
+        let cpu = OnnxFaceEngine::load(&dir, false)
+            .expect("moteur")
+            .expect("modèles");
+        let ml = OnnxFaceEngine::load(&dir, true)
+            .expect("moteur")
+            .expect("modèles");
+        eprintln!("moteurs : {} / {}", cpu.name(), ml.name());
+        for seed in 1..=3usize {
+            let crop: Vec<u8> = (0..CROP_SIDE * CROP_SIDE * 3)
+                .map(|i| ((i * (37 + seed) + seed * 11) % 251) as u8)
+                .collect();
+            let (a, b) = (cpu.embed(&crop).unwrap(), ml.embed(&crop).unwrap());
+            eprintln!("entrée {seed} : cosinus CPU / CoreML {:.5}", a.cosine(&b));
+            if ml.name().contains("CoreML") {
+                assert!(a.cosine(&b) > 0.99);
+            }
+        }
+    }
+
     /// Essai manuel avec les vrais modèles (jamais en CI : ni modèles ni ONNX Runtime dans le
     /// dépôt) : `MH_FACE_MODELS=<dossier contenant face-detector.onnx et face-recognizer.onnx,
     /// vérifiés par SHA-256> ORT_DYLIB_PATH=<libonnxruntime.dylib> cargo test --offline -p
@@ -450,6 +476,27 @@ mod tests {
         eprintln!(
             "similarité de deux imagettes sans visage : {:.3}",
             a.cosine(&b)
+        );
+        // Déterminisme : la même entrée donne la même signature.
+        assert_eq!(engine.embed(&noisy).expect("SFace"), b);
+        // Du bruit pur : pas de visage.
+        let mut state = 0x1234_5678_9abc_def0u64;
+        let rgb: Vec<u8> = (0..640 * 480 * 3)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state >> 24) as u8
+            })
+            .collect();
+        let noise = Image {
+            width: 640,
+            height: 480,
+            rgb,
+        };
+        assert!(
+            engine.candidates(&noise).expect("YuNet").is_empty(),
+            "le bruit n'a pas de visage"
         );
         // Le chemin complet par JPEG.
         let mut jpeg = Vec::new();

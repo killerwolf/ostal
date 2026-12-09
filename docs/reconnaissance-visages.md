@@ -26,7 +26,7 @@
 
 ### Ce qui reste
 
-- **Lancer le moteur réel une première fois** et **choisir les seuils** avec `faces-essai` sur de
+- **Essayer le moteur sur de vrais visages** et **choisir les seuils** avec `faces-essai` sur de
   vraies captures (lot 1) : la netteté et les seuils 0,45 / 0,55 ne sont pas étalonnés.
 - Les **écrans** (lots 3 et 4 : app web, app de bureau, fenêtre d'Ostal Server avec l'interrupteur,
   le seuil et « Tout effacer », déjà disponible côté code : `Faces::update` et `Faces::erase_all`).
@@ -202,7 +202,7 @@ reconnaissance n'a pas fait ses preuves.
 - **Qualité** (0 à 1, le plus faible de cinq critères, chacun à 0,5 à sa limite ; le serveur
   retient à partir de 0,5) : hauteur du cadre (64 px), score de YuNet, nez centré entre les yeux
   (décalage de 0,3 fois l'écart des yeux), inclinaison (35°), netteté (variance du laplacien de
-  l'imagette, 20). **La netteté est une valeur de départ non étalonnée.** « Nuit » : imagette
+  l'imagette, 20). **La netteté est une valeur de départ non étalonnée.** Vérifié sur les vrais modèles sans visage : zéro visage sur image unie, dégradé et bruit ; signature de 128 nombres de norme 1 et déterministe ; CoreML et processeur donnent le même cosinus (1,00000). **Invérifiable sans vrai visage** : le bon ordre des repères, l'alignement, les conventions BGR / RGB, la qualité et les seuils. « Nuit » : imagette
   quasi grise.
 - **CoreML** d'abord (cache dans `models/coreml-cache`), sinon processeur. **Décodage JPEG** :
   `zune-jpeg`, déjà dans le `Cargo.lock` (le client s'en sert).
@@ -212,8 +212,8 @@ reconnaissance n'a pas fait ses preuves.
   écarté ; puis la matrice de similarité et l'histogramme des scores (jour et nuit) avec les
   seuils 0,45 et 0,55 repérés. N'écrit que sur la sortie (processeur seul, aucun cache), ne lit
   que les deux dossiers donnés.
-- **Essai manuel** (`#[ignore]`) : `MH_FACE_MODELS=<dossier des deux modèles> ORT_DYLIB_PATH=…
-  cargo test --offline -p ostal-server faces::real -- --ignored --nocapture` : charge les vrais
+- **Essai manuel** (`#[ignore]`, deux essais dont CoreML contre processeur) : `MH_FACE_MODELS=<dossier des deux modèles> ORT_DYLIB_PATH=~/Library/Caches/ostal-dev-models/ort/libonnxruntime.dylib
+  cargo test --offline -p ostal-server faces::real -- --ignored --nocapture --test-threads=1` : charge les vrais
   modèles, vérifie qu'une image synthétique sans visage n'en donne aucun et qu'une imagette donne
   128 nombres de norme 1. Aucune photo de personne dans le dépôt.
 
