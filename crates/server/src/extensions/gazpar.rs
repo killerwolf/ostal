@@ -75,6 +75,11 @@ const RETRY_MIN_S: f64 = 600.0;
 const RETRY_MAX_S: f64 = 3600.0;
 const TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_BYTES: usize = 4 * 1024 * 1024;
+/// La plus longue valeur de jeton acceptée : le `stateToken` de GRDF fait près de 4 700
+/// caractères (essai du 9/12/2026, l'ancienne limite de 4 096 le refusait) ; large marge.
+const MAX_TOKEN: usize = 32 * 1024;
+/// La même, avant dé-échappement (`\x2D` prend quatre caractères pour un).
+const MAX_TOKEN_RAW: usize = 4 * MAX_TOKEN;
 
 pub static DESCRIPTOR: Descriptor = Descriptor {
     id: ID,
@@ -555,7 +560,7 @@ fn scan_key(html: &str, key: &str) -> Vec<(TokenForm, Option<String>)> {
             continue;
         };
         let rest = &rest[q.len()..];
-        let Some(end) = rest.find(q).filter(|end| *end <= 8192) else {
+        let Some(end) = rest.find(q).filter(|end| *end <= MAX_TOKEN_RAW) else {
             found.push((TokenForm::Odd, None));
             continue;
         };
@@ -614,7 +619,7 @@ fn decode_token(raw: &str) -> Option<String> {
         value = unescape_js(&value)?;
     }
     let fine = !value.is_empty()
-        && value.len() <= 4096
+        && value.len() <= MAX_TOKEN
         && value
             .chars()
             .all(|c| c.is_ascii_graphic() && !"\"'\\<>&".contains(c));
@@ -2130,6 +2135,16 @@ mod tests {
         );
         assert_eq!(state_token(r#""stateToken": "abc def""#), None);
         assert_eq!(state_token(r#""stateToken":"abc\x2"#), None);
+    }
+
+    #[test]
+    fn a_long_state_token_like_grdf_s_is_read() {
+        // Le vrai jeton de GRDF fait près de 4 700 caractères, ses `-` écrits `\x2D`.
+        let raw = "02.id.".to_string() + &"aB3\\x2D_".repeat(1000);
+        let html =
+            format!(r#"<script>var oktaData = {{"signIn":{{"stateToken":"{raw}"}}}};</script>"#);
+        let t = state_token(&html).expect("jeton long lu");
+        assert!(t.len() > 4096 && !t.contains('\\') && t.contains("aB3-_"));
     }
 
     #[test]
