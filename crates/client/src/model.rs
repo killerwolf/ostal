@@ -400,7 +400,7 @@ impl Model {
                 Change::ModeChanged(mode, source)
             }
             // Un événement d'un serveur plus récent : ignoré (son `seq` a déjà été compté).
-            WireEvent::Unknown => Change::Nothing,
+            WireEvent::FacesChanged {} | WireEvent::Unknown => Change::Nothing,
         }
     }
 

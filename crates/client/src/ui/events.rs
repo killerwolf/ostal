@@ -382,6 +382,7 @@ mod tests {
             in_progress: true,
             description: None,
             niveau: None,
+            faces: Vec::new(),
         }
     }
 

@@ -81,6 +81,7 @@ impl Fixture {
             in_progress,
             description: None,
             niveau: None,
+            faces: Vec::new(),
         }
     }
 

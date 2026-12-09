@@ -425,6 +425,7 @@ fn event_of<T>(hub: &Hub, id: u64, passage: &Passage<T>, in_progress: bool) -> D
         in_progress,
         description: None,
         niveau: None,
+        faces: Vec::new(),
     }
 }
 

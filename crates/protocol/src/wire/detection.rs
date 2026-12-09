@@ -219,6 +219,22 @@ pub struct DetectionEventView {
     /// la description est « indisponible » (refus du modèle).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub niveau: Option<u8>,
+    /// Les visages vus pendant le passage (reconnaissance des visages, voir
+    /// `docs/reconnaissance-visages.md`), ajoutés **après** la fin du passage, comme la description
+    /// (même `id`, nouvel envoi). Vide : pas de visage exploitable, ou reconnaissance éteinte
+    /// (absent d'un ancien serveur, lu comme vide). Jamais de signature ici.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub faces: Vec<FaceMatch>,
+}
+
+/// Un visage vu pendant un passage.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FaceMatch {
+    /// L'identifiant du compte reconnu ; `None` : inconnu.
+    #[serde(default)]
+    pub person: Option<String>,
+    /// Similarité avec la meilleure signature connue (0 à 1).
+    pub score: f32,
 }
 
 /// Les mots des niveaux de menace (`{niveau}` dans les textes des règles, affichage).

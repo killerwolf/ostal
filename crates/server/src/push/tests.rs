@@ -742,6 +742,7 @@ fn event(id: &str, description: Option<&str>) -> DetectionEventView {
         in_progress: false,
         description: description.map(str::to_string),
         niveau: description.map(|_| 1),
+        faces: Vec::new(),
     }
 }
 

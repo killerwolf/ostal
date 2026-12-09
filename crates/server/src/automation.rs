@@ -1250,6 +1250,7 @@ mod tests {
             in_progress: false,
             description: None,
             niveau: None,
+            faces: Vec::new(),
         };
         let mut person_on_9 = rule(
             1,
@@ -1360,6 +1361,7 @@ mod tests {
             in_progress: true,
             description: None,
             niveau: None,
+            faces: Vec::new(),
         };
         let trigger = || Trigger::Detection {
             camera_id: None,
