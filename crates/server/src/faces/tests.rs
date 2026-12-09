@@ -1,0 +1,608 @@
+//! Tests de la reconnaissance des visages : uniquement des visages et signatures **factices**
+//! ([`super::fake`]), aucune photo ; tout dans un dossier temporaire.
+
+use std::time::Duration;
+
+use protocol::wire::{DetectedClass, DetectionEventView};
+
+use super::fake::{image, signature};
+use super::library::{decode, encode, Library, Member, Sig, MAX_PER_PERSON};
+use super::settings::Settings;
+use super::*;
+
+const ANNA: &str = "aude0123";
+const HAMDI: &str = "hamdi456";
+
+struct Fixture {
+    hub: Arc<Hub>,
+    dir: PathBuf,
+}
+
+fn fixture(tag: &str) -> Fixture {
+    let dir = crate::hub::tests::temp(&format!("faces-{tag}"));
+    let (hub, _rx) = crate::hub::tests::hub_with(&dir, 64);
+    Fixture {
+        hub: Arc::new(hub),
+        dir,
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.faces().shutdown();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Fixture {
+    fn faces(&self) -> &Faces {
+        self.hub.detection().faces()
+    }
+
+    fn visages(&self) -> PathBuf {
+        self.dir.join("serveur").join("visages")
+    }
+
+    /// Allumée, avec le moteur factice.
+    fn enable(&self) {
+        self.faces()
+            .update(Settings {
+                enabled: true,
+                ..Settings::default()
+            })
+            .unwrap();
+        self.faces().use_fake_engine();
+    }
+
+    fn consent(&self, person: &str) {
+        self.faces()
+            .set_consent(&self.hub, person, true)
+            .unwrap();
+    }
+
+    fn event(&self, n: u64) -> DetectionEventView {
+        DetectionEventView {
+            id: format!("{}-7", 1_000_000 + n),
+            camera_id: 7,
+            camera_name: "Entrée".into(),
+            classes: vec![DetectedClass::Personne],
+            score: 0.9,
+            start: 1000.0 + n as f64,
+            end: 1005.0 + n as f64,
+            has_clip: false,
+            clip_s: 0.0,
+            in_progress: false,
+            description: None,
+            niveau: None,
+            faces: Vec::new(),
+        }
+    }
+
+    /// Un événement enregistré, analysé tout de suite (sans passer par le fil).
+    fn seen(&self, n: u64, spec: &str) -> DetectionEventView {
+        let event = self.event(n);
+        let jpeg = image(spec);
+        self.hub
+            .detection()
+            .store()
+            .save(event.clone(), Some(&jpeg), None)
+            .unwrap();
+        let faces = self.faces();
+        let job = Job {
+            event_id: event.id.clone(),
+            jpeg,
+        };
+        faces.process(&self.hub, &job);
+        self.hub.detection().store().get(&event.id).unwrap()
+    }
+
+    fn group_of(&self, event: &DetectionEventView) -> String {
+        let lib = self.faces().library();
+        lib.groups()
+            .iter()
+            .find(|g| g.members.iter().any(|m| m.event_id == event.id))
+            .map(|g| g.id.clone())
+            .expect("groupe de l'événement")
+    }
+
+    fn files_in(&self, sub: &str) -> usize {
+        std::fs::read_dir(self.visages().join(sub))
+            .map(|d| d.count())
+            .unwrap_or(0)
+    }
+}
+
+fn wait(what: &str, mut condition: impl FnMut() -> bool) {
+    for _ in 0..500 {
+        if condition() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("délai dépassé : {what}");
+}
+
+#[test]
+fn it_is_off_by_default_and_writes_nothing() {
+    let f = fixture("off");
+    assert!(!f.faces().settings().enabled);
+    let status = f.faces().status(None);
+    assert!(!status.enabled && !status.available);
+    assert_eq!(status.engine, OFF);
+    assert_eq!((status.threshold_day, status.threshold_night), (0.45, 0.55));
+
+    // Même avec un moteur, éteinte : un passage ne fait rien.
+    f.faces().use_fake_engine();
+    let event = f.event(1);
+    f.hub
+        .detection()
+        .store()
+        .save(event.clone(), Some(&image("7")), None)
+        .unwrap();
+    f.faces().on_close(&f.hub, &event, &image("7"));
+    assert!(lock(&f.faces().shared.queue).jobs.is_empty());
+    assert!(!*lock(&f.faces().worker_started), "aucun fil lancé");
+    assert!(
+        !f.dir.join("serveur").join("visages").exists(),
+        "aucun fichier écrit, aucun dossier créé"
+    );
+}
+
+#[test]
+fn switched_on_without_a_real_engine_says_so_and_does_nothing() {
+    let f = fixture("noengine");
+    f.faces()
+        .update(Settings {
+            enabled: true,
+            ..Settings::default()
+        })
+        .unwrap();
+    let status = f.faces().status(None);
+    assert!(status.enabled && !status.available);
+    assert_eq!(status.engine, ENGINE_UNAVAILABLE);
+    let event = f.event(1);
+    f.hub
+        .detection()
+        .store()
+        .save(event.clone(), Some(&image("7")), None)
+        .unwrap();
+    f.faces().on_close(&f.hub, &event, &image("7"));
+    assert!(lock(&f.faces().shared.queue).jobs.is_empty());
+    assert!(!f.visages().join("inconnus.json").exists());
+    assert!(!f.visages().join("personnes").exists());
+}
+
+#[test]
+fn settings_are_kept_in_a_private_file_and_read_back() {
+    let f = fixture("settings");
+    f.faces()
+        .update(Settings {
+            enabled: true,
+            threshold_day: 0.4,
+            threshold_night: 0.6,
+        })
+        .unwrap();
+    let again = Faces::new(&f.dir, &f.dir.join("models"), false);
+    assert_eq!(again.settings().threshold_night, 0.6);
+    assert!(again.settings().enabled);
+    // Rien n'est jamais en démonstration.
+    let demo = Faces::new(&f.dir, &f.dir.join("models"), true);
+    assert!(!demo.settings().enabled);
+}
+
+#[test]
+fn a_passage_is_analysed_by_the_worker_and_the_event_gets_its_faces() {
+    let f = fixture("worker");
+    f.enable();
+    let event = f.event(1);
+    let jpeg = image("7;8");
+    f.hub
+        .detection()
+        .store()
+        .save(event.clone(), Some(&jpeg), None)
+        .unwrap();
+    f.faces().on_close(&f.hub, &event, &jpeg);
+    wait("les visages de l'événement", || {
+        f.hub
+            .detection()
+            .store()
+            .get(&event.id)
+            .is_some_and(|e| e.faces.len() == 2)
+    });
+    let faces = f.hub.detection().store().get(&event.id).unwrap().faces;
+    assert!(faces.iter().all(|m| m.person.is_none()), "personne n'est nommé");
+    assert_eq!(f.faces().status(None).unknown_groups, 2);
+    // Pas une personne (chien seul) : rien.
+    let mut dog = f.event(2);
+    dog.classes = vec![DetectedClass::Chien];
+    f.faces().on_close(&f.hub, &dog, &image("9"));
+    assert!(lock(&f.faces().shared.queue).jobs.is_empty());
+}
+
+#[test]
+fn faces_are_grouped_then_named_then_recognised_with_the_best_person() {
+    let f = fixture("flow");
+    f.enable();
+    f.consent(ANNA);
+    f.consent(HAMDI);
+    // Trois passages de la personne 7, un de la personne 8.
+    let a = f.seen(1, "7");
+    let b = f.seen(2, "7~1");
+    let c = f.seen(3, "7~2");
+    let d = f.seen(4, "8");
+    assert_eq!(a.faces.len(), 1);
+    assert_eq!(f.faces().status(None).unknown_groups, 2, "7 ensemble, 8 à part");
+    let group = f.group_of(&a);
+    assert_eq!(group, f.group_of(&b));
+    assert_eq!(group, f.group_of(&c));
+    assert_ne!(group, f.group_of(&d));
+
+    // « C'est Anna » : le groupe passe chez elle et les trois événements prennent son nom.
+    f.faces().assign_group(&f.hub, &group, ANNA).unwrap();
+    let store = f.hub.detection().store();
+    for id in [&a.id, &b.id, &c.id] {
+        let event = store.get(id).unwrap();
+        assert_eq!(event.faces[0].person.as_deref(), Some(ANNA));
+    }
+    assert_eq!(store.get(&d.id).unwrap().faces[0].person, None);
+    assert_eq!(f.faces().status(Some(ANNA)).my_signatures, 3);
+
+    // Un nouveau passage de 7, autre vue : reconnue, signature ajoutée.
+    let e = f.seen(5, "7~1;8");
+    assert_eq!(e.faces.len(), 2);
+    assert_eq!(e.faces[0].person.as_deref(), Some(ANNA));
+    assert!(e.faces[0].score >= 0.45);
+    assert_eq!(e.faces[1].person, None, "8 reste inconnu");
+    // Une autre vue de 7 (variante inédite) est gardée ; la même (doublon) ne l'est pas.
+    f.seen(6, "7~3");
+    assert_eq!(f.faces().status(Some(ANNA)).my_signatures, 4);
+    f.seen(7, "7~3");
+    assert_eq!(f.faces().status(Some(ANNA)).my_signatures, 4, "doublon refusé");
+}
+
+#[test]
+fn the_best_person_wins_and_each_person_is_listed_once() {
+    let f = fixture("best");
+    f.enable();
+    f.consent(ANNA);
+    f.consent(HAMDI);
+    let a = f.seen(1, "7");
+    f.faces()
+        .assign_group(&f.hub, &f.group_of(&a), ANNA)
+        .unwrap();
+    let b = f.seen(2, "8");
+    f.faces()
+        .assign_group(&f.hub, &f.group_of(&b), HAMDI)
+        .unwrap();
+    let event = f.seen(3, "8~1;7~1;7~2");
+    let who: Vec<_> = event.faces.iter().map(|m| m.person.as_deref()).collect();
+    assert_eq!(who, vec![Some(HAMDI), Some(ANNA)], "Anna une seule fois");
+}
+
+#[test]
+fn thresholds_differ_by_day_and_night() {
+    let f = fixture("night");
+    f.enable();
+    f.consent(ANNA);
+    let a = f.seen(1, "7");
+    f.faces()
+        .assign_group(&f.hub, &f.group_of(&a), ANNA)
+        .unwrap();
+    // Une vue assez différente : on mesure sa similarité et on place les seuils autour.
+    let cosine = signature(7, 0).cosine(&signature(7, 5));
+    f.faces()
+        .update(Settings {
+            enabled: true,
+            threshold_day: cosine - 0.02,
+            threshold_night: cosine + 0.02,
+            ..Settings::default()
+        })
+        .unwrap();
+    // De nuit d'abord (une vue reconnue est apprise : la même vue ensuite serait un doublon exact).
+    let night = f.seen(2, "7~5!n");
+    assert_eq!(night.faces[0].person, None, "de nuit : plus strict");
+    let day = f.seen(3, "7~5");
+    assert_eq!(day.faces[0].person.as_deref(), Some(ANNA), "{cosine}");
+}
+
+#[test]
+fn unusable_faces_do_not_count() {
+    let f = fixture("quality");
+    f.enable();
+    let event = f.seen(1, "7@0.3");
+    assert!(event.faces.is_empty(), "trop flou : « Personne »");
+    assert_eq!(f.faces().status(None).unknown_groups, 0);
+    assert!(!f.visages().join("vignettes").exists() || f.files_in("vignettes") == 0);
+    let two = f.seen(2, "7@0.3;8");
+    assert_eq!(two.faces.len(), 1, "seul le visage net compte");
+}
+
+#[test]
+fn a_person_without_consent_cannot_be_named() {
+    let f = fixture("consent");
+    f.enable();
+    let a = f.seen(1, "7");
+    let group = f.group_of(&a);
+    assert!(matches!(
+        f.faces().assign_group(&f.hub, &group, ANNA),
+        Err(FacesError::NoConsent)
+    ));
+    assert!(matches!(
+        f.faces().assign_signature(&f.hub, "0123456789abcdef", Some(ANNA)),
+        Err(FacesError::NoConsent)
+    ));
+    assert!(matches!(
+        f.faces().assign_group(&f.hub, &group, "../x"),
+        Err(FacesError::Invalid(_)) | Err(FacesError::NoConsent)
+    ));
+    f.consent(ANNA);
+    f.faces().assign_group(&f.hub, &group, ANNA).unwrap();
+    assert!(f.faces().status(Some(ANNA)).my_consent);
+    // Un groupe inconnu : introuvable.
+    assert!(matches!(
+        f.faces().assign_group(&f.hub, "0123456789abcdef", ANNA),
+        Err(FacesError::NotFound)
+    ));
+}
+
+#[test]
+fn forgetting_erases_everything_and_old_events_go_back_to_person() {
+    let f = fixture("forget");
+    f.enable();
+    f.consent(ANNA);
+    f.consent(HAMDI);
+    let a = f.seen(1, "7;8");
+    // Anna (7) est nommée, 8 reste inconnu au rang 1.
+    let group7 = f.faces().library().groups()[0].id.clone();
+    let named = {
+        let lib = f.faces().library();
+        let g = lib
+            .groups()
+            .iter()
+            .find(|g| g.members.iter().any(|m| m.slot == 0))
+            .unwrap();
+        g.id.clone()
+    };
+    assert_eq!(group7.len(), 16);
+    f.faces().assign_group(&f.hub, &named, ANNA).unwrap();
+    f.seen(2, "7~1");
+    assert!(f.files_in("personnes") == 1 && f.files_in("vignettes") >= 3);
+    let before = f.hub.detection().store().get(&a.id).unwrap();
+    assert_eq!(before.faces[0].person.as_deref(), Some(ANNA));
+
+    let erased = f.faces().forget(&f.hub, ANNA).unwrap();
+    assert!(erased >= 2);
+    assert_eq!(f.files_in("personnes"), 0, "plus de fichier de la personne");
+    // Il ne reste que la vignette de l'inconnu 8.
+    assert_eq!(f.files_in("vignettes"), 1);
+    let store = f.hub.detection().store();
+    let after = store.get(&a.id).unwrap();
+    assert_eq!(after.faces.len(), 1, "l'entrée d'Anna a disparu");
+    assert_eq!(after.faces[0].person, None, "l'inconnu 8 est resté");
+    assert!(store.get(&f.event(2).id).unwrap().faces.is_empty(), "« Personne »");
+    assert_eq!(f.faces().status(Some(ANNA)).my_signatures, 0);
+    // Le rang de l'inconnu a suivi : le nommer corrige bien l'événement.
+    f.faces()
+        .assign_group(&f.hub, &f.group_of(&a), HAMDI)
+        .unwrap();
+    assert_eq!(
+        store.get(&a.id).unwrap().faces[0].person.as_deref(),
+        Some(HAMDI)
+    );
+}
+
+#[test]
+fn withdrawing_consent_forgets_the_face() {
+    let f = fixture("withdraw");
+    f.enable();
+    f.consent(ANNA);
+    let a = f.seen(1, "7");
+    f.faces()
+        .assign_group(&f.hub, &f.group_of(&a), ANNA)
+        .unwrap();
+    f.faces().set_consent(&f.hub, ANNA, false).unwrap();
+    assert!(!f.faces().status(Some(ANNA)).my_consent);
+    assert_eq!(f.faces().status(Some(ANNA)).my_signatures, 0);
+    assert!(f.hub.detection().store().get(&a.id).unwrap().faces.is_empty());
+    assert_eq!(f.files_in("personnes"), 0);
+    assert_eq!(f.files_in("vignettes"), 0);
+    assert!(!f.visages().join("consentements.json").exists());
+}
+
+#[test]
+fn forgetting_works_when_switched_off_and_without_engine() {
+    let f = fixture("forget-off");
+    f.enable();
+    f.consent(ANNA);
+    let a = f.seen(1, "7");
+    f.faces()
+        .assign_group(&f.hub, &f.group_of(&a), ANNA)
+        .unwrap();
+    f.faces().update(Settings::default()).unwrap();
+    f.faces().set_engine(None);
+    f.faces().forget(&f.hub, ANNA).unwrap();
+    assert_eq!(f.files_in("personnes"), 0);
+    assert_eq!(f.files_in("vignettes"), 0);
+}
+
+#[test]
+fn a_correction_moves_a_signature_between_people_and_unknowns() {
+    let f = fixture("correct");
+    f.enable();
+    f.consent(ANNA);
+    f.consent(HAMDI);
+    let a = f.seen(1, "7");
+    f.faces()
+        .assign_group(&f.hub, &f.group_of(&a), ANNA)
+        .unwrap();
+    let sig = f.faces().library().person_sigs(ANNA)[0].id.clone();
+    // « Ce n'est pas Anna » : la signature retourne aux inconnus.
+    f.faces().assign_signature(&f.hub, &sig, None).unwrap();
+    assert_eq!(f.faces().status(Some(ANNA)).my_signatures, 0);
+    assert_eq!(f.faces().status(None).unknown_groups, 1);
+    assert!(f.faces().thumb(&sig).is_some(), "la vignette a suivi");
+    // « C'est Hamdi » : elle entre dans sa fiche.
+    f.faces().assign_signature(&f.hub, &sig, Some(HAMDI)).unwrap();
+    assert_eq!(f.faces().status(Some(HAMDI)).my_signatures, 1);
+    assert_eq!(f.faces().status(None).unknown_groups, 0);
+    assert!(matches!(
+        f.faces().assign_signature(&f.hub, "ffffffffffffffff", None),
+        Err(FacesError::NotFound)
+    ));
+}
+
+#[test]
+fn an_unknown_group_can_be_merged_ignored_and_expires_with_its_thumbnails() {
+    let f = fixture("groups");
+    f.enable();
+    let a = f.seen(1, "7");
+    let b = f.seen(2, "8");
+    let (ga, gb) = (f.group_of(&a), f.group_of(&b));
+    f.faces().ignore_group(&f.hub, &ga, true).unwrap();
+    let view = f.faces().groups(&|_| None);
+    assert!(view.groups.iter().find(|g| g.id == ga).unwrap().ignored);
+    f.faces().merge_groups(&f.hub, &ga, &gb).unwrap();
+    let view = f.faces().groups(&|_| None);
+    assert_eq!(view.groups.len(), 1);
+    assert_eq!(view.groups[0].count, 2);
+    assert!(!view.groups[0].ignored, "proposé dès que l'un des deux l'était");
+    assert!(matches!(
+        f.faces().merge_groups(&f.hub, &ga, &ga),
+        Err(FacesError::Invalid(_))
+    ));
+    assert_eq!(f.files_in("vignettes"), 2);
+    // 7 jours plus tard : le groupe et ses vignettes ont disparu.
+    let week = crate::detection::store::RETENTION.as_secs_f64();
+    assert_eq!(f.faces().library().prune(now() + week + 10.0, week), 1);
+    assert_eq!(f.files_in("vignettes"), 0);
+    assert!(!f.visages().join("inconnus.json").exists());
+}
+
+#[test]
+fn a_person_keeps_at_most_fifty_signatures_and_the_most_redundant_goes() {
+    let f = fixture("cap");
+    let mut lib = Library::open(Some(&f.dir));
+    lib.set_consent(ANNA, true).unwrap();
+    let sig = |seed: u64, variant: u64| Sig {
+        id: library::new_id(),
+        night: false,
+        vec: signature(seed, variant),
+        at: 0.0,
+    };
+    for seed in 100..150 {
+        assert!(lib.add_to_person(ANNA, sig(seed, 0), Some(b"v")).unwrap());
+    }
+    assert_eq!(lib.person_sigs(ANNA).len(), MAX_PER_PERSON);
+    // Une 51e : presque la même que la 100e (similarité < 0,98 mais la plus proche d'une autre).
+    lib.add_to_person(ANNA, sig(100, 1), Some(b"v")).unwrap();
+    assert_eq!(lib.person_sigs(ANNA).len(), MAX_PER_PERSON);
+    let twins = lib
+        .person_sigs(ANNA)
+        .iter()
+        .filter(|s| s.vec.cosine(&signature(100, 0)) > 0.8)
+        .count();
+    assert_eq!(twins, 1, "des deux sosies, un seul est resté");
+    // Pas d'orphelin : autant de vignettes que de signatures.
+    let thumbs = std::fs::read_dir(f.dir.join("serveur/visages/vignettes"))
+        .unwrap()
+        .count();
+    assert_eq!(thumbs, MAX_PER_PERSON);
+}
+
+#[test]
+fn files_are_private_and_the_binary_format_round_trips() {
+    let f = fixture("perms");
+    f.enable();
+    f.consent(ANNA);
+    let a = f.seen(1, "7;8");
+    f.faces()
+        .assign_group(&f.hub, &f.group_of(&a), ANNA)
+        .unwrap();
+
+    use std::os::unix::fs::PermissionsExt;
+    let mut checked = 0;
+    let mut stack = vec![f.visages()];
+    while let Some(path) = stack.pop() {
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        if path.is_dir() {
+            assert_eq!(mode, 0o700, "{}", path.display());
+            stack.extend(std::fs::read_dir(&path).unwrap().flatten().map(|e| e.path()));
+        } else {
+            assert_eq!(mode, 0o600, "{}", path.display());
+            checked += 1;
+        }
+    }
+    assert!(checked >= 4, "réglages, consentements, personne, inconnus, vignettes");
+
+    // Rouvert : mêmes personnes, mêmes groupes.
+    let reopened = Library::open(Some(&f.dir));
+    assert_eq!(reopened.person_sigs(ANNA).len(), 1);
+    assert_eq!(reopened.groups().len(), 1);
+    assert!(reopened.has_consent(ANNA));
+
+    let sigs = vec![Sig {
+        id: "0123456789abcdef".into(),
+        night: true,
+        vec: signature(3, 0),
+        at: 12.5,
+    }];
+    let bytes = encode(&sigs);
+    assert_eq!(decode(&bytes).unwrap(), sigs);
+    // Fichiers abîmés ou piégés : jamais de panique, simplement refusés.
+    assert!(decode(&bytes[..bytes.len() - 1]).is_none());
+    assert!(decode(b"OSF1\xff\xff\xff\xff").is_none());
+    assert!(decode(b"").is_none());
+    assert!(decode(b"XXXX\0\0\0\0").is_none());
+}
+
+#[test]
+fn nothing_secret_shows_in_debug_output() {
+    let sig = Sig {
+        id: "0123456789abcdef".into(),
+        night: false,
+        vec: signature(5, 0),
+        at: 0.0,
+    };
+    let member = Member {
+        sig: sig.clone(),
+        event_id: "1-2".into(),
+        slot: 0,
+    };
+    for text in [format!("{sig:?}"), format!("{member:?}")] {
+        let number = format!("{:.4}", sig.vec.values()[0]);
+        assert!(!text.contains(&number), "{text}");
+        assert!(text.contains("Signature(…)"), "{text}");
+    }
+    let found = fake::FakeEngine.analyse(&image("5")).unwrap();
+    assert!(!format!("{:?}", found[0]).contains("Signature"));
+}
+
+#[test]
+fn erase_all_removes_the_whole_folder_but_the_settings() {
+    let f = fixture("erase");
+    f.enable();
+    f.consent(ANNA);
+    let a = f.seen(1, "7;8");
+    f.faces()
+        .assign_group(&f.hub, &f.group_of(&a), ANNA)
+        .ok();
+    let erased = f.faces().erase_all(&f.hub).unwrap();
+    assert!(erased >= 2);
+    assert!(f.hub.detection().store().get(&a.id).unwrap().faces.is_empty());
+    assert_eq!(f.files_in("personnes"), 0);
+    assert_eq!(f.files_in("vignettes"), 0);
+    assert!(!f.visages().join("inconnus.json").exists());
+    assert!(f.visages().join("reglages.json").exists());
+}
+
+#[test]
+fn bad_files_are_ignored_not_fatal() {
+    let f = fixture("badfiles");
+    let root = f.visages();
+    std::fs::create_dir_all(root.join("personnes")).unwrap();
+    std::fs::write(root.join("inconnus.json"), "{pas du json").unwrap();
+    std::fs::write(root.join("personnes").join("aude0123.bin"), b"abc").unwrap();
+    std::fs::write(root.join("personnes").join("../evil.bin"), b"abc").ok();
+    let lib = Library::open(Some(&f.dir));
+    assert!(lib.groups().is_empty() && lib.person_sigs(ANNA).is_empty());
+}

@@ -1,0 +1,602 @@
+//! Reconnaissance des visages de la maison (lot 2, côté serveur). Voir
+//! `docs/reconnaissance-visages.md`, qui fait foi.
+//!
+//! # La chaîne
+//!
+//! ```text
+//! fin d'un passage « Personne » (detection/watcher.rs) ── capture JPEG ──▶ file bornée (8 tâches)
+//!                       fil « visages » : moteur (engine.rs) ── visages + signatures
+//!                                   │
+//!        comparer aux personnes (cosinus, meilleure au-dessus du seuil, sinon inconnu)
+//!        ranger : chez la personne, ou dans un groupe d'inconnus (library.rs)
+//!                                   ▼
+//!     champ `faces` de l'événement (store.rs) ──▶ rediffusé aux clients + `faces_changed`
+//! ```
+//!
+//! - **Éteinte par défaut, et seulement sur le Mac** : l'interrupteur (`serveur/visages/reglages.json`)
+//!   n'a aucune route d'écriture. Éteinte, rien ne tourne, aucun fichier n'est écrit.
+//! - **Sans moteur réel** (les modèles YuNet et SFace ne sont pas encore autorisés au
+//!   téléchargement : [`engine::default_engine`]), l'interrupteur allumé dit « moteur
+//!   indisponible » et rien ne tourne.
+//! - **Rien ne bloque** : ni le fil d'analyse des caméras ni le fil d'écriture des événements
+//!   ne font l'analyse ; tout passe par la file et le fil des visages.
+//! - **Dans le doute, alerte** : un visage de qualité insuffisante n'est pas compté ; un score sous
+//!   le seuil est « inconnu ».
+//! - **Rien dans les journaux** : ni signature, ni score, ni nom ; seulement des nombres de visages.
+//! - **Reste à faire** : notifications et règles (lot 5), écrans (lots 3 et 4), moteur réel.
+
+pub mod engine;
+#[doc(hidden)]
+pub mod fake;
+pub mod library;
+pub mod settings;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
+
+use anyhow::Result;
+
+use protocol::wire::{
+    DetectedClass, DetectionEventView, FaceGroupsResponse, FaceMatch, FacesStatusView,
+};
+
+use crate::hub::Hub;
+use engine::{FaceEngine, FoundFace, CROP_SIDE, MIN_QUALITY};
+use library::{Library, Member, Sig};
+use settings::Settings;
+
+/// Tâches en attente au plus ; au-delà, la plus ancienne part (avec une ligne au journal).
+pub const QUEUE_MAX: usize = 8;
+/// Ce que dit l'état quand l'interrupteur est allumé sans moteur.
+pub const ENGINE_UNAVAILABLE: &str = "moteur indisponible";
+pub const OFF: &str = "éteinte";
+
+/// Ce qui peut échouer dans une action sur les visages.
+#[derive(Debug)]
+pub enum FacesError {
+    /// Groupe, signature ou personne inconnu.
+    NotFound,
+    /// Le compte n'a pas accepté d'être reconnu.
+    NoConsent,
+    Invalid(&'static str),
+    Io(anyhow::Error),
+}
+
+impl std::fmt::Display for FacesError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FacesError::NotFound => f.write_str("introuvable"),
+            FacesError::NoConsent => f.write_str("ce compte n'a pas accepté d'être reconnu"),
+            FacesError::Invalid(why) => f.write_str(why),
+            FacesError::Io(_) => f.write_str("écriture impossible"),
+        }
+    }
+}
+
+struct Job {
+    event_id: String,
+    jpeg: Vec<u8>,
+}
+
+#[derive(Default)]
+struct Queue {
+    jobs: VecDeque<Job>,
+    closed: bool,
+}
+
+struct Shared {
+    queue: Mutex<Queue>,
+    wake: Condvar,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn now() -> f64 {
+    chrono::Utc::now().timestamp() as f64
+}
+
+pub struct Faces {
+    /// Le dossier de données (`None` en démonstration : rien n'est lu ni écrit).
+    data_dir: Option<PathBuf>,
+    models_dir: PathBuf,
+    settings: Mutex<Settings>,
+    engine: Mutex<Option<Arc<dyn FaceEngine>>>,
+    /// Le moteur réel a déjà été cherché (une seule fois).
+    engine_tried: Mutex<bool>,
+    library: Mutex<Library>,
+    shared: Arc<Shared>,
+    worker_started: Mutex<bool>,
+}
+
+fn encode_thumb(crop: &[u8]) -> Option<Vec<u8>> {
+    if crop.len() != CROP_SIDE * CROP_SIDE * 3 {
+        return None;
+    }
+    let mut out = Vec::new();
+    jpeg_encoder::Encoder::new(&mut out, 80)
+        .encode(
+            crop,
+            CROP_SIDE as u16,
+            CROP_SIDE as u16,
+            jpeg_encoder::ColorType::Rgb,
+        )
+        .ok()?;
+    Some(out)
+}
+
+impl Faces {
+    /// Lit `serveur/visages/` s'il existe (sans rien créer). En démonstration, rien n'est lu ni
+    /// écrit.
+    pub fn new(data_dir: &Path, models_dir: &Path, demo: bool) -> Faces {
+        let data_dir = (!demo).then(|| data_dir.to_path_buf());
+        let settings = data_dir
+            .as_ref()
+            .map(|d| {
+                d.join(crate::persistence::SERVER_DIR)
+                    .join(library::DIR)
+                    .join(settings::FILE)
+            })
+            .map(|file| match crate::persistence::load_json::<Settings>(&file) {
+                Ok(found) => found.unwrap_or_default().sanitized(),
+                Err(_) => {
+                    log::warn!("visages : réglages illisibles, reconnaissance éteinte");
+                    Settings::default()
+                }
+            })
+            .unwrap_or_default();
+        Faces {
+            library: Mutex::new(Library::open(data_dir.as_deref())),
+            data_dir,
+            models_dir: models_dir.to_path_buf(),
+            settings: Mutex::new(settings),
+            engine: Mutex::new(None),
+            engine_tried: Mutex::new(false),
+            shared: Arc::new(Shared {
+                queue: Mutex::new(Queue::default()),
+                wake: Condvar::new(),
+            }),
+            worker_started: Mutex::new(false),
+        }
+    }
+
+    pub fn settings(&self) -> Settings {
+        *lock(&self.settings)
+    }
+
+    /// Enregistre de nouveaux réglages (fenêtre du serveur, sur le Mac : **aucune route de l'API
+    /// n'appelle ceci**).
+    pub fn update(&self, new: Settings) -> Result<()> {
+        let new = new.sanitized();
+        if let Some(data_dir) = &self.data_dir {
+            let server = crate::security::server_dir(data_dir)?;
+            let dir = server.join(library::DIR);
+            crate::persistence::ensure_private_dir(&dir)?;
+            crate::persistence::save_json(&dir.join(settings::FILE), &new)?;
+        }
+        *lock(&self.settings) = new;
+        Ok(())
+    }
+
+    /// Branche un moteur (les essais, et un jour le moteur réel).
+    pub fn set_engine(&self, engine: Option<Arc<dyn FaceEngine>>) {
+        *lock(&self.engine) = engine;
+        *lock(&self.engine_tried) = true;
+    }
+
+    /// Le moteur, s'il y en a un. Le moteur réel n'est cherché que si l'interrupteur est allumé
+    /// (éteint : aucun modèle chargé).
+    fn engine(&self) -> Option<Arc<dyn FaceEngine>> {
+        if let Some(engine) = lock(&self.engine).clone() {
+            return Some(engine);
+        }
+        if !self.settings().enabled {
+            return None;
+        }
+        let mut tried = lock(&self.engine_tried);
+        if !*tried {
+            *tried = true;
+            let found = engine::default_engine(&self.models_dir);
+            if found.is_none() {
+                log::warn!("visages : allumée, mais le moteur est indisponible (aucun modèle)");
+            }
+            *lock(&self.engine) = found;
+        }
+        lock(&self.engine).clone()
+    }
+
+    /// L'état pour l'API et la fenêtre du serveur ; `me` : le compte qui interroge.
+    pub fn status(&self, me: Option<&str>) -> FacesStatusView {
+        let settings = self.settings();
+        let engine = if settings.enabled {
+            self.engine()
+        } else {
+            None
+        };
+        let library = lock(&self.library);
+        FacesStatusView {
+            enabled: settings.enabled,
+            available: settings.enabled && engine.is_some(),
+            engine: match (&engine, settings.enabled) {
+                (_, false) => OFF.into(),
+                (Some(e), true) => e.name(),
+                (None, true) => ENGINE_UNAVAILABLE.into(),
+            },
+            threshold_day: settings.threshold_day,
+            threshold_night: settings.threshold_night,
+            unknown_groups: library.group_count(),
+            my_consent: me.is_some_and(|m| library.has_consent(m)),
+            my_signatures: me.map_or(0, |m| library.signature_count(m)),
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Après un passage
+    // -----------------------------------------------------------------------
+
+    /// Un passage est fini (avec sa meilleure capture) : ses visages sont à chercher, si la
+    /// reconnaissance est allumée, qu'un moteur est prêt et qu'une personne a été vue.
+    pub fn on_close(&self, hub: &Arc<Hub>, event: &DetectionEventView, jpeg: &[u8]) {
+        if jpeg.is_empty()
+            || !event.classes.contains(&DetectedClass::Personne)
+            || !self.settings().enabled
+            || self.engine().is_none()
+        {
+            return;
+        }
+        self.ensure_worker(hub);
+        let dropped = {
+            let mut queue = lock(&self.shared.queue);
+            if queue.closed {
+                return;
+            }
+            let dropped = if queue.jobs.len() >= QUEUE_MAX {
+                queue.jobs.pop_front().map(|j| j.event_id)
+            } else {
+                None
+            };
+            queue.jobs.push_back(Job {
+                event_id: event.id.clone(),
+                jpeg: jpeg.to_vec(),
+            });
+            dropped
+        };
+        self.shared.wake.notify_one();
+        if let Some(id) = dropped {
+            log::warn!("visages : file pleine, les visages de l'événement {id} ne sont pas cherchés");
+        }
+    }
+
+    fn ensure_worker(&self, hub: &Arc<Hub>) {
+        let mut started = lock(&self.worker_started);
+        if *started {
+            return;
+        }
+        let (shared, weak) = (self.shared.clone(), Arc::downgrade(hub));
+        match std::thread::Builder::new()
+            .name("visages".into())
+            .spawn(move || worker(&shared, &weak))
+        {
+            Ok(_) => *started = true,
+            Err(e) => log::error!("fil des visages impossible : {e}"),
+        }
+    }
+
+    /// Arrêt du serveur : le fil finit la tâche en cours et s'arrête ; les autres sont abandonnées.
+    pub fn shutdown(&self) {
+        lock(&self.shared.queue).closed = true;
+        lock(&self.shared.queue).jobs.clear();
+        self.shared.wake.notify_all();
+    }
+
+    /// Analyse une capture (fil des visages) : moteur, comparaison, rangement, fiche, diffusion.
+    fn process(&self, hub: &Hub, job: &Job) {
+        let (Some(engine), true) = (self.engine(), self.settings().enabled) else {
+            return;
+        };
+        let store = hub.detection().store();
+        if store.get(&job.event_id).is_none() {
+            return;
+        }
+        let found = match engine.analyse(&job.jpeg) {
+            Ok(found) => found,
+            Err(why) => {
+                log::warn!("visages : analyse impossible : {why}");
+                return;
+            }
+        };
+        let matches = self.ingest(&job.event_id, found);
+        if matches.is_empty() {
+            return;
+        }
+        log::info!(
+            "visages : {} visage(s) dans l'événement {}",
+            matches.len(),
+            job.event_id
+        );
+        if let Some(event) = store.edit_faces(&job.event_id, |faces| *faces = matches) {
+            hub.publish_detection(&event, None, false);
+        }
+        hub.publish_faces_changed();
+    }
+
+    /// Compare et range les visages d'un événement ; rend le champ `faces` de la fiche (un visage
+    /// par personne reconnue, avec son meilleur score ; un par inconnu). Les visages de qualité
+    /// insuffisante ne comptent pas.
+    pub(crate) fn ingest(&self, event_id: &str, found: Vec<FoundFace>) -> Vec<FaceMatch> {
+        let settings = self.settings();
+        let at = now();
+        let mut library = lock(&self.library);
+        library.prune(at, crate::detection::store::RETENTION.as_secs_f64());
+        let mut out: Vec<FaceMatch> = Vec::new();
+        for face in found {
+            if face.quality < MIN_QUALITY {
+                continue;
+            }
+            let threshold = settings.threshold(face.night);
+            let thumb = encode_thumb(&face.crop);
+            let sig = Sig {
+                id: library::new_id(),
+                night: face.night,
+                vec: face.signature,
+                at,
+            };
+            let best = library.best_person(&sig.vec);
+            let result = match best {
+                Some((person, score)) if score >= threshold => {
+                    let kept = library.add_to_person(&person, sig, thumb.as_deref());
+                    match out
+                        .iter_mut()
+                        .find(|m| m.person.as_deref() == Some(person.as_str()))
+                    {
+                        Some(known) => known.score = known.score.max(score),
+                        None => out.push(FaceMatch {
+                            person: Some(person),
+                            score,
+                        }),
+                    }
+                    kept.map(|_| ())
+                }
+                other => {
+                    let score = other.map_or(0.0, |(_, s)| s.clamp(0.0, 1.0));
+                    let slot = out.len();
+                    out.push(FaceMatch {
+                        person: None,
+                        score,
+                    });
+                    let member = Member {
+                        sig,
+                        event_id: event_id.to_string(),
+                        slot,
+                    };
+                    library
+                        .add_unknown(member, thumb.as_deref(), threshold, at)
+                        .map(|_| ())
+                }
+            };
+            if let Err(e) = result {
+                log::warn!("visages : un visage n'a pas pu être rangé : {e}");
+            }
+        }
+        out
+    }
+
+    // -----------------------------------------------------------------------
+    // Lecture
+    // -----------------------------------------------------------------------
+
+    /// Les groupes d'inconnus, les personnes et les comptes qui ont donné leur accord.
+    /// `names` : le nom affiché d'un compte actif (`None` : compte inconnu ou désactivé).
+    pub fn groups(&self, names: &dyn Fn(&str) -> Option<String>) -> FaceGroupsResponse {
+        let mut library = lock(&self.library);
+        library.prune(now(), crate::detection::store::RETENTION.as_secs_f64());
+        FaceGroupsResponse {
+            groups: library.groups_view(),
+            people: library
+                .people()
+                .iter()
+                .map(|p| library.person_view(p, names(p).unwrap_or_else(|| p.clone())))
+                .collect(),
+            consenting: library
+                .consenting()
+                .iter()
+                .filter_map(|p| Some(library.person_view(p, names(p)?)))
+                .collect(),
+        }
+    }
+
+    /// La vignette d'une signature (JPEG).
+    pub fn thumb(&self, id: &str) -> Option<Vec<u8>> {
+        lock(&self.library).thumb(id)
+    }
+
+    // -----------------------------------------------------------------------
+    // Actions (nommer, corriger, consentir, oublier)
+    // -----------------------------------------------------------------------
+
+    /// Un événement a changé : rediffusé aux clients.
+    fn publish(hub: &Hub, events: &[DetectionEventView]) {
+        for event in events {
+            hub.publish_detection(event, None, false);
+        }
+        hub.publish_faces_changed();
+    }
+
+    /// Donne le nom d'un compte au visage `slot` d'un événement (s'il est encore inconnu). Si le
+    /// compte y figure déjà, les deux entrées n'en font qu'une. Rend la fiche changée et, quand
+    /// une entrée a disparu, son rang.
+    fn relabel(
+        hub: &Hub,
+        event_id: &str,
+        slot: usize,
+        person: &str,
+    ) -> (Option<DetectionEventView>, Option<usize>) {
+        let mut removed = None;
+        let event = hub.detection().store().edit_faces(event_id, |faces| {
+            if slot >= faces.len() || faces[slot].person.is_some() {
+                return;
+            }
+            match faces
+                .iter()
+                .position(|f| f.person.as_deref() == Some(person))
+            {
+                Some(i) => {
+                    faces[i].score = faces[i].score.max(faces[slot].score);
+                    faces.remove(slot);
+                    removed = Some(slot);
+                }
+                None => faces[slot].person = Some(person.to_string()),
+            }
+        });
+        (event, removed)
+    }
+
+    /// Les signatures déplacées vers `person` : les événements d'où elles viennent prennent son
+    /// nom. `members` : celles qui viennent d'être tirées d'un groupe (le groupe n'existe plus,
+    /// leurs rangs se décalent entre elles).
+    fn name_events(
+        hub: &Hub,
+        library: &mut Library,
+        mut members: Vec<(String, usize)>,
+        person: &str,
+    ) -> Vec<DetectionEventView> {
+        let mut changed = Vec::new();
+        for i in 0..members.len() {
+            let (event_id, slot) = members[i].clone();
+            if event_id.is_empty() {
+                continue;
+            }
+            let (event, removed) = Self::relabel(hub, &event_id, slot, person);
+            changed.extend(event);
+            if let Some(gone) = removed {
+                library.shift_slots(&event_id, &[gone]);
+                for later in members.iter_mut().skip(i + 1).filter(|m| m.0 == event_id) {
+                    if later.1 > gone {
+                        later.1 -= 1;
+                    }
+                }
+            }
+        }
+        changed
+    }
+
+    /// « C'est… » : tout le groupe passe à cette personne (qui doit avoir donné son accord).
+    pub fn assign_group(&self, hub: &Hub, group: &str, person: &str) -> Result<(), FacesError> {
+        let mut library = lock(&self.library);
+        let members = library.assign_group(group, person)?;
+        let links = members.into_iter().map(|m| (m.event_id, m.slot)).collect();
+        let changed = Self::name_events(hub, &mut library, links, person);
+        drop(library);
+        Self::publish(hub, &changed);
+        Ok(())
+    }
+
+    pub fn merge_groups(&self, hub: &Hub, a: &str, b: &str) -> Result<(), FacesError> {
+        lock(&self.library).merge(a, b)?;
+        Self::publish(hub, &[]);
+        Ok(())
+    }
+
+    pub fn ignore_group(&self, hub: &Hub, id: &str, ignored: bool) -> Result<(), FacesError> {
+        lock(&self.library).set_ignored(id, ignored)?;
+        Self::publish(hub, &[]);
+        Ok(())
+    }
+
+    /// Corrige une signature : chez une personne (`Some`, qui doit avoir donné son accord) ou de
+    /// nouveau parmi les inconnus (`None`).
+    pub fn assign_signature(
+        &self,
+        hub: &Hub,
+        signature: &str,
+        person: Option<&str>,
+    ) -> Result<(), FacesError> {
+        let settings = self.settings();
+        let mut library = lock(&self.library);
+        let link = library.move_signature(signature, person, |n| settings.threshold(n), now())?;
+        let changed = match (link, person) {
+            (Some(link), Some(person)) => Self::name_events(hub, &mut library, vec![link], person),
+            _ => Vec::new(),
+        };
+        drop(library);
+        Self::publish(hub, &changed);
+        Ok(())
+    }
+
+    /// Donne (ou retire) l'accord d'un compte. **Le retrait efface aussi son visage** : une donnée
+    /// biométrique ne reste pas sans accord.
+    pub fn set_consent(&self, hub: &Hub, person: &str, on: bool) -> Result<(), FacesError> {
+        lock(&self.library).set_consent(person, on)?;
+        if !on {
+            self.forget(hub, person)?;
+        }
+        Ok(())
+    }
+
+    /// « Oublier mon visage » : toutes les signatures et vignettes de la personne sont effacées, et
+    /// ses anciens événements repassent à « Personne » (son entrée disparaît de `faces`). Rend le
+    /// nombre de signatures effacées. Marche allumée ou non, avec ou sans moteur.
+    pub fn forget(&self, hub: &Hub, person: &str) -> Result<usize, FacesError> {
+        let mut library = lock(&self.library);
+        let count = library.forget(person)?;
+        let changed = hub.detection().store().strip_person(person);
+        for (event, removed) in &changed {
+            library.shift_slots(&event.id, removed);
+        }
+        drop(library);
+        let events: Vec<DetectionEventView> = changed.into_iter().map(|(e, _)| e).collect();
+        Self::publish(hub, &events);
+        Ok(count)
+    }
+
+    /// « Tout effacer » (fenêtre du serveur, et en éteignant l'interrupteur si on le choisit) :
+    /// tout le dossier des visages et le champ `faces` de tous les événements.
+    pub fn erase_all(&self, hub: &Hub) -> Result<usize, FacesError> {
+        let count = lock(&self.library).erase_all()?;
+        let store = hub.detection().store();
+        let events: Vec<DetectionEventView> = store
+            .all()
+            .iter()
+            .filter(|e| !e.faces.is_empty())
+            .filter_map(|e| store.edit_faces(&e.id, Vec::clear))
+            .collect();
+        Self::publish(hub, &events);
+        Ok(count)
+    }
+
+    /// Le moteur factice des essais, branché d'un coup.
+    #[cfg(test)]
+    pub(crate) fn use_fake_engine(&self) {
+        self.set_engine(Some(Arc::new(fake::FakeEngine)));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn library(&self) -> MutexGuard<'_, Library> {
+        lock(&self.library)
+    }
+}
+
+/// Le fil des visages : une tâche à la fois, jusqu'à l'arrêt ou la disparition du hub.
+fn worker(shared: &Shared, hub: &Weak<Hub>) {
+    loop {
+        let job = {
+            let mut queue = lock(&shared.queue);
+            loop {
+                if queue.closed {
+                    return;
+                }
+                if let Some(job) = queue.jobs.pop_front() {
+                    break job;
+                }
+                queue = shared.wake.wait(queue).unwrap_or_else(|e| e.into_inner());
+            }
+        };
+        let Some(hub) = hub.upgrade() else { return };
+        hub.detection().faces().process(&hub, &job);
+    }
+}

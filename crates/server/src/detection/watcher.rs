@@ -247,6 +247,7 @@ pub(crate) async fn run(
     detection.set_watched(&BTreeSet::new());
     drain(running, writer, writer_thread).await;
     detection.descriptions().shutdown(&hub);
+    detection.faces().shutdown();
 }
 
 /// Attente (bornée, [`SHUTDOWN_WAIT`] au total) de la fin des veilles, de la clôture de leurs
@@ -398,6 +399,8 @@ fn write_job(hub: &Arc<Hub>, job: WriteJob) {
         None => {
             hub.publish_detection(&saved, None, false);
             descriptions.on_close(hub, &saved, jpeg);
+            // Reconnaissance des visages : après la fin du passage, hors de ce fil (file bornée).
+            hub.detection().faces().on_close(hub, &saved, jpeg);
             // Notification web push (ticket n° 17) : un message par passage, maintenant ou avec
             // sa description si elle est attendue.
             hub.push_detection_closed(&saved);

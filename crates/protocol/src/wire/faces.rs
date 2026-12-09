@@ -1,0 +1,100 @@
+//! Reconnaissance des visages de la maison : les corps de l'API (`docs/reconnaissance-visages.md`).
+//!
+//! Tout est ajouté sans relever le protocole. Aucune signature, aucun score par personne autre que
+//! celui de l'événement : seulement des identifiants de signature (pour les vignettes) et des
+//! comptes.
+
+use serde::{Deserialize, Serialize};
+
+/// `GET /api/faces/status`
+pub const FACES_STATUS_PATH: &str = "/api/faces/status";
+/// `GET /api/faces/groups`
+pub const FACES_GROUPS_PATH: &str = "/api/faces/groups";
+/// `GET /api/faces/thumb/{id}` : la vignette (`image/jpeg`) d'une signature.
+pub const FACES_THUMB_PATH: &str = "/api/faces/thumb/{id}";
+
+/// Où en est la reconnaissance. L'interrupteur général est en lecture seule : il se règle dans
+/// Ostal Server, sur le Mac.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct FacesStatusView {
+    /// L'interrupteur général (éteint par défaut).
+    pub enabled: bool,
+    /// Un moteur est chargé et la reconnaissance tourne (allumée **et** moteur prêt).
+    pub available: bool,
+    /// L'état en clair : « éteinte », « moteur indisponible », ou le nom du moteur.
+    pub engine: String,
+    /// Seuils de similarité (cosinus), de jour et de nuit (infrarouge).
+    pub threshold_day: f32,
+    pub threshold_night: f32,
+    /// Combien de groupes d'inconnus (ignorés compris) sont en attente.
+    pub unknown_groups: usize,
+    /// Le compte qui interroge a accepté d'être reconnu.
+    pub my_consent: bool,
+    /// Combien de signatures de ce compte sont gardées.
+    pub my_signatures: usize,
+}
+
+/// Un groupe de visages inconnus qui se ressemblent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FaceGroupView {
+    pub id: String,
+    /// Nombre de signatures.
+    pub count: usize,
+    /// « Ne pas me le proposer » (affiche, télévision…).
+    pub ignored: bool,
+    /// Premier et dernier passage (s Unix).
+    pub first_seen: f64,
+    pub last_seen: f64,
+    /// Identifiants de signature des premières vignettes (au plus 6).
+    pub thumbs: Vec<String>,
+}
+
+/// Une personne reconnue (un compte qui a accepté).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FacePersonView {
+    /// L'identifiant du compte.
+    pub person: String,
+    pub display_name: String,
+    pub count: usize,
+    pub thumbs: Vec<String>,
+}
+
+/// `GET /api/faces/groups`
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct FaceGroupsResponse {
+    pub groups: Vec<FaceGroupView>,
+    pub people: Vec<FacePersonView>,
+    /// Les comptes qui ont donné leur accord : ceux que « C'est… » propose.
+    pub consenting: Vec<FacePersonView>,
+}
+
+/// `POST /api/faces/groups/{id}/assign` et `POST /api/faces/{signature}/assign`. Pour une
+/// signature, `person: null` la renvoie aux inconnus.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct FaceAssignRequest {
+    #[serde(default)]
+    pub person: Option<String>,
+}
+
+/// `POST /api/faces/groups/{a}/merge`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FaceMergeRequest {
+    pub b: String,
+}
+
+/// `POST /api/faces/groups/{id}/ignore`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FaceIgnoreRequest {
+    #[serde(default = "yes")]
+    pub ignored: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// `POST /api/me/faces/consent`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FaceConsentRequest {
+    pub consent: bool,
+}

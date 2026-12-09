@@ -231,6 +231,12 @@ impl Hub {
         }
     }
 
+    /// Les visages appris ou les groupes d'inconnus ont changé : les écrans ouverts se rafraîchissent.
+    pub fn publish_faces_changed(&self) {
+        let mut st = self.lock();
+        self.publish(&mut st, WireEvent::FacesChanged {});
+    }
+
     /// La description d'un passage est arrivée (déjà enregistrée et diffusée), ou ne viendra pas :
     /// les règles qui l'attendaient partent.
     pub fn detection_described(&self, event: &DetectionEventView) {
