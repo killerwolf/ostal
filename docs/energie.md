@@ -91,7 +91,12 @@ jamais l'identifiant, le PCE ni le mot de passe.
 ## Connexion et appels
 
 1. `GET https://monespace.grdf.fr/` : redirection vers la page de connexion Okta de
-   `connexion.grdf.fr`, qui porte un `stateToken` (les `-` écrits `\x2D`).
+   `connexion.grdf.fr`, qui porte un `stateToken` (les `-` écrits `\x2D`). Comme pygazpar, on prend
+   la première occurrence qui a une valeur lisible (une `null` ou vide plus haut est sautée) ; la clé
+   et la valeur peuvent aussi être entre guillemets échappés (`\"`, `\x22`, `\u0022`, `&quot;`, d'une
+   configuration écrite dans une chaîne ou un attribut), simples ou sans guillemets, avec des `\`
+   doublés et des `\/` ; en dernier recours un `?stateToken=…` d'une adresse, puis un `stateHandle`
+   de la page. Le cookie `ln` (l'identifiant) n'est posé qu'après cette page, comme pygazpar.
 2. `POST https://connexion.grdf.fr/idp/idx/identify` (`identifier`, `stateHandle`), puis
    `POST …/idp/idx/challenge/answer` (`credentials.passcode`, `stateHandle`).
 3. `success.href` est suivi jusqu'à monespace.grdf.fr, qui pose le cookie de session.
@@ -148,7 +153,28 @@ suivies et le nombre de cookies reçus pour monespace.grdf.fr). Étapes : page d
 `stateToken`, `identify`, `challenge/answer`, `success.href` et redirections, cookie de session, liste des
 PCE, relevés. Jamais de corps de réponse, d'adresse complète, de cookie, de jeton (`stateToken`,
 `stateHandle`), d'identifiant, de mot de passe ni de PCE : les clés qui ressemblent à un PCE ou à une
-donnée sont écrites `<masqué>`.
+donnée sont écrites `<masqué>`. À l'étape `stateToken`, le motif dit pourquoi le jeton manque
+(`absent de la page`, ou `illisible :` valeur à caractère inattendu, valeur vide, sans valeur entre
+guillemets (null ?), mot sans « : ») et la ligne ajoute
+`page : stateToken ×N (formes), stateHandle ×N (formes), repères […]` : le nombre d'occurrences, leurs
+formes et des mots connus présents dans la page (`interactionHandle`, `introspect`, `oktaData`,
+`OktaSignIn`, `captcha`, `<form`, `<noscript`…), en mots fixes, jamais une valeur ni sa longueur.
+
+**Outil de mise au point `gazpar-essai`.** Pour voir la connexion en direct, sans le serveur :
+`cargo run --offline -p ostal-server --example gazpar-essai -- [--jusqua accueil|identify|challenge|session|releves] [--brut DOSSIER] [--pce PCE] [--jours N]`.
+Il passe par le même code que le serveur (`gazpar::fetch_observed`, la session de `CurlGazpar`) : une
+correction trouvée ici vaut pour le serveur. Les identifiants sont lus dans
+`~/.config/ostal/gazpar-essai.env` (ou `--env FICHIER`), hors du dépôt, en `chmod 600` :
+`GRDF_LOGIN=…` et `GRDF_PASSWORD=…`. **Une seule** tentative par lancement, sans nouvel essai ; les
+connexions du serveur comptent aussi chez GRDF. `--jusqua accueil` n'envoie aucun identifiant : c'est le
+premier essai à faire. Pour chaque requête : méthode, hôte et chemin (sans requête), statut, `Location`,
+type, taille, noms des cookies reçus, clés JSON de premier et second niveau, codes Okta (`remediation`,
+clés et classes des `messages`) ; pour la page de connexion, les repères du diagnostic et un « squelette »
+de chaque `stateToken`/`stateHandle` avec 40 caractères de contexte, où chaque valeur est remplacée par sa
+longueur et sa classe de caractères ; pour les relevés, le nombre de jours et les dates extrêmes. Tout
+l'affichage est masqué (identifiant, mot de passe, jetons et cookies vus, e-mails, suites de 14 chiffres,
+longs jetons). `--brut DOSSIER` enregistre les réponses entières, **avec leurs secrets**, dans un dossier
+`0700` hors du dépôt, pour soi seul : à effacer après usage. Jamais par défaut.
 
 # La feuille Consommation : un graphique combiné
 

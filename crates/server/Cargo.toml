@@ -14,6 +14,13 @@ path = "src/lib.rs"
 name = "ostal-server"
 path = "src/main.rs"
 
+# Outil de mise au point de la connexion GRDF (docs/energie.md) ; ses essais (masquage, fichier
+# d'identifiants) tournent avec `cargo test`.
+[[example]]
+name = "gazpar-essai"
+path = "examples/gazpar-essai.rs"
+test = true
+
 [dependencies]
 protocol = { path = "../protocol" }
 anyhow = "1"

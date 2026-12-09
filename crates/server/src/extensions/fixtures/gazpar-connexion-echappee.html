@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head><title>GRDF - Connexion</title></head>
+<body>
+<noscript>Activez JavaScript pour vous connecter.</noscript>
+<div id="okta-login-container"></div>
+<script type="text/javascript">
+  // Page inventée : la configuration du widget écrite dans une chaîne (guillemets et `\` échappés),
+  // précédée d'un `stateToken` nul et d'un vide. Aucune donnée réelle.
+  window.okta = { locale: "fr", stateToken: null, "stateToken": "" };
+  var oktaData = JSON.parse("{\"redirectUri\":\"https:\\/\\/monespace.grdf.fr\\/_codexch\",\"isMobileClientLogin\":false,\"signIn\":{\"logoText\":\"GRDF\",\"stateToken\":\"02.id.FICTIF\\x2DJETON\\x2DDETAT\\x2D0000\",\"interactionHandle\":null,\"language\":\"fr\"}}");
+</script>
+</body>
+</html>

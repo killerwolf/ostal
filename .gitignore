@@ -7,3 +7,6 @@ maison.json
 maison-demo.json
 *.json.tmp
 dist/
+# Identifiants des outils de mise au point (gazpar-essai) : hors du dépôt, mais au cas où.
+*.env
+gazpar-essai.env

@@ -9,7 +9,8 @@
 //!   l'un ni l'autre ne va au journal, dans l'API ou dans `gazpar.json` (des empreintes seulement).
 //! - **Connexion** (une par relevé, jamais plus de [`MAX_LOGINS_PER_DAY`] par jour) : la page
 //!   d'accueil de monespace.grdf.fr renvoie vers la page de connexion Okta de connexion.grdf.fr, qui
-//!   porte un `stateToken` ; `POST /idp/idx/identify` (l'identifiant), puis
+//!   porte un `stateToken` (lu sous toutes ses formes plausibles, sinon un `stateHandle` : voir
+//!   [`login_token`]) ; `POST /idp/idx/identify` (l'identifiant), puis
 //!   `POST /idp/idx/challenge/answer` (le mot de passe) rendent `success.href`, suivi jusqu'à
 //!   monespace.grdf.fr qui pose le cookie de session. Les redirections sont suivies à la main
 //!   (au plus [`MAX_REDIRECTS`], https et `*.grdf.fr` seulement) avec un petit bocal à cookies en
@@ -74,6 +75,11 @@ const RETRY_MIN_S: f64 = 600.0;
 const RETRY_MAX_S: f64 = 3600.0;
 const TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_BYTES: usize = 4 * 1024 * 1024;
+/// La plus longue valeur de jeton acceptée : le `stateToken` de GRDF fait près de 4 700
+/// caractères (essai du 9/12/2026, l'ancienne limite de 4 096 le refusait) ; large marge.
+const MAX_TOKEN: usize = 32 * 1024;
+/// La même, avant dé-échappement (`\x2D` prend quatre caractères pour un).
+const MAX_TOKEN_RAW: usize = 4 * MAX_TOKEN;
 
 pub static DESCRIPTOR: Descriptor = Descriptor {
     id: ID,
@@ -183,7 +189,7 @@ pub const OUTSIDE_GRDF: &str = "adresse hors de *.grdf.fr (https)";
 pub enum Step {
     /// La page d'accueil de monespace.grdf.fr et sa redirection vers Okta.
     Home,
-    /// Le `stateToken` de la page de connexion.
+    /// Le jeton de la page de connexion (`stateToken`, sinon `stateHandle`).
     StateToken,
     /// `POST /idp/idx/identify`.
     Identify,
@@ -228,6 +234,9 @@ pub struct Seen {
     pub codes: Vec<String>,
     /// L'hôte où l'on était envoyé (redirection, `success.href`), s'il y en a un.
     pub next_host: Option<String>,
+    /// Pour la page de connexion sans jeton lisible : ce qu'elle porte, en mots fixes (voir
+    /// [`page_clues`]) ; jamais une valeur, un caractère ni une longueur de jeton.
+    pub page: Option<String>,
 }
 
 /// La ligne de diagnostic d'une réponse inattendue.
@@ -267,6 +276,9 @@ impl Diagnostic {
         }
         if let Some(next) = &s.next_host {
             parts.push(format!("vers l'hôte {next}"));
+        }
+        if let Some(page) = &s.page {
+            parts.push(format!("page : {page}"));
         }
         if self.hops > 0 {
             parts.push(format!("après {} redirection(s)", self.hops));
@@ -428,6 +440,7 @@ pub(crate) fn seen(url: &str, reply: &crate::curl::Reply) -> Seen {
         shape: Some(shape),
         codes,
         next_host,
+        page: None,
     }
 }
 
@@ -457,53 +470,244 @@ pub trait GazparApi: Send + Sync {
 
 // ---- analyse de la connexion (fonctions pures) -----------------------------------------------
 
-/// Le `stateToken` de la page de connexion (`"stateToken" : "02.id.…"`, les `-` écrits `\x2D`
-/// ou `\u002D`). Comme pygazpar, la première occurrence qui a une valeur entre guillemets (une
-/// autre `"stateToken": null` plus haut ne compte pas). `None` : absent, ou des caractères
-/// inattendus.
-pub fn state_token(html: &str) -> Option<String> {
-    const KEY: &str = "\"stateToken\"";
-    let mut from = 0;
-    while let Some(i) = html[from..].find(KEY) {
-        let at = from + i + KEY.len();
-        from = at;
-        let Some(rest) = html[at..].trim_start().strip_prefix(':') else {
-            continue;
-        };
-        let Some(rest) = rest.trim_start().strip_prefix('"') else {
-            continue;
-        };
-        return rest.find('"').and_then(|end| unescape_token(&rest[..end]));
-    }
-    None
+/// Les guillemets qu'on reconnaît autour d'une clé ou d'une valeur de la page de connexion : en
+/// clair, échappés pour JavaScript (`\"`, `\x22`, `\u0022`, d'une configuration écrite dans une
+/// chaîne) ou pour le HTML (`&quot;`, `&#34;`, d'un attribut `data-…`).
+const QUOTES: [&str; 7] = ["\\u0022", "\\x22", "\\\"", "&quot;", "&#34;", "\"", "'"];
+
+fn quote_at(s: &str) -> Option<&'static str> {
+    QUOTES.iter().find(|q| s.starts_with(**q)).copied()
 }
 
-fn unescape_token(raw: &str) -> Option<String> {
+/// La forme d'une occurrence d'une clé (`stateToken`, `stateHandle`) dans la page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenForm {
+    /// Une valeur lisible entre guillemets (`"clé" : "valeur"`, guillemets échappés compris).
+    Read,
+    /// Lisible, dans une adresse (`?stateToken=…`).
+    InUrl,
+    /// Entre guillemets, mais vide.
+    Empty,
+    /// Entre guillemets, mais un caractère ou un échappement inattendu.
+    Odd,
+    /// `:` suivi d'autre chose qu'une chaîne (`null`, une variable…).
+    NoString,
+    /// Le mot seul, sans `:` ni `=` (dans du code : `signIn.stateToken`…).
+    Mention,
+}
+
+impl TokenForm {
+    fn label(self) -> &'static str {
+        match self {
+            TokenForm::Read => "lisible",
+            TokenForm::InUrl => "dans une adresse",
+            TokenForm::Empty => "vide",
+            TokenForm::Odd => "caractère inattendu",
+            TokenForm::NoString => "sans chaîne (null ?)",
+            TokenForm::Mention => "sans « : »",
+        }
+    }
+}
+
+fn ident_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '$'
+}
+
+/// Ce qu'on a trouvé d'une clé dans la page : chaque occurrence (forme et, si lisible, valeur).
+fn scan_key(html: &str, key: &str) -> Vec<(TokenForm, Option<String>)> {
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(i) = html[from..].find(key) {
+        let start = from + i;
+        let at = start + key.len();
+        from = at;
+        let before = html[..start].chars().next_back();
+        let after = html[at..].chars().next();
+        let quoted = QUOTES.iter().any(|q| html[..start].ends_with(q));
+        if (before.is_some_and(ident_char) && !quoted) || after.is_some_and(ident_char) {
+            continue; // une autre clé (`oktaStateToken`, `stateTokenExpiry`…)
+        }
+        if found.len() >= 99 {
+            break;
+        }
+        let rest = &html[at..];
+        // Dans une adresse : `?stateToken=…` ou `&stateToken=…`.
+        if matches!(before, Some('?' | '&')) {
+            if let Some(value) = rest.strip_prefix('=') {
+                let end = value
+                    .find(|c: char| "&#\"'<>\\".contains(c) || c.is_whitespace())
+                    .unwrap_or(value.len());
+                found.push(match decode_token(&value[..end]) {
+                    Some(v) => (TokenForm::InUrl, Some(v)),
+                    None if end == 0 => (TokenForm::Empty, None),
+                    None => (TokenForm::Odd, None),
+                });
+                continue;
+            }
+        }
+        // La clé, son guillemet fermant (ou aucun : clé JavaScript nue), puis `:`.
+        let rest = match quote_at(rest) {
+            Some(q) => &rest[q.len()..],
+            None => rest,
+        };
+        let Some(rest) = rest.trim_start().strip_prefix(':') else {
+            found.push((TokenForm::Mention, None));
+            continue;
+        };
+        let rest = rest.trim_start();
+        let Some(q) = quote_at(rest) else {
+            found.push((TokenForm::NoString, None));
+            continue;
+        };
+        let rest = &rest[q.len()..];
+        let Some(end) = rest.find(q).filter(|end| *end <= MAX_TOKEN_RAW) else {
+            found.push((TokenForm::Odd, None));
+            continue;
+        };
+        let raw = &rest[..end];
+        found.push(if raw.is_empty() {
+            (TokenForm::Empty, None)
+        } else {
+            match decode_token(raw) {
+                Some(v) => (TokenForm::Read, Some(v)),
+                None => (TokenForm::Odd, None),
+            }
+        });
+    }
+    found
+}
+
+/// Un passage d'échappements JavaScript : `\xHH`, `\uHHHH`, `\/`, `\\`, `\-`. `None` : un autre
+/// échappement, ou un échappement coupé.
+fn unescape_js(raw: &str) -> Option<String> {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars();
     while let Some(c) = chars.next() {
-        if c == '\\' {
-            let width = match chars.next()? {
-                'x' => 2,
-                'u' => 4,
-                _ => return None,
-            };
-            let hex: String = chars.by_ref().take(width).collect();
-            if hex.len() != width {
-                return None;
-            }
-            let code = u32::from_str_radix(&hex, 16).ok()?;
-            out.push(char::from_u32(code)?);
-        } else {
+        if c != '\\' {
             out.push(c);
+            continue;
         }
+        let width = match chars.next()? {
+            'x' => 2,
+            'u' => 4,
+            c @ ('/' | '\\' | '-') => {
+                out.push(c);
+                continue;
+            }
+            _ => return None,
+        };
+        let hex: String = chars.by_ref().take(width).collect();
+        if hex.len() != width {
+            return None;
+        }
+        let code = u32::from_str_radix(&hex, 16).ok()?;
+        out.push(char::from_u32(code)?);
     }
-    let fine = !out.is_empty()
-        && out.len() <= 4096
-        && out
+    Some(out)
+}
+
+/// Une valeur de jeton dé-échappée (jusqu'à trois fois : une configuration écrite dans une
+/// chaîne double les `\`) ; `None` si elle est vide, trop longue, ou porte une espace, un
+/// guillemet, `\`, `<`, `>`, `&` ou un caractère non ASCII. Comme pygazpar, pas de liste fermée
+/// de caractères permis : le jeton repart dans du JSON.
+fn decode_token(raw: &str) -> Option<String> {
+    let mut value = raw.to_string();
+    for _ in 0..3 {
+        if !value.contains('\\') {
+            break;
+        }
+        value = unescape_js(&value)?;
+    }
+    let fine = !value.is_empty()
+        && value.len() <= MAX_TOKEN
+        && value
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-._~".contains(c));
-    fine.then_some(out)
+            .all(|c| c.is_ascii_graphic() && !"\"'\\<>&".contains(c));
+    fine.then_some(value)
+}
+
+/// La première valeur lisible d'une clé : entre guillemets d'abord, sinon dans une adresse.
+fn first_value(found: &[(TokenForm, Option<String>)]) -> Option<String> {
+    [TokenForm::Read, TokenForm::InUrl].iter().find_map(|form| {
+        found
+            .iter()
+            .find(|(f, v)| f == form && v.is_some())
+            .and_then(|(_, v)| v.clone())
+    })
+}
+
+/// Le `stateToken` de la page de connexion (`"stateToken" : "02.id.…"`, les `-` écrits `\x2D`
+/// ou `\u002D`). Comme pygazpar, la première occurrence qui a une valeur lisible : une autre vide,
+/// `null` ou illisible plus haut ne compte pas. Les guillemets peuvent être échappés (`\x22`,
+/// `\"`, `&quot;`…) ou simples ; en dernier recours, un `?stateToken=…` d'une adresse.
+pub fn state_token(html: &str) -> Option<String> {
+    first_value(&scan_key(html, "stateToken"))
+}
+
+/// Le jeton à envoyer à `/idp/idx/identify` comme `stateHandle` : le `stateToken` de la page
+/// (comme pygazpar), sinon un `stateHandle` qu'elle porterait (page Okta Identity Engine qui le
+/// donnerait sous ce nom). Sinon, un motif fixe qui dit ce qu'on a vu.
+pub fn login_token(html: &str) -> Result<String, &'static str> {
+    let tokens = scan_key(html, "stateToken");
+    if let Some(t) = first_value(&tokens) {
+        return Ok(t);
+    }
+    if let Some(h) = first_value(&scan_key(html, "stateHandle")) {
+        return Ok(h);
+    }
+    let has = |form| tokens.iter().any(|(f, _)| *f == form);
+    Err(if tokens.is_empty() {
+        "stateToken absent de la page"
+    } else if has(TokenForm::Odd) {
+        "stateToken illisible : valeur à caractère inattendu"
+    } else if has(TokenForm::Empty) {
+        "stateToken illisible : valeur vide"
+    } else if has(TokenForm::NoString) {
+        "stateToken illisible : sans valeur entre guillemets (null ?)"
+    } else {
+        "stateToken illisible : mot sans « : » (dans du code ?)"
+    })
+}
+
+/// Des repères de la page de connexion pour le diagnostic, en mots fixes : pour `stateToken` et
+/// `stateHandle`, le nombre d'occurrences et leurs formes ; puis les mots connus présents
+/// (`interactionHandle`, `introspect`, `oktaData`…). Jamais une valeur, ni rien de la page.
+pub fn page_clues(html: &str) -> String {
+    let mut parts = Vec::new();
+    for key in ["stateToken", "stateHandle"] {
+        let found = scan_key(html, key);
+        if found.is_empty() {
+            parts.push(format!("{key} ×0"));
+            continue;
+        }
+        let mut forms: Vec<&str> = Vec::new();
+        for (f, _) in &found {
+            if !forms.contains(&f.label()) {
+                forms.push(f.label());
+            }
+        }
+        parts.push(format!("{key} ×{} ({})", found.len(), forms.join(", ")));
+    }
+    const MARKERS: [&str; 10] = [
+        "interactionHandle",
+        "introspect",
+        "oktaData",
+        "OktaSignIn",
+        "okta-sign-in",
+        "signin-widget",
+        "captcha",
+        "<form",
+        "<noscript",
+        "window.location",
+    ];
+    let lower = html.to_ascii_lowercase();
+    let seen: Vec<&str> = MARKERS
+        .iter()
+        .filter(|m| lower.contains(&m.to_ascii_lowercase()))
+        .copied()
+        .collect();
+    parts.push(format!("repères [{}]", seen.join(", ")));
+    parts.join(", ")
 }
 
 /// La réponse parle d'un CAPTCHA (une clé `captcha…` non nulle, ou un champ qui s'appelle ainsi).
@@ -1035,7 +1239,6 @@ impl<'a> Session<'a> {
     }
 
     fn login(&mut self, login: &str, password: &str) -> Result<(), FetchError> {
-        self.jar.set_for_grdf("ln", login);
         self.step = Step::Home;
         let (page, _) = self.get(START_URL, &[])?;
         match page.status {
@@ -1045,11 +1248,16 @@ impl<'a> Session<'a> {
         }
         self.step = Step::StateToken;
         let html = String::from_utf8_lossy(&page.body);
-        let token = state_token(&html).ok_or(if html.contains("stateToken") {
-            FetchError::Unexpected("stateToken illisible")
-        } else {
-            FetchError::Unexpected("stateToken absent de la page")
-        })?;
+        let token = match login_token(&html) {
+            Ok(token) => token,
+            Err(why) => {
+                self.last.page = Some(page_clues(&html));
+                return Err(FetchError::Unexpected(why));
+            }
+        };
+        // Comme pygazpar : `ln` (l'identifiant) posé après la page de connexion, pas avant (Okta
+        // s'en sert pour se souvenir de l'identifiant, ce qui pourrait changer la page servie).
+        self.jar.set_for_grdf("ln", login);
         let okta = [
             OKTA_ACCEPT.to_string(),
             "Content-Type: application/json".to_string(),
@@ -1153,26 +1361,95 @@ impl GazparApi for CurlGazpar {
         if login.is_empty() || password.is_empty() || pce.is_some_and(|p| !pce_ok(p)) {
             return Err(FetchError::Rejected);
         }
-        let mut send = |method: &str, url: &str, headers: &[String], body: Option<&str>| {
-            let config = crate::curl::Call {
-                method,
-                url,
-                headers,
-                body,
-            }
-            .config()
-            .ok_or(FetchError::Unexpected(
-                "adresse ou en-tête refusés par curl",
-            ))?;
-            crate::curl::run(&config, TIMEOUT, "=https", MAX_BYTES)
-                .map_err(|_| FetchError::Unreachable)
-        };
+        let mut send = curl_send;
         let (result, notes) = fetch_with(&mut send, login, password, pce, ranges);
         for line in notes {
             log::warn!("{line}");
         }
         result
     }
+}
+
+/// Un envoi au vrai GRDF par le `curl` du système : le transport de [`CurlGazpar`] et de
+/// [`fetch_observed`].
+fn curl_send(
+    method: &str,
+    url: &str,
+    headers: &[String],
+    body: Option<&str>,
+) -> Result<crate::curl::Reply, FetchError> {
+    let config = crate::curl::Call {
+        method,
+        url,
+        headers,
+        body,
+    }
+    .config()
+    .ok_or(FetchError::Unexpected(
+        "adresse ou en-tête refusés par curl",
+    ))?;
+    crate::curl::run(&config, TIMEOUT, "=https", MAX_BYTES).map_err(|_| FetchError::Unreachable)
+}
+
+// ---- l'outil de mise au point (`examples/gazpar-essai.rs`) -----------------------------------
+
+/// Une réponse vue par l'outil de mise au point : tout ce que `curl` a rendu. **Contient des
+/// secrets** (cookies, jetons) : à masquer avant tout affichage.
+#[doc(hidden)]
+pub struct Observed<'a> {
+    pub status: u16,
+    pub location: Option<&'a str>,
+    pub set_cookies: &'a [String],
+    pub content_type: Option<&'a str>,
+    pub body: &'a [u8],
+}
+
+/// Ce qui regarde passer les appels de [`fetch_observed`] (l'outil de mise au point seulement).
+#[doc(hidden)]
+pub trait Observer {
+    /// Juste avant un envoi ; `false` : ne pas l'envoyer, la session s'arrête là ([`STOPPED`]).
+    fn before(&mut self, method: &str, url: &str) -> bool;
+    /// La réponse, ou l'erreur du transport (pas de réponse).
+    fn after(&mut self, method: &str, url: &str, reply: Result<Observed<'_>, FetchError>);
+}
+
+/// Le motif d'arrêt quand l'[`Observer`] refuse un envoi (`--jusqua`).
+#[doc(hidden)]
+pub const STOPPED: &str = "arrêt demandé par l'outil d'essai";
+
+/// La même session que [`CurlGazpar`] (même code, même `curl`), une seule fois, chaque appel
+/// montré à `observer` : pour l'outil de mise au point `examples/gazpar-essai.rs`, jamais pour le
+/// serveur. Rend le résultat et les lignes de diagnostic.
+#[doc(hidden)]
+pub fn fetch_observed(
+    login: &str,
+    password: &str,
+    pce: Option<&str>,
+    ranges: &[(NaiveDate, NaiveDate)],
+    observer: &mut dyn Observer,
+) -> (Result<Fetched, FetchError>, Vec<String>) {
+    if login.is_empty() || password.is_empty() || pce.is_some_and(|p| !pce_ok(p)) {
+        return (Err(FetchError::Rejected), Vec::new());
+    }
+    let mut send = |method: &str, url: &str, headers: &[String], body: Option<&str>| {
+        if !observer.before(method, url) {
+            return Err(FetchError::Unexpected(STOPPED));
+        }
+        let result = curl_send(method, url, headers, body);
+        let seen = match &result {
+            Ok(r) => Ok(Observed {
+                status: r.status,
+                location: r.location.as_deref(),
+                set_cookies: &r.set_cookies,
+                content_type: r.content_type.as_deref(),
+                body: &r.body,
+            }),
+            Err(e) => Err(*e),
+        };
+        observer.after(method, url, seen);
+        result
+    };
+    fetch_with(&mut send, login, password, pce, ranges)
 }
 
 // ---- la démonstration ------------------------------------------------------------------------
@@ -1822,6 +2099,7 @@ mod tests {
     const PCE: &str = "01234567890123";
 
     const PAGE: &str = include_str!("fixtures/gazpar-connexion.html");
+    const PAGE_ESCAPED: &str = include_str!("fixtures/gazpar-connexion-echappee.html");
     const IDENTIFY: &str = include_str!("fixtures/gazpar-identify.json");
     const IDENTIFY_CAPTCHA: &str = include_str!("fixtures/gazpar-identify-captcha.json");
     const IDENTIFY_CODE: &str = include_str!("fixtures/gazpar-identify-code.json");
@@ -1860,12 +2138,119 @@ mod tests {
     }
 
     #[test]
+    fn a_long_state_token_like_grdf_s_is_read() {
+        // Le vrai jeton de GRDF fait près de 4 700 caractères, ses `-` écrits `\x2D`.
+        let raw = "02.id.".to_string() + &"aB3\\x2D_".repeat(1000);
+        let html =
+            format!(r#"<script>var oktaData = {{"signIn":{{"stateToken":"{raw}"}}}};</script>"#);
+        let t = state_token(&html).expect("jeton long lu");
+        assert!(t.len() > 4096 && !t.contains('\\') && t.contains("aB3-_"));
+    }
+
+    #[test]
     fn the_state_token_skips_empty_occurrences_and_reads_unicode_escapes() {
         let page = r#"{"stateToken": null, "x": 1}
             var oktaData = {"signIn":{"stateToken":"02.id.A\u002DB\x2DC"}};"#;
         assert_eq!(state_token(page).as_deref(), Some("02.id.A-B-C"));
         assert_eq!(state_token(r#""stateToken":"a\u00"#), None);
         assert_eq!(state_token(r#""stateToken":"a\u0022b""#), None);
+    }
+
+    #[test]
+    fn the_state_token_is_read_in_every_plausible_form() {
+        const T: &str = "02.id.A-B-C";
+        // `\u0022` (un guillemet échappé en Unicode), écrit en deux morceaux.
+        let u22 = ["\\", "u0022"].concat();
+        let unicode = format!("{{{u22}stateToken{u22} : {u22}02.id.A-B-C{u22}}}");
+        // Comme pygazpar : une valeur vide ou illisible plus haut ne compte pas.
+        for page in [
+            r#"{"stateToken":""} {"stateToken":"02.id.A\x2DB\x2DC"}"#,
+            r#""stateToken":"bad value" "stateToken":"02.id.A-B-C""#,
+            // Clé et valeur aux guillemets échappés (configuration écrite dans une chaîne).
+            r#"JSON.parse("{\"stateToken\":\"02.id.A\\x2DB\\x2DC\"}")"#,
+            r#"JSON.parse('{\x22stateToken\x22:\x2202.id.A\x2DB\x2DC\x22}')"#,
+            &unicode,
+            r#"<div data-config="{&quot;stateToken&quot;:&quot;02.id.A-B-C&quot;}">"#,
+            r#"<div data-config="{&#34;stateToken&#34;:&#34;02.id.A-B-C&#34;}">"#,
+            // Guillemets simples, clé JavaScript nue.
+            r#"{'stateToken': '02.id.A-B-C'}"#,
+            r#"var c = { stateToken: "02.id.A-B-C" };"#,
+            // En dernier recours, dans une adresse ; une autre clé qui le contient ne compte pas.
+            r#"{"oktaStateToken":"x","stateTokenExpiry":"y"} <a href="/x?a=1&stateToken=02.id.A-B-C">"#,
+        ] {
+            assert_eq!(state_token(page).as_deref(), Some(T), "{page}");
+        }
+        // Une valeur entre guillemets passe avant une adresse plus haut.
+        assert_eq!(
+            state_token(r#"<a href="?stateToken=02.id.URL"> {"stateToken":"02.id.JSON"}"#)
+                .as_deref(),
+            Some("02.id.JSON")
+        );
+        // Plus de liste fermée de caractères (comme pygazpar) : `+ / =`, et `\/` dé-échappé.
+        assert_eq!(
+            state_token(r#""stateToken":"02.id.a+b\/c=""#).as_deref(),
+            Some("02.id.a+b/c=")
+        );
+        // Toujours refusés : espace, guillemet, `\` restant, `<`, non ASCII, échappement inconnu.
+        for odd in [
+            r#""stateToken":"a b""#,
+            r#""stateToken":"a\x22b""#,
+            r#""stateToken":"a\x5Cb""#,
+            r#""stateToken":"a<b""#,
+            r#""stateToken":"aé""#,
+            r#""stateToken":"a\nb""#,
+        ] {
+            assert_eq!(state_token(odd), None, "{odd}");
+        }
+    }
+
+    #[test]
+    fn the_login_token_falls_back_to_a_state_handle_and_says_why_it_failed() {
+        assert_eq!(
+            login_token(PAGE).as_deref(),
+            Ok("02.id.FICTIF-JETON-DETAT-0000")
+        );
+        assert_eq!(
+            login_token(PAGE_ESCAPED).as_deref(),
+            Ok("02.id.FICTIF-JETON-DETAT-0000")
+        );
+        assert_eq!(
+            login_token(r#"{"stateToken":null,"stateHandle":"02.id.H-1"}"#).as_deref(),
+            Ok("02.id.H-1")
+        );
+        assert_eq!(
+            login_token(r#"{"stateToken":"02.id.T","stateHandle":"02.id.H"}"#).as_deref(),
+            Ok("02.id.T"),
+            "le stateToken d'abord, comme pygazpar"
+        );
+        for (page, why) in [
+            ("<html>rien</html>", "stateToken absent de la page"),
+            (r#"{"stateToken":"a b"}"#, "valeur à caractère inattendu"),
+            (r#"{"stateToken":""}"#, "valeur vide"),
+            (r#"{"stateToken": null}"#, "sans valeur entre guillemets"),
+            ("if (signIn.stateToken) go();", "mot sans « : »"),
+        ] {
+            let got = login_token(page).unwrap_err();
+            assert!(got.contains(why), "{page} : {got}");
+        }
+    }
+
+    #[test]
+    fn page_clues_name_forms_and_markers_never_values() {
+        let page = format!(
+            r#"<form><noscript>x</noscript><script>
+            var cfg = {{"stateToken": null, "stateToken":"{STATE_TOKEN} {PASSWORD_VALUE}",
+              "interactionHandle":"{CODE_SECRET}", "user":"{LOGIN}"}};
+            fetch("/idp/idx/introspect"); if (signIn.stateToken) {{}}
+            </script>"#
+        );
+        let clues = page_clues(&page);
+        assert_eq!(
+            clues,
+            "stateToken ×3 (sans chaîne (null ?), caractère inattendu, sans « : »), \
+             stateHandle ×0, repères [interactionHandle, introspect, <form, <noscript]"
+        );
+        assert_clean(&clues);
     }
 
     // ---- diagnostic ----
@@ -2039,6 +2424,22 @@ mod tests {
             !cookie.contains("JSESSIONID"),
             "cookie de connexion.grdf.fr : {cookie}"
         );
+        // `ln` (l'identifiant) seulement après la page de connexion, comme pygazpar.
+        let has_ln = |i: usize| sent[i].2.iter().any(|h| h.contains("ln="));
+        assert!(!has_ln(0) && !has_ln(1), "{:?}", &sent[..2]);
+        assert!(has_ln(2), "{:?}", sent[2].2);
+    }
+
+    #[test]
+    fn a_login_page_with_an_escaped_configuration_still_logs_in() {
+        let mut script = journey();
+        script[1].2.body = PAGE_ESCAPED.as_bytes().to_vec();
+        let (result, notes, sent) = play(script);
+        assert_eq!(result.unwrap().pce, PCE);
+        assert!(notes.is_empty(), "{notes:?}");
+        let identify: Value = serde_json::from_str(sent[2].3.as_deref().unwrap()).unwrap();
+        assert_eq!(identify["stateHandle"], "02.id.FICTIF-JETON-DETAT-0000");
+        assert_eq!(identify["identifier"], LOGIN);
     }
 
     /// Une session qui échoue à chaque étape : une ligne de diagnostic, avec l'étape, le statut,
@@ -2091,6 +2492,34 @@ mod tests {
                     "HTTP 200",
                     "hôte connexion.grdf.fr",
                     "après 1 redirection",
+                    "page : stateToken ×0, stateHandle ×0, repères []",
+                ],
+            ),
+            (
+                // Le cas du serveur de production : le mot est là, sans valeur lisible. Le
+                // diagnostic dit la forme, jamais la valeur (ici pleine de faux secrets).
+                Step::StateToken,
+                failing_at(
+                    1,
+                    reply(
+                        200,
+                        "text/html",
+                        &format!(
+                            r#"<noscript>x</noscript><script>var c = {{"stateToken": null,
+                            "stateToken":"{STATE_TOKEN} {PASSWORD_VALUE} {LOGIN}",
+                            "interactionHandle":"{CODE_SECRET}", "pce":"{PCE}"}};
+                            fetch("/idp/idx/introspect");</script>"#
+                        ),
+                    ),
+                ),
+                &[
+                    "stateToken illisible : valeur à caractère inattendu",
+                    "HTTP 200",
+                    "type text/html",
+                    "corps non JSON (HTML ?)",
+                    "après 1 redirection",
+                    "page : stateToken ×2 (sans chaîne (null ?), caractère inattendu), \
+                     stateHandle ×0, repères [interactionHandle, introspect, <noscript]",
                 ],
             ),
             (
