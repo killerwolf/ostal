@@ -160,6 +160,22 @@ guillemets (null ?), mot sans « : ») et la ligne ajoute
 formes et des mots connus présents dans la page (`interactionHandle`, `introspect`, `oktaData`,
 `OktaSignIn`, `captcha`, `<form`, `<noscript`…), en mots fixes, jamais une valeur ni sa longueur.
 
+**Outil de mise au point `gazpar-essai`.** Pour voir la connexion en direct, sans le serveur :
+`cargo run --offline -p ostal-server --example gazpar-essai -- [--jusqua accueil|identify|challenge|session|releves] [--brut DOSSIER] [--pce PCE] [--jours N]`.
+Il passe par le même code que le serveur (`gazpar::fetch_observed`, la session de `CurlGazpar`) : une
+correction trouvée ici vaut pour le serveur. Les identifiants sont lus dans
+`~/.config/ostal/gazpar-essai.env` (ou `--env FICHIER`), hors du dépôt, en `chmod 600` :
+`GRDF_LOGIN=…` et `GRDF_PASSWORD=…`. **Une seule** tentative par lancement, sans nouvel essai ; les
+connexions du serveur comptent aussi chez GRDF. `--jusqua accueil` n'envoie aucun identifiant : c'est le
+premier essai à faire. Pour chaque requête : méthode, hôte et chemin (sans requête), statut, `Location`,
+type, taille, noms des cookies reçus, clés JSON de premier et second niveau, codes Okta (`remediation`,
+clés et classes des `messages`) ; pour la page de connexion, les repères du diagnostic et un « squelette »
+de chaque `stateToken`/`stateHandle` avec 40 caractères de contexte, où chaque valeur est remplacée par sa
+longueur et sa classe de caractères ; pour les relevés, le nombre de jours et les dates extrêmes. Tout
+l'affichage est masqué (identifiant, mot de passe, jetons et cookies vus, e-mails, suites de 14 chiffres,
+longs jetons). `--brut DOSSIER` enregistre les réponses entières, **avec leurs secrets**, dans un dossier
+`0700` hors du dépôt, pour soi seul : à effacer après usage. Jamais par défaut.
+
 # La feuille Consommation : un graphique combiné
 
 La feuille **Consommation** de l'app web montre sur un seul graphique, jour par jour (30 jours) ou mois par

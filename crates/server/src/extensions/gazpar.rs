@@ -1356,26 +1356,95 @@ impl GazparApi for CurlGazpar {
         if login.is_empty() || password.is_empty() || pce.is_some_and(|p| !pce_ok(p)) {
             return Err(FetchError::Rejected);
         }
-        let mut send = |method: &str, url: &str, headers: &[String], body: Option<&str>| {
-            let config = crate::curl::Call {
-                method,
-                url,
-                headers,
-                body,
-            }
-            .config()
-            .ok_or(FetchError::Unexpected(
-                "adresse ou en-tête refusés par curl",
-            ))?;
-            crate::curl::run(&config, TIMEOUT, "=https", MAX_BYTES)
-                .map_err(|_| FetchError::Unreachable)
-        };
+        let mut send = curl_send;
         let (result, notes) = fetch_with(&mut send, login, password, pce, ranges);
         for line in notes {
             log::warn!("{line}");
         }
         result
     }
+}
+
+/// Un envoi au vrai GRDF par le `curl` du système : le transport de [`CurlGazpar`] et de
+/// [`fetch_observed`].
+fn curl_send(
+    method: &str,
+    url: &str,
+    headers: &[String],
+    body: Option<&str>,
+) -> Result<crate::curl::Reply, FetchError> {
+    let config = crate::curl::Call {
+        method,
+        url,
+        headers,
+        body,
+    }
+    .config()
+    .ok_or(FetchError::Unexpected(
+        "adresse ou en-tête refusés par curl",
+    ))?;
+    crate::curl::run(&config, TIMEOUT, "=https", MAX_BYTES).map_err(|_| FetchError::Unreachable)
+}
+
+// ---- l'outil de mise au point (`examples/gazpar-essai.rs`) -----------------------------------
+
+/// Une réponse vue par l'outil de mise au point : tout ce que `curl` a rendu. **Contient des
+/// secrets** (cookies, jetons) : à masquer avant tout affichage.
+#[doc(hidden)]
+pub struct Observed<'a> {
+    pub status: u16,
+    pub location: Option<&'a str>,
+    pub set_cookies: &'a [String],
+    pub content_type: Option<&'a str>,
+    pub body: &'a [u8],
+}
+
+/// Ce qui regarde passer les appels de [`fetch_observed`] (l'outil de mise au point seulement).
+#[doc(hidden)]
+pub trait Observer {
+    /// Juste avant un envoi ; `false` : ne pas l'envoyer, la session s'arrête là ([`STOPPED`]).
+    fn before(&mut self, method: &str, url: &str) -> bool;
+    /// La réponse, ou l'erreur du transport (pas de réponse).
+    fn after(&mut self, method: &str, url: &str, reply: Result<Observed<'_>, FetchError>);
+}
+
+/// Le motif d'arrêt quand l'[`Observer`] refuse un envoi (`--jusqua`).
+#[doc(hidden)]
+pub const STOPPED: &str = "arrêt demandé par l'outil d'essai";
+
+/// La même session que [`CurlGazpar`] (même code, même `curl`), une seule fois, chaque appel
+/// montré à `observer` : pour l'outil de mise au point `examples/gazpar-essai.rs`, jamais pour le
+/// serveur. Rend le résultat et les lignes de diagnostic.
+#[doc(hidden)]
+pub fn fetch_observed(
+    login: &str,
+    password: &str,
+    pce: Option<&str>,
+    ranges: &[(NaiveDate, NaiveDate)],
+    observer: &mut dyn Observer,
+) -> (Result<Fetched, FetchError>, Vec<String>) {
+    if login.is_empty() || password.is_empty() || pce.is_some_and(|p| !pce_ok(p)) {
+        return (Err(FetchError::Rejected), Vec::new());
+    }
+    let mut send = |method: &str, url: &str, headers: &[String], body: Option<&str>| {
+        if !observer.before(method, url) {
+            return Err(FetchError::Unexpected(STOPPED));
+        }
+        let result = curl_send(method, url, headers, body);
+        let seen = match &result {
+            Ok(r) => Ok(Observed {
+                status: r.status,
+                location: r.location.as_deref(),
+                set_cookies: &r.set_cookies,
+                content_type: r.content_type.as_deref(),
+                body: &r.body,
+            }),
+            Err(e) => Err(*e),
+        };
+        observer.after(method, url, seen);
+        result
+    };
+    fetch_with(&mut send, login, password, pce, ranges)
 }
 
 // ---- la démonstration ------------------------------------------------------------------------
