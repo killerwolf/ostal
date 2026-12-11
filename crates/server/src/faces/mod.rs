@@ -58,6 +58,20 @@ pub const QUEUE_MAX: usize = 8;
 pub const ENGINE_UNAVAILABLE: &str = "moteur indisponible";
 pub const OFF: &str = "éteinte";
 
+/// Où en est le moteur de reconnaissance (voir [`Faces::engine_state`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EngineState {
+    /// L'interrupteur est éteint : rien n'est chargé.
+    Off,
+    /// Allumée, le moteur n'a pas encore été cherché.
+    NotLoaded,
+    Loading,
+    /// Prêt, avec son nom (« YuNet + SFace, CoreML »).
+    Ready(String),
+    /// Modèles absents (`None`) ou refusés (la raison).
+    Unavailable(Option<String>),
+}
+
 /// Ce qui peut échouer dans une action sur les visages.
 #[derive(Debug)]
 pub enum FacesError {
@@ -188,7 +202,36 @@ impl Faces {
             crate::persistence::save_json(&dir.join(settings::FILE), &new)?;
         }
         *lock(&self.settings) = new;
+        if !new.enabled {
+            // Éteinte : plus aucun modèle en mémoire ; rallumée, ils sont rechargés.
+            *lock(&self.engine) = None;
+            *lock(&self.engine_tried) = false;
+            *lock(&self.engine_error) = None;
+        }
         Ok(())
+    }
+
+    /// Où en est le moteur, **sans jamais attendre** (la fenêtre du serveur l'interroge à chaque
+    /// image : charger les modèles peut prendre des secondes). `NotLoaded` : allumée, pas encore
+    /// cherché : [`Faces::load_engine`] dans un fil à part.
+    pub fn engine_state(&self) -> EngineState {
+        if !self.settings().enabled {
+            return EngineState::Off;
+        }
+        if let Some(engine) = lock(&self.engine).as_ref() {
+            return EngineState::Ready(engine.name());
+        }
+        match self.engine_tried.try_lock() {
+            Err(std::sync::TryLockError::WouldBlock) => EngineState::Loading,
+            Err(std::sync::TryLockError::Poisoned(_)) => EngineState::Unavailable(None),
+            Ok(tried) if *tried => EngineState::Unavailable(lock(&self.engine_error).clone()),
+            Ok(_) => EngineState::NotLoaded,
+        }
+    }
+
+    /// Cherche et charge le moteur (bloque le temps du chargement : à lancer dans un fil à part).
+    pub fn load_engine(&self) {
+        let _ = self.engine();
     }
 
     /// Branche un moteur (les essais, et un jour le moteur réel).

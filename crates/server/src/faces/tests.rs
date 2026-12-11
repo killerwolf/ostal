@@ -796,3 +796,33 @@ fn merging_two_faces_of_an_event_keeps_every_signature_reachable() {
         .flat_map(|g| &g.members)
         .all(|m| m.event_id == a.id && m.slot == 0));
 }
+
+#[test]
+fn the_engine_state_never_waits_and_follows_the_switch() {
+    let f = fixture("engine-state");
+    assert_eq!(f.faces().engine_state(), EngineState::Off);
+    f.faces()
+        .update(Settings {
+            enabled: true,
+            ..Settings::default()
+        })
+        .unwrap();
+    assert_eq!(f.faces().engine_state(), EngineState::NotLoaded);
+    // Pas de modèles dans ce dossier : le chargement dit « indisponible », sans raison.
+    f.faces().load_engine();
+    assert_eq!(f.faces().engine_state(), EngineState::Unavailable(None));
+    f.faces().use_fake_engine();
+    assert!(
+        matches!(f.faces().engine_state(), EngineState::Ready(name) if name.contains("factice"))
+    );
+    // Éteinte : le moteur est lâché ; rallumée : à recharger.
+    f.faces().update(Settings::default()).unwrap();
+    assert_eq!(f.faces().engine_state(), EngineState::Off);
+    f.faces()
+        .update(Settings {
+            enabled: true,
+            ..Settings::default()
+        })
+        .unwrap();
+    assert_eq!(f.faces().engine_state(), EngineState::NotLoaded);
+}

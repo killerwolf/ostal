@@ -2,7 +2,7 @@
 
 [← Retour au README](../README.md) · [Détection](detection.md) · [Présence](comptes-presence.md) · [Notifications](notifications.md) · [Automatisations](automatisations.md) · [Données](donnees.md)
 
-**Statut : lots 1 (moteur), 2 (serveur) et 3 (app web) faits ; le moteur n'a pas encore vu de vrai visage en production.** Cible : version 2.2 (après la 2.1.0). Rédigée le
+**Statut : lots 1 (moteur), 2 (serveur), 3 (app web) et 4 (app de bureau et Ostal Server) faits ; le moteur n'a pas encore vu de vrai visage en production.** Cible : version 2.2 (après la 2.1.0). Rédigée le
 9/12/2026 à partir de la discussion avec Hamdi.
 
 ### Ce qui est fait (lot 2, branche `claude/visages-serveur`)
@@ -49,12 +49,37 @@
   les liens signature-événement suivent la fusion : « Ce n'est pas lui » renvoie alors toutes les
   signatures de ce visage aux inconnus.
 
+### Lot 4 : l'app de bureau et Ostal Server
+
+- **App de bureau** (`crates/client` : `faces.rs` logique pure, `net/faces.rs` réseau, `ui/faces.rs` écrans),
+  mêmes mots que l'app web (les essais reprennent les cas de `faces.test.mjs`) :
+  - **page Visages**, dans la vue Caméras (bouton « Visages » du panneau Événements, à la place de la
+    mosaïque) : état et rappel que l'interrupteur se règle sur le Mac, « Les gens de la maison »
+    (vignettes ; toucher une photo : « Ce n'est pas X », confirmé sur place), « À nommer » (« C'est… » avec
+    le menu des comptes, ceux sans accord grisés ; « Fusionner avec… » ; « Ne pas me le proposer »),
+    « Ignorés » replié ;
+  - **panneau Événements** : « Personne · Anna », « Personnes · Hamdi, Inconnu », et sous chaque événement
+    « Ce n'est pas X » / « C'est… » ;
+  - **Mes connexions** (le « compte » du client) : « M'enregistrer pour la reconnaissance » avec le texte de
+    consentement, et « Oublier mon visage » confirmé ;
+  - mise à jour par `faces_changed` (`Model::faces_epoch`). Aucun raccourci ni entrée de menu nouvelle.
+- **Ostal Server** (`crates/server-app` : `faces.rs`, `faces_ui.rs`) : section « Reconnaissance des
+  visages » de la page Caméras : l'interrupteur (éteint par défaut, avec ce que ça fait et que rien ne sort
+  du Mac), le curseur « Plus prudent · Plus tolérant » (milieu : jour 0,40, nuit 0,55 ; prudent jusqu'à
+  0,50 / 0,65 ; tolérant jusqu'à 0,34 / 0,49 : le seuil de jour reste sous le seuil publié de SFace (0,363)
+  sans descendre sous le plus haut score mesuré entre deux personnes (0,28)), l'état du moteur (modèles
+  présents ou absents, sans jamais attendre le chargement : `Faces::engine_state`), et « Tout effacer »
+  confirmé ; éteindre propose d'effacer ce qui a été appris. Enregistré dès qu'on change.
+- **Vérifié** : essais unitaires (phrases, tri, menu, seuils, état du moteur, dessin sans fenêtre des écrans
+  du client). **Pas vérifié à l'écran** : le client parle en HTTPS à un serveur épinglé (le serveur de test
+  `web-mock` est en HTTP) et Ostal Server ne se lance pas ici (port 8443, vraies données) : les deux écrans
+  n'ont jamais été vus dessinés.
+
 ### Ce qui reste
 
 - **Essayer le moteur sur de vrais visages** et **choisir les seuils** avec `faces-essai` sur de
   vraies captures (lot 1) : la netteté et les seuils 0,40 / 0,55 ne sont pas étalonnés.
-- Les **écrans** restants (lot 4 : app de bureau ; fenêtre d'Ostal Server avec l'interrupteur,
-  le seuil et « Tout effacer », déjà disponible côté code : `Faces::update` et `Faces::erase_all`).
+- Voir les deux écrans du lot 4 dessinés (captures sur le Mac).
 - **Notifications, automatisations, `{qui}`** (lot 5) : rien n'est fait, une notification part
   toujours comme avant.
 - Présence par la caméra et signatures « nuit » séparées (lot 6), contacts sans compte.

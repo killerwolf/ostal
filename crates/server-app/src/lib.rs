@@ -13,6 +13,7 @@ pub mod controller;
 pub mod descriptions;
 pub mod dest;
 pub mod extensions;
+pub mod faces;
 pub mod icon;
 pub mod journal;
 pub mod labels;
