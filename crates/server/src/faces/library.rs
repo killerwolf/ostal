@@ -759,21 +759,80 @@ impl Library {
         Ok(link)
     }
 
-    /// La signature qui vient du visage de rang `slot` de cet événement (chez une personne ou dans
-    /// un groupe).
+    /// Les signatures qui viennent du visage de rang `slot` de cet événement (chez une personne ou
+    /// dans un groupe) : plusieurs quand deux visages ont été réunis en un seul.
+    pub fn find_all_by_link(&self, event_id: &str, slot: usize) -> Vec<String> {
+        let own = self
+            .people
+            .values()
+            .flatten()
+            .filter(|s| {
+                s.link
+                    .as_ref()
+                    .is_some_and(|(e, n)| e == event_id && *n == slot)
+            })
+            .map(|s| s.id.clone());
+        let grouped = self
+            .groups
+            .iter()
+            .flat_map(|g| &g.members)
+            .filter(|m| m.event_id == event_id && m.slot == slot)
+            .map(|m| m.sig.id.clone());
+        own.chain(grouped).collect()
+    }
+
+    /// Une signature qui vient de ce visage (la première).
     pub fn find_by_link(&self, event_id: &str, slot: usize) -> Option<String> {
-        let own = self.people.values().flatten().find(|s| {
-            s.link
-                .as_ref()
-                .is_some_and(|(e, n)| e == event_id && *n == slot)
-        });
-        own.map(|s| s.id.clone()).or_else(|| {
-            self.groups
-                .iter()
-                .flat_map(|g| &g.members)
-                .find(|m| m.event_id == event_id && m.slot == slot)
-                .map(|m| m.sig.id.clone())
-        })
+        self.find_all_by_link(event_id, slot).into_iter().next()
+    }
+
+    /// Le visage de rang `gone` d'un événement a été réuni au visage de rang `into` (rang **après**
+    /// le retrait) : les liens vers `gone` passent à `into`, ceux des rangs suivants reculent d'un.
+    pub fn merge_slot(&mut self, event_id: &str, gone: usize, into: usize) {
+        let remap = |slot: &mut usize| {
+            if *slot == gone {
+                *slot = into;
+            } else if *slot > gone {
+                *slot -= 1;
+            }
+        };
+        let mut people = Vec::new();
+        for (person, sigs) in &mut self.people {
+            for s in sigs.iter_mut() {
+                if let Some((e, slot)) = &mut s.link {
+                    if e == event_id {
+                        let before = *slot;
+                        remap(slot);
+                        if *slot != before {
+                            people.push(person.clone());
+                        }
+                    }
+                }
+            }
+        }
+        people.sort();
+        people.dedup();
+        for person in people {
+            if let Err(e) = self.persist_person(&person) {
+                log::warn!("visages : une personne n'a pas pu être enregistrée : {e:#}");
+            }
+        }
+        let mut groups = false;
+        for m in self
+            .groups
+            .iter_mut()
+            .flat_map(|g| g.members.iter_mut())
+            .filter(|m| m.event_id == event_id)
+        {
+            let before = m.slot;
+            remap(&mut m.slot);
+            groups |= m.slot != before;
+        }
+        if groups {
+            if let Err(e) = self.persist_groups() {
+                log::warn!("visages : groupes non enregistrés : {e:#}");
+            }
+        }
     }
 
     /// Des visages ont été retirés de la fiche d'un événement (rangs `removed`, croissants) : les

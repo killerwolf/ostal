@@ -469,7 +469,7 @@ impl Faces {
         event_id: &str,
         slot: usize,
         person: &str,
-    ) -> (Option<DetectionEventView>, Option<usize>) {
+    ) -> (Option<DetectionEventView>, Option<(usize, usize)>) {
         let mut removed = None;
         let event = hub.detection().store().edit_faces(event_id, |faces| {
             if slot >= faces.len() || faces[slot].person.is_some() {
@@ -482,7 +482,7 @@ impl Faces {
                 Some(i) => {
                     faces[i].score = faces[i].score.max(faces[slot].score);
                     faces.remove(slot);
-                    removed = Some(slot);
+                    removed = Some((slot, if i > slot { i - 1 } else { i }));
                 }
                 None => faces[slot].person = Some(person.to_string()),
             }
@@ -507,10 +507,12 @@ impl Faces {
             }
             let (event, removed) = Self::relabel(hub, &event_id, slot, person);
             changed.extend(event);
-            if let Some(gone) = removed {
-                library.shift_slots(&event_id, &[gone]);
+            if let Some((gone, into)) = removed {
+                library.merge_slot(&event_id, gone, into);
                 for later in members.iter_mut().skip(i + 1).filter(|m| m.0 == event_id) {
-                    if later.1 > gone {
+                    if later.1 == gone {
+                        later.1 = into;
+                    } else if later.1 > gone {
                         later.1 -= 1;
                     }
                 }
@@ -587,13 +589,13 @@ impl Faces {
                 Some(i) => {
                     faces[i].score = faces[i].score.max(faces[slot].score);
                     faces.remove(slot);
-                    removed = Some(slot);
+                    removed = Some((slot, if i > slot { i - 1 } else { i }));
                 }
                 None => faces[slot].person = person.map(str::to_string),
             }
         });
-        if let Some(gone) = removed {
-            library.shift_slots(event_id, &[gone]);
+        if let Some((gone, into)) = removed {
+            library.merge_slot(event_id, gone, into);
         }
         event
     }
@@ -619,10 +621,14 @@ impl Faces {
         }
         let settings = self.settings();
         let mut library = lock(&self.library);
-        let signature = library
-            .find_by_link(event_id, slot)
-            .ok_or(FacesError::NotFound)?;
-        library.move_signature(&signature, person, |n| settings.threshold(n), now())?;
+        // Toutes les signatures de ce visage (plusieurs si deux visages ont été réunis).
+        let signatures = library.find_all_by_link(event_id, slot);
+        if signatures.is_empty() {
+            return Err(FacesError::NotFound);
+        }
+        for signature in &signatures {
+            library.move_signature(signature, person, |n| settings.threshold(n), now())?;
+        }
         let changed: Vec<DetectionEventView> =
             Self::set_slot(hub, &mut library, event_id, slot, person)
                 .into_iter()

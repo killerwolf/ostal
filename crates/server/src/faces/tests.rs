@@ -753,3 +753,46 @@ fn the_old_binary_format_without_links_is_still_read() {
     );
     assert!(decode(&old[..old.len() - 1]).is_none());
 }
+
+#[test]
+fn merging_two_faces_of_an_event_keeps_every_signature_reachable() {
+    let f = fixture("event-merge");
+    f.enable();
+    f.consent(HAMDI);
+    // Rang 0 : la personne 8, nommée Hamdi ; rang 1 : la personne 7, encore inconnue.
+    let a = f.seen(1, "8;7");
+    let group8 = {
+        let lib = f.faces().library();
+        lib.groups()
+            .iter()
+            .find(|g| g.members.iter().any(|m| m.slot == 0))
+            .unwrap()
+            .id
+            .clone()
+    };
+    f.faces().assign_group(&f.hub, &group8, HAMDI).unwrap();
+    // « C'est Hamdi » sur le rang 1 : les deux entrées n'en font plus qu'une (rang 0).
+    f.faces()
+        .correct_event_face(&f.hub, &a.id, 1, Some(HAMDI))
+        .unwrap();
+    let store = f.hub.detection().store();
+    assert_eq!(store.get(&a.id).unwrap().faces.len(), 1);
+    assert_eq!(f.faces().status(Some(HAMDI)).my_signatures, 2);
+    // Les deux signatures sont encore liées au visage restant : « Ce n'est pas Hamdi » les renvoie
+    // toutes les deux aux inconnus, aucune ne reste chez lui.
+    f.faces()
+        .correct_event_face(&f.hub, &a.id, 0, None)
+        .unwrap();
+    assert_eq!(f.faces().status(Some(HAMDI)).my_signatures, 0);
+    assert_eq!(store.get(&a.id).unwrap().faces[0].person, None);
+    let lib = f.faces().library();
+    assert_eq!(
+        lib.groups().iter().map(|g| g.members.len()).sum::<usize>(),
+        2
+    );
+    assert!(lib
+        .groups()
+        .iter()
+        .flat_map(|g| &g.members)
+        .all(|m| m.event_id == a.id && m.slot == 0));
+}

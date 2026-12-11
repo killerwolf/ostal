@@ -45,9 +45,9 @@
 - Pas de « Ce n'est pas lui/elle » : la maison n'écrit aucun genre, le bouton porte le prénom.
 - Vérifié à l'écran dans le serveur de test (`node crates/server/web-mock/serveur.mjs 8765`, scénarios
   `visages` et `visages-eteints`) à 375 px de large. Pas encore dans l'app de bureau (lot 4).
-- Limite : si deux visages d'un même événement sont fusionnés par une correction, le lien de la
-  signature déplacée peut pointer le rang supprimé (sans conséquence visible : une correction
-  suivante de ce visage répond « introuvable »).
+- Quand une correction réunit deux visages d'un même événement (même personne nommée deux fois), tous
+  les liens signature-événement suivent la fusion : « Ce n'est pas lui » renvoie alors toutes les
+  signatures de ce visage aux inconnus.
 
 ### Ce qui reste
 
