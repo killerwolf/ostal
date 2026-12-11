@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 pub const FILE: &str = "reglages.json";
 /// Seuil de similarité de jour (le seuil publié de SFace est 0,363 : on part plus strict).
-pub const DEFAULT_THRESHOLD_DAY: f32 = 0.45;
+pub const DEFAULT_THRESHOLD_DAY: f32 = 0.40;
 /// Seuil de nuit (infrarouge, image grise : signatures moins fiables).
 pub const DEFAULT_THRESHOLD_NIGHT: f32 = 0.55;
 /// Bornes acceptées pour un seuil (en dehors, c'est une faute de frappe ou un piège).
@@ -66,8 +66,8 @@ mod tests {
     fn defaults_are_off_with_the_spec_thresholds() {
         let s = Settings::default();
         assert!(!s.enabled);
-        assert_eq!((s.threshold_day, s.threshold_night), (0.45, 0.55));
-        assert_eq!(s.threshold(false), 0.45);
+        assert_eq!((s.threshold_day, s.threshold_night), (0.40, 0.55));
+        assert_eq!(s.threshold(false), 0.40);
         assert_eq!(s.threshold(true), 0.55);
     }
 
@@ -82,6 +82,6 @@ mod tests {
         assert_eq!(s.threshold_day, DEFAULT_THRESHOLD_DAY);
         assert_eq!(s.threshold_night, MAX_THRESHOLD);
         let partial: Settings = serde_json::from_str(r#"{"enabled": true}"#).unwrap();
-        assert!(partial.enabled && partial.threshold_day == 0.45);
+        assert!(partial.enabled && partial.threshold_day == 0.40);
     }
 }

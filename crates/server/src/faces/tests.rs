@@ -127,7 +127,7 @@ fn it_is_off_by_default_and_writes_nothing() {
     let status = f.faces().status(None);
     assert!(!status.enabled && !status.available);
     assert_eq!(status.engine, OFF);
-    assert_eq!((status.threshold_day, status.threshold_night), (0.45, 0.55));
+    assert_eq!((status.threshold_day, status.threshold_night), (0.40, 0.55));
 
     // Même avec un moteur, éteinte : un passage ne fait rien.
     f.faces().use_fake_engine();
@@ -256,7 +256,7 @@ fn faces_are_grouped_then_named_then_recognised_with_the_best_person() {
     let e = f.seen(5, "7~1;8");
     assert_eq!(e.faces.len(), 2);
     assert_eq!(e.faces[0].person.as_deref(), Some(ANNA));
-    assert!(e.faces[0].score >= 0.45);
+    assert!(e.faces[0].score >= 0.40);
     assert_eq!(e.faces[1].person, None, "8 reste inconnu");
     // Une autre vue de 7 (variante inédite) est gardée ; la même (doublon) ne l'est pas.
     f.seen(6, "7~3");

@@ -42,8 +42,15 @@ pub const DETECTOR_SHA256: &str =
 pub const RECOGNIZER_SHA256: &str =
     "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79";
 
-/// JPEG vers pixels RGB (même décodeur que le client : `zune-jpeg`, Rust pur).
+/// JPEG vers pixels RGB (même décodeur que le client : `zune-jpeg`, Rust pur), **remis à
+/// l'endroit** selon l'orientation EXIF (les photos de téléphone sont enregistrées couchées) : le
+/// moteur et `faces-essai` passent tous deux par ici.
 pub fn decode_jpeg(bytes: &[u8]) -> Option<Image> {
+    let image = decode_raw(bytes)?;
+    Some(super::exif::apply(image, super::exif::orientation(bytes)))
+}
+
+fn decode_raw(bytes: &[u8]) -> Option<Image> {
     let mut decoder = zune_jpeg::JpegDecoder::new(zune_core::bytestream::ZCursor::new(bytes));
     let rgb = decoder.decode().ok()?;
     let info = decoder.info()?;

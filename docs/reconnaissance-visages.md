@@ -12,7 +12,7 @@
   lancé sur les vrais modèles** (voir « Moteur réel » plus bas). Sans modèles, ou si un fichier est
   refusé, l'interrupteur allumé dit « moteur indisponible » (avec la raison quand un fichier est
   refusé) et rien ne tourne.
-- Réglages (`serveur/visages/reglages.json`, éteinte par défaut, seuils 0,45 / 0,55), interrupteur
+- Réglages (`serveur/visages/reglages.json`, éteinte par défaut, seuils 0,40 / 0,55), interrupteur
   **refusé à l'API** (`PUT /api/faces/settings` : 403 pour tous, il se règle sur le Mac).
 - Analyse après la fin du passage, sur la **capture** du passage (une image ; « quelques images du
   passage » viendra avec le moteur réel), dans un fil à part ; comparaison cosinus, meilleure
@@ -27,7 +27,7 @@
 ### Ce qui reste
 
 - **Essayer le moteur sur de vrais visages** et **choisir les seuils** avec `faces-essai` sur de
-  vraies captures (lot 1) : la netteté et les seuils 0,45 / 0,55 ne sont pas étalonnés.
+  vraies captures (lot 1) : la netteté et les seuils 0,40 / 0,55 ne sont pas étalonnés.
 - Les **écrans** (lots 3 et 4 : app web, app de bureau, fenêtre d'Ostal Server avec l'interrupteur,
   le seuil et « Tout effacer », déjà disponible côté code : `Faces::update` et `Faces::erase_all`).
 - **Notifications, automatisations, `{qui}`** (lot 5) : rien n'est fait, une notification part
@@ -105,7 +105,11 @@ liste toutes les personnes vues (« Hamdi, Inconnu »).
 ### Seuils
 
 - Similarité cosinus SFace : **0,363** est le seuil publié pour « même personne » ; on part plus
-  strict (**0,45**) et on règle sur nos propres images (lot 1).
+  strict (**0,40**) et on règle sur nos propres images (lot 1). Mesure du 11/12/2026 (faces-essai,
+  orientation EXIF corrigée) : 29 photos de téléphone, 2 personnes, de jour ; même personne :
+  meilleure correspondance de 0,39 à 0,77, personnes différentes : 0,28 au plus. Le seuil de jour
+  passe de 0,45 à 0,40, soit une marge de 0,12 au-dessus de la plus haute paire de personnes
+  différentes ; **à revérifier sur de vraies captures de caméra et la nuit**.
 - **Nuit (infrarouge, image grise)** : les signatures sont moins fiables. Seuil plus strict de nuit
   (**0,55** de départ) et, si besoin, des signatures « nuit » séparées par personne.
 - Le seuil se règle dans Ostal Server (curseur « Plus prudent · Plus tolérant »), jamais à distance.
@@ -210,7 +214,7 @@ reconnaissance n'a pas fait ses preuves.
   --release -p ostal-server --example faces-essai -- <dossier d'images JPEG> <dossier des
   modèles>`. Pour chaque image : visages, taille, score, netteté, jour ou nuit, qualité, retenu ou
   écarté ; puis la matrice de similarité et l'histogramme des scores (jour et nuit) avec les
-  seuils 0,45 et 0,55 repérés. N'écrit que sur la sortie (processeur seul, aucun cache), ne lit
+  seuils 0,40 et 0,55 repérés. N'écrit que sur la sortie (processeur seul, aucun cache), ne lit
   que les deux dossiers donnés.
 - **Essai manuel** (`#[ignore]`, deux essais dont CoreML contre processeur) : `MH_FACE_MODELS=<dossier des deux modèles> ORT_DYLIB_PATH=~/Library/Caches/ostal-dev-models/ort/libonnxruntime.dylib
   cargo test --offline -p ostal-server faces::real -- --ignored --nocapture --test-threads=1` : charge les vrais

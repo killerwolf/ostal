@@ -15,7 +15,7 @@
 //! trouvés, avec leur taille, le score de YuNet, la netteté, jour ou nuit, la qualité et si le
 //! serveur le retiendrait. Puis la **matrice de similarité** (cosinus) entre les signatures
 //! retenues et un **histogramme** des scores de toutes les paires, avec les seuils du serveur
-//! (0,45 le jour, 0,55 la nuit) repérés, pour les régler sur de vraies captures.
+//! (0,40 le jour, 0,55 la nuit) repérés, pour les régler sur de vraies captures.
 //!
 //! **N'écrit rien** : seulement sur la sortie standard (processeur seul, pas de cache CoreML). Ne
 //! lit que les deux dossiers donnés, jamais le dossier de données du serveur. Les noms de fichiers
@@ -182,7 +182,7 @@ fn run(images: &Path, models: &Path) -> Result<(), String> {
         };
         let (day, night) = (count(false), count(true));
         let mark = if (from..to).contains(&DEFAULT_THRESHOLD_DAY) {
-            " ← seuil de jour 0,45"
+            " ← seuil de jour 0,40"
         } else if (from..to).contains(&DEFAULT_THRESHOLD_NIGHT) {
             " ← seuil de nuit 0,55"
         } else {

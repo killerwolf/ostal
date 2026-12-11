@@ -25,6 +25,7 @@
 //! - **Reste à faire** : notifications et règles (lot 5), écrans (lots 3 et 4).
 
 pub mod engine;
+pub mod exif;
 #[doc(hidden)]
 pub mod fake;
 pub mod geometry;
