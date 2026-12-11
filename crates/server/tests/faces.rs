@@ -213,6 +213,40 @@ fn faces_end_to_end_with_the_fake_engine() {
         assert_eq!(status["my_signatures"], 1);
         assert_eq!(status["unknown_groups"], 0);
 
+        // Corriger depuis l'événement : « Ce n'est pas moi » (le serveur apprend : la signature quitte ma
+        // fiche et retourne aux inconnus, avec sa caméra), puis « C'est moi ».
+        let event_path = format!("/api/events/{}/faces/0/assign", ev.id);
+        let r = client
+            .send_json("POST", &event_path, &token, &json!({"person": null}))
+            .await;
+        assert_eq!(r.status, 202, "{}", r.text());
+        let one = client
+            .get(&format!("/api/events/{}", ev.id), &token)
+            .await
+            .json();
+        assert!(one["faces"][0]["person"].is_null());
+        let groups = client.get("/api/faces/groups", &token).await.json();
+        assert_eq!(groups["groups"][0]["cameras"][0], rig.with_sub.to_string());
+        assert_eq!(groups["without_consent"].as_array().unwrap().len(), 0);
+        let r = client
+            .send_json("POST", &event_path, &token, &json!({"person": me}))
+            .await;
+        assert_eq!(r.status, 202, "{}", r.text());
+        let one = client
+            .get(&format!("/api/events/{}", ev.id), &token)
+            .await
+            .json();
+        assert_eq!(one["faces"][0]["person"], me.as_str());
+        for (path, status) in [
+            (format!("/api/events/{}/faces/9/assign", ev.id), 404),
+            ("/api/events/MAJ/faces/0/assign".to_string(), 400),
+        ] {
+            let r = client
+                .send_json("POST", &path, &token, &json!({"person": null}))
+                .await;
+            assert_eq!(r.status, status, "{path}");
+        }
+
         // Corriger : « ce n'est pas moi » renvoie la signature aux inconnus ; « c'est moi » la reprend.
         let sig_path = format!("/api/faces/{thumb_id}/assign");
         let r = client

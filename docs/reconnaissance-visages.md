@@ -2,7 +2,7 @@
 
 [← Retour au README](../README.md) · [Détection](detection.md) · [Présence](comptes-presence.md) · [Notifications](notifications.md) · [Automatisations](automatisations.md) · [Données](donnees.md)
 
-**Statut : lot 2 (serveur) en cours, sans modèles.** Cible : version 2.2 (après la 2.1.0). Rédigée le
+**Statut : lots 1 (moteur), 2 (serveur) et 3 (app web) faits ; le moteur n'a pas encore vu de vrai visage en production.** Cible : version 2.2 (après la 2.1.0). Rédigée le
 9/12/2026 à partir de la discussion avec Hamdi.
 
 ### Ce qui est fait (lot 2, branche `claude/visages-serveur`)
@@ -24,11 +24,36 @@
 - Routes de la section « API » ci-dessous, toutes écrites ; essais de bout en bout avec visages
   factices ; la sauvegarde `.ostal` n'en contient rien (essai dans `backup.rs`).
 
+### Lot 3 : les écrans de l'app web (`crates/server/web/faces.js`, `app.js`)
+
+- **Réglages › Visages** (rangée cachée si le serveur n'a pas la reconnaissance) : l'état (éteinte,
+  moteur indisponible, active) avec le rappel que l'interrupteur se règle sur le Mac ;
+  « Les gens de la maison » (une carte par compte qui a donné son accord, ses photos ; toucher une
+  photo : « Ce n'est pas Anna », confirmé) ; « À nommer » (groupes d'inconnus : 4 vignettes, photos,
+  caméras, dernière vue ; « C'est… » avec le menu des comptes, ceux sans accord grisés « pas d'accord
+  donné » ; « Fusionner avec… » ; « Ne pas me le proposer ») ; « Ignorés » replié, avec « Proposer de
+  nouveau ». Mise à jour en direct par l'événement `faces_changed`.
+- **Événements** : « Personne · Anna », « Personnes · Hamdi, Inconnu » ; sur la fiche, chaque visage a
+  « Ce n'est pas Anna » et « C'est… » : **c'est là que le serveur apprend** (la signature d'où vient le
+  visage change de fiche).
+- **Compte** : « M'enregistrer pour la reconnaissance » avec le texte de consentement (ce qui est gardé,
+  où, jamais envoyé), et « Oublier mon visage » avec confirmation.
+- **Côté serveur, ajouté pour ces écrans** : `POST /api/events/{id}/faces/{rang}/assign {person|null}`
+  (droit des événements des caméras) ; les signatures gardent le lien vers leur événement
+  (`personnes/<compte>.bin` passe à `OSF2`, `OSF1` se relit) ; `GET /api/faces/groups` ajoute
+  `cameras` par groupe et `without_consent` (comptes actifs sans accord) ; 12 vignettes par personne.
+- Pas de « Ce n'est pas lui/elle » : la maison n'écrit aucun genre, le bouton porte le prénom.
+- Vérifié à l'écran dans le serveur de test (`node crates/server/web-mock/serveur.mjs 8765`, scénarios
+  `visages` et `visages-eteints`) à 375 px de large. Pas encore dans l'app de bureau (lot 4).
+- Limite : si deux visages d'un même événement sont fusionnés par une correction, le lien de la
+  signature déplacée peut pointer le rang supprimé (sans conséquence visible : une correction
+  suivante de ce visage répond « introuvable »).
+
 ### Ce qui reste
 
 - **Essayer le moteur sur de vrais visages** et **choisir les seuils** avec `faces-essai` sur de
   vraies captures (lot 1) : la netteté et les seuils 0,40 / 0,55 ne sont pas étalonnés.
-- Les **écrans** (lots 3 et 4 : app web, app de bureau, fenêtre d'Ostal Server avec l'interrupteur,
+- Les **écrans** restants (lot 4 : app de bureau ; fenêtre d'Ostal Server avec l'interrupteur,
   le seuil et « Tout effacer », déjà disponible côté code : `Faces::update` et `Faces::erase_all`).
 - **Notifications, automatisations, `{qui}`** (lot 5) : rien n'est fait, une notification part
   toujours comme avant.

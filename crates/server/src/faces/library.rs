@@ -35,13 +35,17 @@ pub const MAX_PER_GROUP: usize = 50;
 pub const REDUNDANT: f32 = 0.98;
 /// Vignettes montrées au plus par groupe ou personne.
 pub const THUMBS_SHOWN: usize = 6;
+/// Vignettes montrées au plus par personne (pour corriger une erreur).
+pub const PERSON_THUMBS_SHOWN: usize = 12;
 
 pub const DIR: &str = "visages";
 const PEOPLE_DIR: &str = "personnes";
 const THUMBS_DIR: &str = "vignettes";
 const GROUPS_FILE: &str = "inconnus.json";
 const CONSENT_FILE: &str = "consentements.json";
-const MAGIC: &[u8; 4] = b"OSF1";
+const MAGIC: &[u8; 4] = b"OSF2";
+/// L'ancien format (sans lien vers l'événement), toujours relu.
+const MAGIC_V1: &[u8; 4] = b"OSF1";
 /// Un plafond de lecture : un fichier `.bin` plus gros est une erreur, pas des visages.
 const MAX_FILE_SIGNATURES: usize = 1000;
 
@@ -74,6 +78,10 @@ pub struct Sig {
     pub vec: Signature,
     /// Quand (s Unix).
     pub at: f64,
+    /// L'événement d'origine et le rang du visage dans sa fiche (pour corriger l'événement quand
+    /// on corrige la signature). Perdu avec l'événement (7 jours).
+    #[serde(default)]
+    pub link: Option<(String, usize)>,
 }
 
 /// Une signature d'un groupe d'inconnus, avec le visage de l'événement qui l'a vue.
@@ -127,10 +135,12 @@ pub struct Library {
 // Le fichier binaire d'une personne
 // ---------------------------------------------------------------------------
 
-/// `OSF1`, le nombre de signatures (u32), puis pour chacune : identifiant (8 octets), nuit (1),
-/// date (f64) et 128 f32, tout en petit-boutiste.
+/// `OSF2`, le nombre de signatures (u32), puis pour chacune : identifiant (8 octets), nuit (1),
+/// date (f64), 128 f32, puis le lien vers l'événement d'origine (longueur de l'identifiant sur
+/// 1 octet, 0 : pas de lien ; l'identifiant ; le rang du visage sur 2 octets), tout en
+/// petit-boutiste. `OSF1` (sans lien) se relit encore.
 pub fn encode(sigs: &[Sig]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(8 + sigs.len() * (17 + 4 * DIM));
+    let mut out = Vec::with_capacity(8 + sigs.len() * (20 + 4 * DIM));
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&(sigs.len() as u32).to_le_bytes());
     for s in sigs {
@@ -146,32 +156,64 @@ pub fn encode(sigs: &[Sig]) -> Vec<u8> {
         for v in s.vec.values() {
             out.extend_from_slice(&v.to_le_bytes());
         }
+        match &s.link {
+            Some((event, slot)) if event.len() <= 64 && !event.is_empty() => {
+                out.push(event.len() as u8);
+                out.extend_from_slice(event.as_bytes());
+                out.extend_from_slice(&u16::try_from(*slot).unwrap_or(u16::MAX).to_le_bytes());
+            }
+            _ => out.push(0),
+        }
     }
     out
 }
 
 /// Relit [`encode`]. `None` si le fichier est abîmé (jamais de panique sur un fichier piégé).
 pub fn decode(bytes: &[u8]) -> Option<Vec<Sig>> {
-    let rest = bytes.strip_prefix(MAGIC)?;
+    let (rest, v2) = match bytes.strip_prefix(MAGIC) {
+        Some(rest) => (rest, true),
+        None => (bytes.strip_prefix(MAGIC_V1)?, false),
+    };
     let count = u32::from_le_bytes(rest.get(..4)?.try_into().ok()?) as usize;
-    let rest = &rest[4..];
-    let entry = 17 + 4 * DIM;
-    if count > MAX_FILE_SIGNATURES || rest.len() != count * entry {
+    let mut rest = &rest[4..];
+    let fixed = 17 + 4 * DIM;
+    if count > MAX_FILE_SIGNATURES || (!v2 && rest.len() != count * fixed) {
         return None;
     }
     let mut out = Vec::with_capacity(count);
-    for chunk in rest.chunks_exact(entry) {
+    for _ in 0..count {
+        let chunk = rest.get(..fixed)?;
+        rest = &rest[fixed..];
         let id = hex::encode(&chunk[..8]);
         let night = chunk[8] != 0;
         let at = f64::from_le_bytes(chunk[9..17].try_into().ok()?);
         let (floats, _) = chunk[17..].as_chunks::<4>();
         let values: Vec<f32> = floats.iter().map(|b| f32::from_le_bytes(*b)).collect();
+        let mut link = None;
+        if v2 {
+            let len = usize::from(*rest.first()?);
+            if len > 64 {
+                return None;
+            }
+            if len > 0 {
+                let event = std::str::from_utf8(rest.get(1..1 + len)?).ok()?.to_string();
+                let slot = u16::from_le_bytes(rest.get(1 + len..3 + len)?.try_into().ok()?);
+                link = Some((event, usize::from(slot)));
+                rest = &rest[3 + len..];
+            } else {
+                rest = &rest[1..];
+            }
+        }
         out.push(Sig {
             id,
             night,
             vec: Signature::new(values)?,
             at,
+            link,
         });
+    }
+    if !rest.is_empty() {
+        return None;
     }
     Some(out)
 }
@@ -576,7 +618,9 @@ impl Library {
             .ok_or(FacesError::NotFound)?;
         let group = self.groups.remove(at);
         for m in &group.members {
-            self.add_to_person(person, m.sig.clone(), None)?;
+            let mut sig = m.sig.clone();
+            sig.link = Some((m.event_id.clone(), m.slot)).filter(|(e, _)| !e.is_empty());
+            self.add_to_person(person, sig, None)?;
         }
         self.persist_groups()?;
         Ok(group.members)
@@ -634,8 +678,8 @@ impl Library {
     }
 
     /// Corrige une signature : chez une autre personne (`Some`) ou de nouveau parmi les inconnus
-    /// (`None`). Rend le lien vers l'événement d'origine quand elle venait d'un groupe (pour
-    /// corriger l'événement).
+    /// (`None`). Rend le lien vers l'événement d'origine (pour corriger l'événement), qu'elle vienne
+    /// d'un groupe ou de la fiche d'une personne.
     pub fn move_signature(
         &mut self,
         sig_id: &str,
@@ -670,6 +714,7 @@ impl Library {
                 .position(|s| s.id == sig_id)
                 .ok_or(FacesError::NotFound)?;
             let sig = sigs.remove(at);
+            let link = sig.link.clone();
             self.persist_person(&owner)?;
             match target {
                 Some(person) => {
@@ -677,15 +722,16 @@ impl Library {
                 }
                 None => {
                     let limit = threshold(sig.night);
+                    let (event_id, slot) = link.clone().unwrap_or_default();
                     let member = Member {
                         sig,
-                        event_id: String::new(),
-                        slot: 0,
+                        event_id,
+                        slot,
                     };
                     self.add_unknown(member, None, limit, now)?;
                 }
             }
-            return Ok(None);
+            return Ok(link);
         }
         // Dans un groupe ?
         let found = self.groups.iter().enumerate().find_map(|(gi, g)| {
@@ -706,8 +752,28 @@ impl Library {
             self.groups.remove(gi);
         }
         self.persist_groups()?;
-        self.add_to_person(person, member.sig, None)?;
-        Ok(Some((member.event_id, member.slot)).filter(|(e, _)| !e.is_empty()))
+        let link = Some((member.event_id, member.slot)).filter(|(e, _)| !e.is_empty());
+        let mut sig = member.sig;
+        sig.link.clone_from(&link);
+        self.add_to_person(person, sig, None)?;
+        Ok(link)
+    }
+
+    /// La signature qui vient du visage de rang `slot` de cet événement (chez une personne ou dans
+    /// un groupe).
+    pub fn find_by_link(&self, event_id: &str, slot: usize) -> Option<String> {
+        let own = self.people.values().flatten().find(|s| {
+            s.link
+                .as_ref()
+                .is_some_and(|(e, n)| e == event_id && *n == slot)
+        });
+        own.map(|s| s.id.clone()).or_else(|| {
+            self.groups
+                .iter()
+                .flat_map(|g| &g.members)
+                .find(|m| m.event_id == event_id && m.slot == slot)
+                .map(|m| m.sig.id.clone())
+        })
     }
 
     /// Des visages ont été retirés de la fiche d'un événement (rangs `removed`, croissants) : les
@@ -724,6 +790,25 @@ impl Library {
             if before > 0 {
                 m.slot -= before;
                 changed = true;
+            }
+        }
+        let mut moved_people = Vec::new();
+        for (person, sigs) in &mut self.people {
+            for s in sigs.iter_mut() {
+                if let Some((e, slot)) = &mut s.link {
+                    let before = removed.iter().filter(|r| **r < *slot).count();
+                    if e == event_id && before > 0 {
+                        *slot -= before;
+                        moved_people.push(person.clone());
+                    }
+                }
+            }
+        }
+        moved_people.sort();
+        moved_people.dedup();
+        for person in moved_people {
+            if let Err(e) = self.persist_person(&person) {
+                log::warn!("visages : une personne n'a pas pu être enregistrée : {e:#}");
             }
         }
         if changed {
@@ -751,6 +836,19 @@ impl Library {
                     .take(THUMBS_SHOWN)
                     .map(|m| m.sig.id.clone())
                     .collect(),
+                cameras: {
+                    // L'identifiant d'un événement est `<début en ms>-<caméra>`.
+                    let mut cameras: Vec<String> = g
+                        .members
+                        .iter()
+                        .filter_map(|m| m.event_id.rsplit_once('-'))
+                        .map(|(_, camera)| camera.to_string())
+                        .filter(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_digit()))
+                        .collect();
+                    cameras.sort();
+                    cameras.dedup();
+                    cameras
+                },
             })
             .collect();
         groups.sort_by(|a, b| b.last_seen.total_cmp(&a.last_seen).then(a.id.cmp(&b.id)));
@@ -765,7 +863,7 @@ impl Library {
             count: sigs.len(),
             thumbs: sigs
                 .iter()
-                .take(THUMBS_SHOWN)
+                .take(PERSON_THUMBS_SHOWN)
                 .map(|s| s.id.clone())
                 .collect(),
         }

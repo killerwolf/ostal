@@ -369,10 +369,19 @@ impl Faces {
                 night: face.night,
                 vec: face.signature,
                 at,
+                link: None,
             };
             let best = library.best_person(&sig.vec);
             let result = match best {
                 Some((person, score)) if score >= threshold => {
+                    let rank = out
+                        .iter()
+                        .position(|m| m.person.as_deref() == Some(person.as_str()))
+                        .unwrap_or(out.len());
+                    let sig = Sig {
+                        link: Some((event_id.to_string(), rank)),
+                        ..sig
+                    };
                     let kept = library.add_to_person(&person, sig, thumb.as_deref());
                     match out
                         .iter_mut()
@@ -431,6 +440,7 @@ impl Faces {
                 .iter()
                 .filter_map(|p| Some(library.person_view(p, names(p)?)))
                 .collect(),
+            without_consent: Vec::new(),
         }
     }
 
@@ -543,10 +553,80 @@ impl Faces {
         let settings = self.settings();
         let mut library = lock(&self.library);
         let link = library.move_signature(signature, person, |n| settings.threshold(n), now())?;
-        let changed = match (link, person) {
-            (Some(link), Some(person)) => Self::name_events(hub, &mut library, vec![link], person),
-            _ => Vec::new(),
-        };
+        let changed: Vec<DetectionEventView> = link
+            .and_then(|(event_id, slot)| Self::set_slot(hub, &mut library, &event_id, slot, person))
+            .into_iter()
+            .collect();
+        drop(library);
+        Self::publish(hub, &changed);
+        Ok(())
+    }
+
+    /// Met le visage de rang `slot` d'un événement au nom de `person` (`None` : de nouveau
+    /// inconnu), même s'il portait un autre nom. Si ce compte figure déjà dans l'événement, les deux
+    /// entrées n'en font qu'une.
+    fn set_slot(
+        hub: &Hub,
+        library: &mut Library,
+        event_id: &str,
+        slot: usize,
+        person: Option<&str>,
+    ) -> Option<DetectionEventView> {
+        let mut removed = None;
+        let event = hub.detection().store().edit_faces(event_id, |faces| {
+            if slot >= faces.len() {
+                return;
+            }
+            let twin = person.and_then(|p| {
+                faces
+                    .iter()
+                    .enumerate()
+                    .position(|(i, f)| i != slot && f.person.as_deref() == Some(p))
+            });
+            match twin {
+                Some(i) => {
+                    faces[i].score = faces[i].score.max(faces[slot].score);
+                    faces.remove(slot);
+                    removed = Some(slot);
+                }
+                None => faces[slot].person = person.map(str::to_string),
+            }
+        });
+        if let Some(gone) = removed {
+            library.shift_slots(event_id, &[gone]);
+        }
+        event
+    }
+
+    /// Corrige le visage de rang `slot` d'un événement : « C'est… » (`Some`, qui doit avoir donné
+    /// son accord) ou « Ce n'est pas lui » (`None`). La signature d'où vient ce visage change de
+    /// fiche avec lui : c'est ainsi que le serveur apprend.
+    pub fn correct_event_face(
+        &self,
+        hub: &Hub,
+        event_id: &str,
+        slot: usize,
+        person: Option<&str>,
+    ) -> Result<(), FacesError> {
+        let current = hub
+            .detection()
+            .store()
+            .get(event_id)
+            .and_then(|e| e.faces.get(slot).cloned())
+            .ok_or(FacesError::NotFound)?;
+        if current.person.as_deref() == person {
+            return Ok(());
+        }
+        let settings = self.settings();
+        let mut library = lock(&self.library);
+        let signature = library
+            .find_by_link(event_id, slot)
+            .ok_or(FacesError::NotFound)?;
+        library.move_signature(&signature, person, |n| settings.threshold(n), now())?;
+        let changed: Vec<DetectionEventView> =
+            Self::set_slot(hub, &mut library, event_id, slot, person)
+                .into_iter()
+                .collect();
         drop(library);
         Self::publish(hub, &changed);
         Ok(())

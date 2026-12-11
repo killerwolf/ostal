@@ -47,6 +47,9 @@ pub struct FaceGroupView {
     pub last_seen: f64,
     /// Identifiants de signature des premières vignettes (au plus 6).
     pub thumbs: Vec<String>,
+    /// Les caméras qui l'ont vu (identifiants en texte, comme `camera_id` des événements).
+    #[serde(default)]
+    pub cameras: Vec<String>,
 }
 
 /// Une personne reconnue (un compte qui a accepté).
@@ -66,7 +69,16 @@ pub struct FaceGroupsResponse {
     pub people: Vec<FacePersonView>,
     /// Les comptes qui ont donné leur accord : ceux que « C'est… » propose.
     pub consenting: Vec<FacePersonView>,
+    /// Les autres comptes actifs, qui n'ont pas donné leur accord : le menu « C'est… » les grise
+    /// (« pas d'accord donné »).
+    #[serde(default)]
+    pub without_consent: Vec<FacePersonView>,
 }
+
+/// `POST /api/events/{id}/faces/{rang}/assign` : corrige le visage de rang `rang` de l'événement
+/// (« C'est… » avec `person`, « Ce n'est pas lui » avec `person: null`) ; la signature d'où il
+/// vient change de fiche avec lui. Même corps que ci-dessous.
+pub const FACES_EVENT_ASSIGN_PATH: &str = "/api/events/{id}/faces/{slot}/assign";
 
 /// `POST /api/faces/groups/{id}/assign` et `POST /api/faces/{signature}/assign`. Pour une
 /// signature, `person: null` la renvoie aux inconnus.

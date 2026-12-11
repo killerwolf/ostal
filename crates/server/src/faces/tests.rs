@@ -512,6 +512,7 @@ fn a_person_keeps_at_most_fifty_signatures_and_the_most_redundant_goes() {
         night: false,
         vec: signature(seed, variant),
         at: 0.0,
+        link: None,
     };
     for seed in 100..150 {
         assert!(lib.add_to_person(ANNA, sig(seed, 0), Some(b"v")).unwrap());
@@ -577,6 +578,7 @@ fn files_are_private_and_the_binary_format_round_trips() {
         night: true,
         vec: signature(3, 0),
         at: 12.5,
+        link: Some(("1700-9".into(), 3)),
     }];
     let bytes = encode(&sigs);
     assert_eq!(decode(&bytes).unwrap(), sigs);
@@ -593,6 +595,7 @@ fn nothing_secret_shows_in_debug_output() {
         id: "0123456789abcdef".into(),
         night: false,
         vec: signature(5, 0),
+        link: None,
         at: 0.0,
     };
     let member = Member {
@@ -642,4 +645,111 @@ fn bad_files_are_ignored_not_fatal() {
     std::fs::write(root.join("personnes").join("../evil.bin"), b"abc").ok();
     let lib = Library::open(Some(&f.dir));
     assert!(lib.groups().is_empty() && lib.person_sigs(ANNA).is_empty());
+}
+
+#[test]
+fn correcting_an_event_face_moves_its_signature_and_teaches_the_server() {
+    let f = fixture("event-face");
+    f.enable();
+    f.consent(ANNA);
+    f.consent(HAMDI);
+    let a = f.seen(1, "7;8");
+    // 7 est au rang 0, 8 au rang 1 : on nomme les deux groupes.
+    let named = |slot: usize| {
+        let lib = f.faces().library();
+        lib.groups()
+            .iter()
+            .find(|g| g.members.iter().any(|m| m.slot == slot))
+            .unwrap()
+            .id
+            .clone()
+    };
+    let (g7, g8) = (named(0), named(1));
+    f.faces().assign_group(&f.hub, &g7, ANNA).unwrap();
+    f.faces().assign_group(&f.hub, &g8, HAMDI).unwrap();
+    let store = f.hub.detection().store();
+    let who = |id: &str| -> Vec<Option<String>> {
+        store
+            .get(id)
+            .unwrap()
+            .faces
+            .iter()
+            .map(|m| m.person.clone())
+            .collect()
+    };
+    assert_eq!(who(&a.id), vec![Some(ANNA.into()), Some(HAMDI.into())]);
+
+    // « Ce n'est pas Anna » : le rang 0 redevient inconnu et sa signature retourne aux inconnus,
+    // avec son lien (le groupe sait encore de quel événement elle vient).
+    f.faces()
+        .correct_event_face(&f.hub, &a.id, 0, None)
+        .unwrap();
+    assert_eq!(who(&a.id), vec![None, Some(HAMDI.into())]);
+    assert_eq!(f.faces().status(Some(ANNA)).my_signatures, 0);
+    assert_eq!(f.faces().library().groups().len(), 1);
+    assert_eq!(f.faces().library().groups()[0].members[0].event_id, a.id);
+
+    // « C'est Hamdi » : Hamdi figure déjà dans l'événement, les deux entrées n'en font qu'une.
+    f.faces()
+        .correct_event_face(&f.hub, &a.id, 0, Some(HAMDI))
+        .unwrap();
+    assert_eq!(who(&a.id), vec![Some(HAMDI.into())]);
+    assert_eq!(f.faces().status(Some(HAMDI)).my_signatures, 2);
+    // Sans accord, ou un rang qui n'existe pas : refusé, rien ne change.
+    assert!(matches!(
+        f.faces().correct_event_face(&f.hub, &a.id, 5, None),
+        Err(FacesError::NotFound)
+    ));
+    assert!(matches!(
+        f.faces().correct_event_face(&f.hub, "1-1", 0, None),
+        Err(FacesError::NotFound)
+    ));
+    f.faces().set_consent(&f.hub, ANNA, false).unwrap();
+    f.faces().set_consent(&f.hub, HAMDI, true).unwrap();
+}
+
+#[test]
+fn a_recognised_face_can_be_unnamed_after_a_restart_and_groups_list_their_cameras() {
+    let f = fixture("event-face-restart");
+    f.enable();
+    f.consent(ANNA);
+    let a = f.seen(1, "7");
+    f.faces()
+        .assign_group(&f.hub, &f.group_of(&a), ANNA)
+        .unwrap();
+    // Un second passage reconnu : sa signature garde le lien avec son événement, sur disque.
+    let b = f.seen(2, "7~1");
+    assert_eq!(b.faces[0].person.as_deref(), Some(ANNA));
+    let reopened = Library::open(Some(&f.dir));
+    assert!(reopened.find_by_link(&b.id, 0).is_some());
+    assert!(reopened.find_by_link(&a.id, 0).is_some());
+    assert!(reopened.find_by_link(&b.id, 1).is_none());
+
+    // Les caméras d'un groupe viennent des identifiants de ses événements (`<ms>-<caméra>`).
+    let c = f.seen(3, "9");
+    let view = f.faces().groups(&|_| None);
+    let group = view.groups.iter().find(|g| g.id == f.group_of(&c)).unwrap();
+    assert_eq!(group.cameras, vec!["7".to_string()]);
+    assert_eq!(view.people[0].count, 2);
+}
+
+#[test]
+fn the_old_binary_format_without_links_is_still_read() {
+    // OSF1 : 17 octets d'en-tête de signature et 128 f32, sans lien.
+    let sig = signature(4, 0);
+    let mut old = b"OSF1".to_vec();
+    old.extend_from_slice(&1u32.to_le_bytes());
+    old.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+    old.push(1);
+    old.extend_from_slice(&5.5f64.to_le_bytes());
+    for v in sig.values() {
+        old.extend_from_slice(&v.to_le_bytes());
+    }
+    let read = decode(&old).unwrap();
+    assert_eq!(read.len(), 1);
+    assert_eq!(
+        (read[0].id.as_str(), read[0].night, read[0].link.clone()),
+        ("0102030405060708", true, None)
+    );
+    assert!(decode(&old[..old.len() - 1]).is_none());
 }

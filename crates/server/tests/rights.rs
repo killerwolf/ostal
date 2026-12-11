@@ -180,6 +180,13 @@ fn gated() -> Vec<Gated> {
         ),
         g(
             "POST",
+            "/api/events/{id}/faces/{slot}/assign",
+            "/api/events/1763500000000-1/faces/0/assign",
+            Some(json!({"person": null})),
+            ControlDevices,
+        ),
+        g(
+            "POST",
             "/api/faces/{signature}/assign",
             "/api/faces/0123456789abcdef/assign",
             Some(json!({"person": null})),
@@ -330,6 +337,7 @@ fn gated_routes_in_source_form() -> BTreeSet<String> {
         .map(|g| match g.route {
             "/api/push" => "wire::PUSH_PATH".to_string(),
             "/api/events/{id}" => "wire::EVENT_PATH".to_string(),
+            "/api/events/{id}/faces/{slot}/assign" => "wire::FACES_EVENT_ASSIGN_PATH".to_string(),
             other => other.to_string(),
         })
         .collect()

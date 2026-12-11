@@ -10,6 +10,7 @@
 //! | `POST /api/faces/groups/{a}/merge {b}` | réunit deux groupes (droit « commandes ») |
 //! | `POST /api/faces/groups/{id}/ignore {ignored}` | « Ne pas me le proposer » (droit « commandes ») |
 //! | `POST /api/faces/{signature}/assign {person}` | corrige une vignette ; `person: null` la renvoie aux inconnus (droit « commandes ») |
+//! | `POST /api/events/{id}/faces/{rang}/assign {person}` | corrige le visage d'un événement (« C'est… », « Ce n'est pas lui ») : la signature d'où il vient change de fiche (droit « commandes ») |
 //! | `GET /api/faces/thumb/{id}` | la vignette, `image/jpeg` (même contrôle d'accès que les captures d'événement) |
 //! | `POST /api/me/faces/consent {consent}` | accepte (ou retire, ce qui efface aussi son visage) : **son** compte seulement |
 //! | `DELETE /api/me/faces` | « Oublier mon visage » : **son** compte seulement, toujours possible |
@@ -51,6 +52,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/faces/groups/{id}/ignore", post(ignore_group))
         .route(wire::FACES_THUMB_PATH, get(thumb))
         .route("/api/faces/{signature}/assign", post(assign_signature))
+        .route(wire::FACES_EVENT_ASSIGN_PATH, post(assign_event_face))
         .route("/api/me/faces/consent", post(consent))
         .route("/api/me/faces", delete(forget_me))
 }
@@ -125,7 +127,20 @@ async fn groups(State(state): State<AppState>) -> Result<Json<FaceGroupsResponse
                 .then(|| auth.accounts.display_name(id))
                 .flatten()
         };
-        Ok(hub.detection().faces().groups(&names))
+        let mut view = hub.detection().faces().groups(&names);
+        view.without_consent = auth
+            .accounts
+            .users()
+            .into_iter()
+            .filter(|u| u.active && !view.consenting.iter().any(|c| c.person == u.id))
+            .map(|u| wire::FacePersonView {
+                person: u.id,
+                display_name: u.display_name,
+                count: 0,
+                thumbs: Vec::new(),
+            })
+            .collect();
+        Ok(view)
     })
     .await?;
     Ok(Json(view))
@@ -206,6 +221,31 @@ async fn assign_signature(
         hub.detection()
             .faces()
             .assign_signature(&hub, &signature, request.person.as_deref())
+            .map_err(failed)
+    })
+    .await?;
+    Ok(accepted())
+}
+
+/// Corrige un visage d'un événement : c'est l'écran des événements qui fait apprendre le serveur.
+async fn assign_event_face(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionInfo>,
+    Path((id, slot)): Path<(String, usize)>,
+    ApiJson(request): ApiJson<FaceAssignRequest>,
+) -> Result<Response, ApiErr> {
+    require(&state, &session.user_id, Capability::ControlDevices)?;
+    if !wire::is_event_id(&id) {
+        return Err(bad("identifiant d'événement invalide").into());
+    }
+    if let Some(person) = &request.person {
+        active_account(&state, person)?;
+    }
+    let hub = state.hub.clone();
+    blocking(move || {
+        hub.detection()
+            .faces()
+            .correct_event_face(&hub, &id, slot, request.person.as_deref())
             .map_err(failed)
     })
     .await?;
