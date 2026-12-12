@@ -247,7 +247,7 @@ pub(crate) async fn run(
     detection.set_watched(&BTreeSet::new());
     drain(running, writer, writer_thread).await;
     detection.descriptions().shutdown(&hub);
-    detection.faces().shutdown();
+    detection.faces().shutdown(&hub);
 }
 
 /// Attente (bornée, [`SHUTDOWN_WAIT`] au total) de la fin des veilles, de la clôture de leurs
@@ -387,17 +387,19 @@ fn write_job(hub: &Arc<Hub>, job: WriteJob) {
     match &rules {
         Some((true, _)) => {
             let awaiting = descriptions.on_open(hub, &saved, jpeg);
-            hub.publish_detection(&saved, rules, awaiting);
+            let faces = hub.detection().faces().will_analyse(&saved.classes);
+            hub.publish_detection(&saved, rules, awaiting, faces);
             descriptions.describe_opening(hub, &saved, jpeg);
         }
         // Une classe nouvelle en cours de passage : les règles qui emploient la description
         // attendent aussi (elles partent à l'arrivée de la description, une seule fois).
         Some((false, _)) => {
             let awaiting = descriptions.on_update(hub, &saved, jpeg);
-            hub.publish_detection(&saved, rules, awaiting);
+            let faces = hub.detection().faces().will_analyse(&saved.classes);
+            hub.publish_detection(&saved, rules, awaiting, faces);
         }
         None => {
-            hub.publish_detection(&saved, None, false);
+            hub.publish_detection(&saved, None, false, false);
             descriptions.on_close(hub, &saved, jpeg);
             // Reconnaissance des visages : après la fin du passage, hors de ce fil (file bornée).
             hub.detection().faces().on_close(hub, &saved, jpeg);

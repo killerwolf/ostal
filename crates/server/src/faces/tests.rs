@@ -1,6 +1,7 @@
 //! Tests de la reconnaissance des visages : uniquement des visages et signatures **factices**
 //! ([`super::fake`]), aucune photo ; tout dans un dossier temporaire.
 
+use std::sync::Mutex;
 use std::time::Duration;
 
 use protocol::wire::{DetectedClass, DetectionEventView};
@@ -29,7 +30,7 @@ fn fixture(tag: &str) -> Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        self.faces().shutdown();
+        self.faces().shutdown(&self.hub);
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
@@ -825,4 +826,229 @@ fn the_engine_state_never_waits_and_follows_the_switch() {
         })
         .unwrap();
     assert_eq!(f.faces().engine_state(), EngineState::NotLoaded);
+}
+
+// ---------------------------------------------------------------------------
+// Notifications : la fin du passage attend les visages (au plus FACES_WAIT)
+// ---------------------------------------------------------------------------
+
+/// Un faux service de push qui compte les messages (jamais le réseau).
+#[derive(Default)]
+struct CountingPush {
+    sent: Mutex<usize>,
+}
+
+impl crate::push::transport::Transport for CountingPush {
+    fn post(
+        &self,
+        _request: &crate::push::transport::PushRequest,
+    ) -> Result<crate::push::transport::PushReply, crate::push::transport::SendError> {
+        *self.sent.lock().unwrap() += 1;
+        Ok(crate::push::transport::PushReply {
+            status: 201,
+            retry_after: None,
+        })
+    }
+}
+
+impl CountingPush {
+    fn count(&self) -> usize {
+        *self.sent.lock().unwrap()
+    }
+}
+
+/// Un moteur lent : il met `delay` à répondre (le délai des notifications se dépasse).
+struct SlowEngine(Duration);
+
+impl FaceEngine for SlowEngine {
+    fn name(&self) -> String {
+        "moteur lent (essais)".into()
+    }
+
+    fn analyse(&self, jpeg: &[u8]) -> Result<Vec<FoundFace>, String> {
+        std::thread::sleep(self.0);
+        fake::FakeEngine.analyse(jpeg)
+    }
+}
+
+/// Une maison avec un appareil abonné (vecteurs de test publics de la RFC 8291 : aucune vraie
+/// clé), un faux service de push, Anna reconnue sur le visage « 7 ».
+fn house(tag: &str) -> (Fixture, Arc<CountingPush>) {
+    let f = fixture(tag);
+    let service = Arc::new(CountingPush::default());
+    f.hub.push().set_transport(service.clone());
+    f.hub
+        .push()
+        .subscribe(
+            protocol::wire::PushSubscribeRequest {
+                endpoint: "https://web.push.apple.com/QGuQyavXutnMH".into(),
+                keys: protocol::wire::PushKeys {
+                    p256dh: "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4".into(),
+                    auth: "BTBZMqHH6r4Tts7J_aSIgg".into(),
+                },
+                label: "iPhone de test".into(),
+                categories: None,
+            },
+            "",
+        )
+        .unwrap();
+    f.hub
+        .set_account_names(Arc::new(|id| (id == ANNA).then(|| "Anna".to_string())));
+    (f, service)
+}
+
+/// La fin d'un passage, comme le fait l'écriture des événements : la reconnaissance, puis le message.
+fn passage_ends(f: &Fixture, n: u64, spec: &str) -> DetectionEventView {
+    let event = f.event(n);
+    let jpeg = image(spec);
+    let saved = f
+        .hub
+        .detection()
+        .store()
+        .save(event, Some(&jpeg), None)
+        .unwrap();
+    f.faces().on_close(&f.hub, &saved, &jpeg);
+    f.hub.push_detection_closed(&saved);
+    saved
+}
+
+fn named_anna(f: &Fixture) {
+    f.consent(ANNA);
+    let a = f.seen(900, "7");
+    f.faces()
+        .assign_group(&f.hub, &f.group_of(&a), ANNA)
+        .unwrap();
+}
+
+fn settle(what: &str, mut condition: impl FnMut() -> bool) {
+    wait(what, &mut condition);
+}
+
+#[test]
+fn a_recognised_person_is_not_notified_at_home_but_is_when_away() {
+    let (f, service) = house("push-house");
+    f.enable();
+    named_anna(&f);
+    let before = service.count();
+    // Présent (par défaut) : Anna reconnue, aucune notification.
+    let at_home = passage_ends(&f, 1, "7~1");
+    settle("les visages", || {
+        f.hub
+            .detection()
+            .store()
+            .get(&at_home.id)
+            .is_some_and(|e| !e.faces.is_empty())
+    });
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(
+        service.count(),
+        before,
+        "reconnue en Présent : pas de notification"
+    );
+    // Absent : elle part quand même.
+    f.hub
+        .set_mode(
+            protocol::mode::HomeMode::Absent,
+            protocol::mode::ModeSource::ServerApp,
+        )
+        .unwrap();
+    passage_ends(&f, 2, "7~1");
+    settle("la notification en Absent", || {
+        service.count() == before + 1
+    });
+    // Un inconnu, en Présent : comme aujourd'hui, elle part.
+    f.hub
+        .set_mode(
+            protocol::mode::HomeMode::Present,
+            protocol::mode::ModeSource::ServerApp,
+        )
+        .unwrap();
+    passage_ends(&f, 3, "8");
+    settle("la notification d'un inconnu", || {
+        service.count() == before + 2
+    });
+}
+
+#[test]
+fn a_slow_recognition_does_not_hold_the_alert_back_and_it_leaves_without_a_name() {
+    let (f, service) = house("push-slow");
+    f.enable();
+    named_anna(&f);
+    // Le moteur met 1,5 s ; la maison n'attend que 0,2 s.
+    f.faces()
+        .set_engine(Some(Arc::new(SlowEngine(Duration::from_millis(1500)))));
+    f.faces().set_wait(Duration::from_millis(200));
+    let before = service.count();
+    let started = std::time::Instant::now();
+    let saved = passage_ends(&f, 1, "7~1");
+    // Anna serait reconnue (donc silence en Présent), mais l'attente est dépassée : dans le doute,
+    // l'alerte part, sans nom, bien avant la fin de l'analyse.
+    settle("l'alerte sans nom", || service.count() == before + 1);
+    assert!(
+        started.elapsed() < Duration::from_millis(1400),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(
+        f.hub
+            .detection()
+            .store()
+            .get(&saved.id)
+            .unwrap()
+            .faces
+            .is_empty(),
+        "les visages ne sont pas encore là"
+    );
+    // L'analyse finit ensuite : la fiche prend son nom, mais aucun second message ne part.
+    settle("les visages enfin", || {
+        f.hub
+            .detection()
+            .store()
+            .get(&saved.id)
+            .is_some_and(|e| !e.faces.is_empty())
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(service.count(), before + 1);
+}
+
+#[test]
+fn recognition_off_means_no_delay_at_all() {
+    let (f, service) = house("push-off");
+    // Éteinte (par défaut) : la maison ne doit rien attendre, même avec un délai de 3 s.
+    f.faces().set_wait(Duration::from_secs(3));
+    let started = std::time::Instant::now();
+    let saved = f.event(1);
+    let saved = f
+        .hub
+        .detection()
+        .store()
+        .save(saved, Some(&image("7")), None)
+        .unwrap();
+    f.faces().on_close(&f.hub, &saved, &image("7"));
+    assert!(!f.faces().is_awaiting(&saved.id));
+    f.hub.push_detection_closed(&saved);
+    settle("la notification", || service.count() == 1);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    // Allumée mais sans moteur (modèles absents) : pas d'attente non plus.
+    f.faces()
+        .update(Settings {
+            enabled: true,
+            ..Settings::default()
+        })
+        .unwrap();
+    let again = f.event(2);
+    let again = f
+        .hub
+        .detection()
+        .store()
+        .save(again, Some(&image("7")), None)
+        .unwrap();
+    f.faces().on_close(&f.hub, &again, &image("7"));
+    assert!(!f.faces().is_awaiting(&again.id));
+    f.hub.push_detection_closed(&again);
+    settle("la seconde notification", || service.count() == 2);
 }

@@ -584,3 +584,49 @@ fn the_daily_count_survives_a_restart_and_old_bodies_are_cleaned() {
     let _ = std::fs::remove_file(fresh);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_recognised_name_is_never_sent_to_the_anthropic_api() {
+    let f = fixture("faces-name");
+    let mock = Mock::start(vec![Reply::described("Une personne devant la porte.", 0)]);
+    f.enable(&mock, |_| {});
+    // Un passage dont les visages sont reconnus : le compte porte un nom bien reconnaissable.
+    let mut event = f.event(1, false);
+    event.classes = vec![DetectedClass::Personne];
+    event.faces = vec![protocol::wire::FaceMatch {
+        person: Some("compte-anna-0123".into()),
+        score: 0.8,
+    }];
+    f.hub
+        .set_account_names(Arc::new(|_| Some("Anna Lachance".to_string())));
+    let closed = f.save(&event);
+    f.descriptions().on_close(&f.hub, &closed, &jpeg(64, 48));
+    wait("la description enregistrée", || {
+        f.hub
+            .detection()
+            .store()
+            .get(&closed.id)
+            .is_some_and(|e| e.description.is_some())
+    });
+    assert_eq!(mock.count(), 1);
+    // Seule l'image part (avec le nom de la caméra et la classe) : ni le nom, ni l'identifiant du
+    // compte, ni rien des visages.
+    let mut json = mock.request(0).json();
+    // L'image (en base64) est retirée : seul le reste de la requête est lu.
+    json["messages"][0]["content"][0]["source"]["data"] = "".into();
+    let body = json.to_string();
+    for secret in [
+        "Anna",
+        "Lachance",
+        "compte-anna-0123",
+        "\"faces\"",
+        "\"person\"",
+        "Inconnu",
+    ] {
+        assert!(!body.contains(secret), "{secret} a fui vers l'API : {body}");
+    }
+    assert!(
+        body.contains("Allée"),
+        "le nom de la caméra part, comme avant"
+    );
+}

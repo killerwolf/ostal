@@ -125,11 +125,18 @@ pub enum Trigger {
     /// Une détection sur une caméra en Surveillance (ticket n° 18) : à la **fin** d'un passage
     /// (un passage = un événement). `camera_id` : `None` pour toutes les caméras ; `classes` vide :
     /// n'importe quelle classe. Variables : `{appareil}` = nom de la caméra, `{valeur}` = la classe.
+    ///
+    /// `faces` (reconnaissance des visages, `docs/reconnaissance-visages.md`) : ne garder que les
+    /// passages où l'on a vu quelqu'un d'inconnu, quelqu'un de la maison, ou une personne précise.
+    /// Absent : tous. Une règle avec ce filtre attend la fin du passage et le résultat de la
+    /// reconnaissance, comme `{description}` attend la description.
     Detection {
         #[serde(default)]
         camera_id: Option<u64>,
         #[serde(default)]
         classes: Vec<DetectedClass>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<FaceFilter>,
     },
     /// Un déclencheur d'un serveur plus récent : lu sans faire échouer tout l'état complet, jamais
     /// exécuté, et refusé par la validation du serveur (`PUT /api/rules`).
@@ -139,11 +146,21 @@ pub enum Trigger {
 
 impl Trigger {
     /// Une détection de ces classes sur cette caméra fait-elle partir le déclencheur ?
-    pub fn matches_detection(&self, camera: u64, seen: &[DetectedClass]) -> bool {
+    pub fn matches_detection(
+        &self,
+        camera: u64,
+        seen: &[DetectedClass],
+        faces: &[crate::wire::FaceMatch],
+    ) -> bool {
         match self {
-            Trigger::Detection { camera_id, classes } => {
+            Trigger::Detection {
+                camera_id,
+                classes,
+                faces: filter,
+            } => {
                 camera_id.is_none_or(|c| c == camera)
                     && (classes.is_empty() || seen.iter().any(|s| classes.contains(s)))
+                    && filter.as_ref().is_none_or(|f| f.matches(faces))
             }
             _ => false,
         }
@@ -185,12 +202,37 @@ pub enum Condition {
     Unknown,
 }
 
+/// Le filtre « qui » d'un déclencheur de détection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum FaceFilter {
+    /// Quelqu'un d'inconnu : un visage non reconnu, **ou aucun visage exploitable** (dans le doute,
+    /// la règle part).
+    Unknown,
+    /// Quelqu'un de la maison : au moins un visage, tous reconnus.
+    House,
+    /// Cette personne (l'identifiant de son compte) figure parmi les visages vus.
+    Person { person: String },
+}
+
+impl FaceFilter {
+    pub fn matches(&self, faces: &[crate::wire::FaceMatch]) -> bool {
+        match self {
+            FaceFilter::Unknown => faces.is_empty() || faces.iter().any(|f| f.person.is_none()),
+            FaceFilter::House => !faces.is_empty() && faces.iter().all(|f| f.person.is_some()),
+            FaceFilter::Person { person } => faces
+                .iter()
+                .any(|f| f.person.as_deref() == Some(person.as_str())),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum Action {
     /// Notification envoyée aux clients connectés (pas au Mac du serveur, où personne ne
     /// la verrait). Variables : {appareil}, {valeur}, {heure}, {regle}, et pour une détection
-    /// {description}, {niveau} (ticket n° 19).
+    /// {description}, {niveau} (ticket n° 19) et {qui} (visages).
     Notify {
         title: String,
         message: String,
@@ -246,6 +288,10 @@ pub struct Rule {
     pub cooldown_s: u64,
 }
 
+/// La variable qui vient de la reconnaissance des visages : les noms vus, séparés par des virgules
+/// (« Anna », « Hamdi, Inconnu »).
+pub const FACE_VARIABLES: [&str; 1] = ["{qui}"];
+
 /// Les variables qui viennent de la description d'un événement de détection (ticket n° 19).
 pub const DESCRIPTION_VARIABLES: [&str; 2] = ["{description}", "{niveau}"];
 
@@ -259,6 +305,18 @@ impl Rule {
             Action::Webhook { url, body } => has(url) || has(body),
             _ => false,
         })
+    }
+
+    /// Le déclencheur filtre sur les visages, ou un texte emploie `{qui}` : le serveur attend la fin
+    /// du passage et le résultat de la reconnaissance avant d'exécuter la règle.
+    pub fn uses_faces(&self) -> bool {
+        let has = |t: &str| FACE_VARIABLES.iter().any(|v| t.contains(v));
+        matches!(&self.trigger, Trigger::Detection { faces: Some(_), .. })
+            || self.actions.iter().any(|a| match a {
+                Action::Notify { title, message } => has(title) || has(message),
+                Action::Webhook { url, body } => has(url) || has(body),
+                _ => false,
+            })
     }
 
     pub fn new(id: u64) -> Self {

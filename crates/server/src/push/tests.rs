@@ -1073,3 +1073,171 @@ fn notification_text_never_carries_addresses_passwords_or_raw_ids() {
     // L'adresse d'un événement ne garde que des caractères sûrs.
     assert_eq!(content::event_url("17-ab\"<x>"), "/app/#evenement=17-abx");
 }
+
+// ---------------------------------------------------------------------------
+// Visages : « Ne pas me prévenir pour les gens de la maison »
+// ---------------------------------------------------------------------------
+
+fn passage_with(id: &str, faces: &[Option<&str>]) -> DetectionEventView {
+    let mut e = event(id, None);
+    e.faces = faces
+        .iter()
+        .map(|p| protocol::wire::FaceMatch {
+            person: p.map(str::to_string),
+            score: 0.6,
+        })
+        .collect();
+    e
+}
+
+/// Envoie le message d'un passage dont les visages sont déjà connus, dans ce mode.
+fn closed_in(push: &Arc<Push>, event: &DetectionEventView, mode: HomeMode) {
+    let names = |id: &str| match id {
+        "anna" => "Anna".to_string(),
+        "hamdi" => "Hamdi".to_string(),
+        _ => "Quelqu'un".to_string(),
+    };
+    push.detection_closed_with(
+        event,
+        || None,
+        || false,
+        || false,
+        &|s| s.to_string(),
+        &DetectionCtx {
+            mode,
+            name_of: &names,
+        },
+    );
+    push.run_pending();
+}
+
+#[test]
+fn a_recognised_person_does_not_notify_at_home_but_does_when_away_with_the_name() {
+    let (push, fake, _dir) = rig("house");
+    push.subscribe(request(APPLE), "").unwrap();
+    let anna = passage_with("1800000001-1", &[Some("anna")]);
+    // Présent et Nuit : tous reconnus, l'appareil a gardé la case par défaut : rien.
+    closed_in(&push, &anna, HomeMode::Present);
+    closed_in(
+        &push,
+        &passage_with("1800000002-1", &[Some("anna")]),
+        HomeMode::Nuit,
+    );
+    assert_eq!(
+        fake.count(),
+        0,
+        "reconnue en Présent et Nuit : pas de notification"
+    );
+    // Absent et Vacances : elle part toujours, avec le nom dans le titre.
+    closed_in(
+        &push,
+        &passage_with("1800000003-1", &[Some("anna")]),
+        HomeMode::Absent,
+    );
+    assert_eq!(fake.count(), 1);
+    assert_eq!(fake.last().title, "Personne · Anna · Entrée");
+    closed_in(
+        &push,
+        &passage_with("1800000004-1", &[Some("hamdi"), Some("anna")]),
+        HomeMode::Vacances,
+    );
+    assert_eq!(fake.count(), 2);
+    assert_eq!(fake.last().title, "Personnes · Hamdi, Anna · Entrée");
+    // Un inconnu, même avec quelqu'un de la maison : comme aujourd'hui, en tout mode.
+    closed_in(
+        &push,
+        &passage_with("1800000005-1", &[Some("anna"), None]),
+        HomeMode::Present,
+    );
+    assert_eq!(fake.count(), 3);
+    assert_eq!(fake.last().title, "Personnes · Anna, Inconnu · Entrée");
+    // Aucun visage exploitable : comme aujourd'hui (titre des classes).
+    closed_in(&push, &passage_with("1800000006-1", &[]), HomeMode::Present);
+    assert_eq!(fake.count(), 4);
+    assert_eq!(fake.last().title, "Personne · Entrée");
+}
+
+#[test]
+fn the_choice_is_per_subscription_and_can_be_unchecked() {
+    let (push, fake, _dir) = rig("house-choice");
+    let mine = push.subscribe(request(APPLE), "").unwrap();
+    assert!(mine.categories.skip_house, "coché par défaut");
+    closed_in(
+        &push,
+        &passage_with("1800000011-1", &[Some("anna")]),
+        HomeMode::Present,
+    );
+    assert_eq!(fake.count(), 0);
+    // Décoché : l'appareil reçoit aussi les gens de la maison.
+    push.update(
+        &mine.id,
+        PushUpdateRequest {
+            label: None,
+            categories: Some(PushCategories {
+                skip_house: false,
+                ..PushCategories::default()
+            }),
+        },
+    )
+    .unwrap();
+    closed_in(
+        &push,
+        &passage_with("1800000012-1", &[Some("anna")]),
+        HomeMode::Present,
+    );
+    assert_eq!(fake.count(), 1);
+    // Un ancien fichier d'abonnement (sans le champ) : coché.
+    let old: PushCategories =
+        serde_json::from_str(r#"{"rules": true, "detections": true}"#).unwrap();
+    assert!(old.skip_house);
+}
+
+#[test]
+fn a_passage_waits_for_its_faces_and_for_its_description_before_leaving() {
+    let (push, fake, _dir) = rig("house-wait");
+    push.subscribe(request(APPLE), "").unwrap();
+    let names = |_: &str| "Anna".to_string();
+    let ctx = DetectionCtx {
+        mode: HomeMode::Absent,
+        name_of: &names,
+    };
+    let id = |s: &str| s.to_string();
+    let bare = passage_with("1800000021-1", &[]);
+    // Les visages sont attendus : rien ne part à la fin du passage.
+    push.detection_closed_with(&bare, || None, || false, || true, &id, &ctx);
+    push.run_pending();
+    assert_eq!(fake.count(), 0);
+    // Ils arrivent : un message, avec le nom ; une seconde résolution ne renvoie rien.
+    let done = passage_with("1800000021-1", &[Some("anna")]);
+    push.detection_faces_ready(&done, &id, &ctx);
+    push.detection_faces_ready(&done, &id, &ctx);
+    push.run_pending();
+    assert_eq!(fake.count(), 1);
+    assert_eq!(fake.last().title, "Personne · Anna · Entrée");
+    // Description et visages attendus : le message attend les deux, dans n'importe quel ordre.
+    let both = passage_with("1800000022-1", &[]);
+    push.detection_closed_with(&both, || None, || true, || true, &id, &ctx);
+    let mut with_faces = passage_with("1800000022-1", &[Some("anna")]);
+    with_faces.description = Some("Une personne sonne.".into());
+    with_faces.niveau = Some(0);
+    push.detection_described_with(&with_faces, &id, &ctx);
+    push.run_pending();
+    assert_eq!(fake.count(), 1, "les visages manquent encore");
+    push.detection_faces_ready(&with_faces, &id, &ctx);
+    push.run_pending();
+    assert_eq!(fake.count(), 2);
+    assert_eq!(fake.last().body, "Une personne sonne.");
+    // La fiche relue sous le verrou l'emporte : si les visages sont arrivés entre-temps, ils y sont.
+    let stale = passage_with("1800000023-1", &[]);
+    let fresh = passage_with("1800000023-1", &[Some("anna")]);
+    push.detection_closed_with(
+        &stale,
+        || Some(fresh.clone()),
+        || false,
+        || false,
+        &id,
+        &ctx,
+    );
+    push.run_pending();
+    assert_eq!(fake.last().title, "Personne · Anna · Entrée");
+}

@@ -49,10 +49,21 @@ pub enum Command {
     ///
     /// `awaiting` : une description (ticket n° 19) va arriver pour ce passage : les règles dont le
     /// texte emploie `{description}` ou `{niveau}` attendent [`Command::DetectionDescribed`].
+    ///
+    /// `awaiting_faces` : la reconnaissance des visages va analyser ce passage : les règles qui
+    /// filtrent sur les visages ou emploient `{qui}` attendent [`Command::DetectionFaces`].
     Detection {
         event: Box<crate::wire::DetectionEventView>,
         opening: bool,
         awaiting: bool,
+        awaiting_faces: bool,
+    },
+    /// Les visages d'un passage sont reconnus (ou ne le seront pas : délai, moteur absent) :
+    /// `event.faces` porte le résultat. `who` : le nom de chaque visage, dans le même ordre
+    /// (« Inconnu » pour un inconnu) ; seul le moteur d'automatisations s'en sert (`{qui}`).
+    DetectionFaces {
+        event: Box<crate::wire::DetectionEventView>,
+        who: Vec<String>,
     },
     /// La description d'un passage est arrivée (ou ne viendra pas : refus, plafond, erreur) : les
     /// règles qui l'attendaient partent maintenant, avec `event.description` si elle existe.

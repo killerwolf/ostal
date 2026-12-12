@@ -247,6 +247,38 @@ pub fn niveau_label(niveau: u8) -> &'static str {
 }
 
 impl DetectionEventView {
+    /// « Personne · Anna », « Personnes · Hamdi, Inconnu » ; `None` sans visage. `name_of` : le nom
+    /// d'un compte. Un même nom n'est écrit qu'une fois.
+    pub fn faces_title(&self, name_of: &dyn Fn(&str) -> String) -> Option<String> {
+        let mut names: Vec<String> = Vec::new();
+        for face in &self.faces {
+            let name = match &face.person {
+                Some(person) => name_of(person),
+                None => "Inconnu".to_string(),
+            };
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        if names.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "{} · {}",
+            if names.len() > 1 {
+                "Personnes"
+            } else {
+                "Personne"
+            },
+            names.join(", ")
+        ))
+    }
+
+    /// Au moins un visage, et tous reconnus.
+    pub fn all_faces_known(&self) -> bool {
+        !self.faces.is_empty() && self.faces.iter().all(|f| f.person.is_some())
+    }
+
     /// La classe principale (la plus sûre).
     pub fn class(&self) -> DetectedClass {
         self.classes

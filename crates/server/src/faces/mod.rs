@@ -131,7 +131,15 @@ pub struct Faces {
     library: Mutex<Library>,
     shared: Arc<Shared>,
     worker_started: Mutex<bool>,
+    /// Les passages dont on cherche les visages et depuis quand : le message web push et les règles
+    /// qui les emploient attendent (au plus [`FACES_WAIT`]).
+    awaiting: Mutex<std::collections::HashMap<String, std::time::Instant>>,
+    wait: Mutex<std::time::Duration>,
 }
+
+/// Combien de temps après la fin d'un passage les notifications et les règles attendent les
+/// visages ; au-delà, elles partent sans nom (dans le doute, on alerte).
+pub const FACES_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn encode_thumb(crop: &[u8]) -> Option<Vec<u8>> {
     if crop.len() != CROP_SIDE * CROP_SIDE * 3 {
@@ -184,6 +192,8 @@ impl Faces {
                 wake: Condvar::new(),
             }),
             worker_started: Mutex::new(false),
+            awaiting: Mutex::new(std::collections::HashMap::new()),
+            wait: Mutex::new(FACES_WAIT),
         }
     }
 
@@ -304,14 +314,32 @@ impl Faces {
     // Après un passage
     // -----------------------------------------------------------------------
 
+    /// La reconnaissance va-t-elle analyser un passage avec ces classes (allumée, moteur prêt,
+    /// une personne vue) ? Les règles qui filtrent sur les visages et les messages web push
+    /// attendent alors ses résultats.
+    pub fn will_analyse(&self, classes: &[DetectedClass]) -> bool {
+        classes.contains(&DetectedClass::Personne)
+            && self.settings().enabled
+            && self.engine().is_some()
+    }
+
+    /// Les visages de ce passage sont-ils en cours de recherche (et pas encore rendus) ?
+    pub fn is_awaiting(&self, id: &str) -> bool {
+        lock(&self.awaiting).contains_key(id)
+    }
+
     /// Un passage est fini (avec sa meilleure capture) : ses visages sont à chercher, si la
-    /// reconnaissance est allumée, qu'un moteur est prêt et qu'une personne a été vue.
+    /// reconnaissance est allumée, qu'un moteur est prêt et qu'une personne a été vue. Les règles
+    /// qui attendaient les visages sont prévenues dans tous les cas (sans visages si rien n'est
+    /// cherché) ; le message web push, lui, attend la fin de la recherche (au plus [`FACES_WAIT`]).
     pub fn on_close(&self, hub: &Arc<Hub>, event: &DetectionEventView, jpeg: &[u8]) {
-        if jpeg.is_empty()
-            || !event.classes.contains(&DetectedClass::Personne)
-            || !self.settings().enabled
-            || self.engine().is_none()
-        {
+        if jpeg.is_empty() || !self.will_analyse(&event.classes) {
+            hub.detection_faces_ready(
+                &hub.detection()
+                    .store()
+                    .get(&event.id)
+                    .unwrap_or_else(|| event.clone()),
+            );
             return;
         }
         self.ensure_worker(hub);
@@ -325,6 +353,9 @@ impl Faces {
             } else {
                 None
             };
+            // Inscrit avant d'entrer dans la file : le message web push, évalué juste après, voit
+            // l'attente.
+            lock(&self.awaiting).insert(event.id.clone(), std::time::Instant::now());
             queue.jobs.push_back(Job {
                 event_id: event.id.clone(),
                 jpeg: jpeg.to_vec(),
@@ -336,7 +367,38 @@ impl Faces {
             log::warn!(
                 "visages : file pleine, les visages de l'événement {id} ne sont pas cherchés"
             );
+            self.finish(hub, &id);
         }
+    }
+
+    /// La recherche des visages d'un passage est finie (ou son délai dépassé) : le message web push
+    /// et les règles qui l'attendaient partent, avec ce que la fiche porte.
+    fn finish(&self, hub: &Hub, id: &str) {
+        if lock(&self.awaiting).remove(id).is_none() {
+            return;
+        }
+        if let Some(event) = hub.detection().store().get(id) {
+            hub.detection_faces_ready(&event);
+        }
+    }
+
+    /// Les recherches dont le délai est dépassé : le message part sans nom.
+    fn expire(&self, hub: &Hub) {
+        let wait = *lock(&self.wait);
+        let late: Vec<String> = lock(&self.awaiting)
+            .iter()
+            .filter(|(_, since)| since.elapsed() >= wait)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in late {
+            log::warn!("visages : délai dépassé pour l'événement {id}, le message part sans nom");
+            self.finish(hub, &id);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_wait(&self, wait: std::time::Duration) {
+        *lock(&self.wait) = wait;
     }
 
     fn ensure_worker(&self, hub: &Arc<Hub>) {
@@ -352,17 +414,43 @@ impl Faces {
             Ok(_) => *started = true,
             Err(e) => log::error!("fil des visages impossible : {e}"),
         }
+        // Le fil des délais : une recherche trop lente ne retient pas les notifications.
+        let (shared, weak) = (self.shared.clone(), Arc::downgrade(hub));
+        let reaper = std::thread::Builder::new()
+            .name("visages-delais".into())
+            .spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                if lock(&shared.queue).closed {
+                    return;
+                }
+                let Some(hub) = weak.upgrade() else { return };
+                hub.detection().faces().expire(&hub);
+            });
+        if let Err(e) = reaper {
+            log::error!("fil des délais des visages impossible : {e}");
+        }
     }
 
-    /// Arrêt du serveur : le fil finit la tâche en cours et s'arrête ; les autres sont abandonnées.
-    pub fn shutdown(&self) {
+    /// Arrêt du serveur : le fil finit la tâche en cours et s'arrête ; les autres sont abandonnées,
+    /// et ce qui les attendait part sans visages.
+    pub fn shutdown(&self, hub: &Hub) {
         lock(&self.shared.queue).closed = true;
         lock(&self.shared.queue).jobs.clear();
         self.shared.wake.notify_all();
+        let ids: Vec<String> = lock(&self.awaiting).keys().cloned().collect();
+        for id in ids {
+            self.finish(hub, &id);
+        }
     }
 
-    /// Analyse une capture (fil des visages) : moteur, comparaison, rangement, fiche, diffusion.
+    /// Analyse une capture (fil des visages), puis rend la main à ce qui l'attendait.
     fn process(&self, hub: &Hub, job: &Job) {
+        self.analyse_job(hub, job);
+        self.finish(hub, &job.event_id);
+    }
+
+    /// Moteur, comparaison, rangement, fiche, diffusion.
+    fn analyse_job(&self, hub: &Hub, job: &Job) {
         let (Some(engine), true) = (self.engine(), self.settings().enabled) else {
             return;
         };
@@ -387,7 +475,7 @@ impl Faces {
             job.event_id
         );
         if let Some(event) = store.edit_faces(&job.event_id, |faces| *faces = matches) {
-            hub.publish_detection(&event, None, false);
+            hub.publish_detection(&event, None, false, false);
         }
         hub.publish_faces_changed();
     }
@@ -499,7 +587,7 @@ impl Faces {
     /// Un événement a changé : rediffusé aux clients.
     fn publish(hub: &Hub, events: &[DetectionEventView]) {
         for event in events {
-            hub.publish_detection(event, None, false);
+            hub.publish_detection(event, None, false, false);
         }
         hub.publish_faces_changed();
     }

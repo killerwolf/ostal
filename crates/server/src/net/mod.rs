@@ -243,6 +243,16 @@ pub fn start(
             .push()
             .set_owner_filter(Arc::new(move |user| auth.accounts.is_active(user)));
     }
+    // Le nom d'un compte, pour les notifications de visages (« Personne · Anna »).
+    {
+        let auth = state.auth.clone();
+        state.hub.set_account_names(Arc::new(move |id| {
+            auth.accounts
+                .is_active(id)
+                .then(|| auth.accounts.display_name(id))
+                .flatten()
+        }));
+    }
     // Les lectures des agents, regroupées par tranches de 10 minutes : écrites à l'échéance même
     // quand l'agent se tait, et à l'arrêt.
     let reads = runtime.spawn(sweep_agent_reads(

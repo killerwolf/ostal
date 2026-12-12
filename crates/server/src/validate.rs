@@ -64,6 +64,17 @@ pub fn rules(set: &RuleSet) -> Result<(), ApiError> {
                 return Err(bad("heure invalide"));
             }
         }
+        // Le filtre « qui » d'un déclencheur de détection : un compte précis doit avoir un identifiant
+        // acceptable (il ne sert qu'à être comparé, jamais comme nom de fichier).
+        if let Trigger::Detection {
+            faces: Some(protocol::automation::FaceFilter::Person { person }),
+            ..
+        } = &rule.trigger
+        {
+            if !crate::faces::library::valid_account(person) {
+                return Err(bad("personne invalide dans le déclencheur de détection"));
+            }
+        }
         for cond in &rule.conditions {
             match cond {
                 Condition::TimeBetween { from, to } => {

@@ -28,11 +28,12 @@ pub mod transport;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
+use protocol::mode::HomeMode;
 use protocol::wire::{
     DetectionEventView, PushCategories, PushPayload, PushStatus, PushSubscribeRequest,
     PushSubscriptionView, PushUpdateRequest, PUSH_LABEL_MAX, PUSH_MAX_SUBSCRIPTIONS,
@@ -104,6 +105,9 @@ pub enum PushError {
 }
 
 struct Job {
+    /// Les abonnements qui ont coché « Ne pas me prévenir pour les gens de la maison » ne reçoivent
+    /// pas ce message (passage où toutes les personnes vues sont reconnues, en Présent ou Nuit).
+    house_only: bool,
     /// Un seul abonnement (notification d'essai) ; sinon tous ceux qui veulent la catégorie.
     target: Option<String>,
     /// Les abonnements de cette personne seulement (jamais ceux sans propriétaire).
@@ -127,8 +131,33 @@ struct Shared {
 /// attendue (voir [`Push::detection_closed`]).
 #[derive(Default)]
 struct Detections {
-    pending: HashSet<String>,
+    pending: HashMap<String, Waiting>,
     sent: VecDeque<String>,
+}
+
+/// Ce qu'un passage attend avant de partir : sa description (ticket n° 19) et/ou la reconnaissance
+/// de ses visages.
+#[derive(Debug, Clone, Copy)]
+struct Waiting {
+    description: bool,
+    faces: bool,
+}
+
+/// Le contexte d'un message de détection : le mode de la maison (la règle « reconnu : pas de
+/// notification » ne vaut qu'en Présent et Nuit) et le nom d'un compte (titre « Personne · Anna »).
+pub struct DetectionCtx<'a> {
+    pub mode: HomeMode,
+    pub name_of: &'a dyn Fn(&str) -> String,
+}
+
+impl DetectionCtx<'_> {
+    /// Sans visages ni mode particulier (essais, anciens appels).
+    fn plain() -> DetectionCtx<'static> {
+        DetectionCtx {
+            mode: HomeMode::Present,
+            name_of: &|_| "Quelqu'un".to_string(),
+        }
+    }
 }
 
 /// Une panne en cours.
@@ -535,6 +564,7 @@ impl Push {
             return Err(PushError::NotFound);
         }
         self.enqueue(Job {
+            house_only: false,
             target: Some(id.to_string()),
             owner: None,
             category: None,
@@ -558,6 +588,7 @@ impl Push {
             }
         }
         self.enqueue(Job {
+            house_only: false,
             target: None,
             owner: None,
             category: Some(category),
@@ -580,6 +611,7 @@ impl Push {
             }
         }
         self.enqueue(Job {
+            house_only: false,
             target: None,
             owner: Some(user_id.to_string()),
             category: Some(category),
@@ -622,17 +654,42 @@ impl Push {
         awaiting: impl FnOnce() -> bool,
         clean: &dyn Fn(&str) -> String,
     ) {
-        let payload = {
+        self.detection_closed_with(
+            event,
+            || None,
+            awaiting,
+            || false,
+            clean,
+            &DetectionCtx::plain(),
+        );
+    }
+
+    /// Comme [`Push::detection_closed`], avec la reconnaissance des visages : le message attend aussi
+    /// `awaiting_faces` ([`Push::detection_faces_ready`], au plus quelques secondes : le délai est
+    /// tenu par la reconnaissance). `current` relit la fiche **sous le verrou**, une fois les attentes
+    /// évaluées : si la reconnaissance a fini entre-temps, ses visages y sont.
+    pub fn detection_closed_with(
+        self: &Arc<Self>,
+        event: &DetectionEventView,
+        current: impl FnOnce() -> Option<DetectionEventView>,
+        awaiting: impl FnOnce() -> bool,
+        awaiting_faces: impl FnOnce() -> bool,
+        clean: &dyn Fn(&str) -> String,
+        ctx: &DetectionCtx<'_>,
+    ) {
+        let (payload, house_only) = {
             let mut det = lock(&self.detections);
-            if det.sent.contains(&event.id) || det.pending.contains(&event.id) {
+            if det.sent.contains(&event.id) || det.pending.contains_key(&event.id) {
                 return;
             }
-            if awaiting() {
-                det.pending.insert(event.id.clone());
-                // Borné : une description attendue arrive toujours (ou son échéance).
+            let (description, faces) = (awaiting(), awaiting_faces());
+            if description || faces {
+                det.pending
+                    .insert(event.id.clone(), Waiting { description, faces });
+                // Borné : une attente se résout toujours (description, visages, ou leur échéance).
                 if det.pending.len() > SENT_KEPT {
                     log::warn!(
-                        "notifications : {} passages attendaient leur description, oubliés",
+                        "notifications : {} passages attendaient leur message, oubliés",
                         det.pending.len()
                     );
                     det.pending.clear();
@@ -640,27 +697,88 @@ impl Push {
                 return;
             }
             remember(&mut det, &event.id);
-            content::detection(clean, event)
+            let latest = current();
+            detection_message(clean, latest.as_ref().unwrap_or(event), ctx)
         };
-        self.notify(Category::Detections, payload);
+        self.notify_detection(payload, house_only);
     }
 
     /// La description d'un passage est arrivée (ou ne viendra pas) : le message du passage part
-    /// s'il l'attendait.
+    /// s'il l'attendait (et n'attend plus ses visages).
     pub fn detection_described(
         self: &Arc<Self>,
         event: &DetectionEventView,
         clean: &dyn Fn(&str) -> String,
     ) {
-        let payload = {
+        self.detection_described_with(event, clean, &DetectionCtx::plain());
+    }
+
+    pub fn detection_described_with(
+        self: &Arc<Self>,
+        event: &DetectionEventView,
+        clean: &dyn Fn(&str) -> String,
+        ctx: &DetectionCtx<'_>,
+    ) {
+        self.resolve_waiting(event, clean, ctx, |w| w.description = false);
+    }
+
+    /// Les visages d'un passage sont reconnus (ou ne le seront pas : délai dépassé, moteur absent) :
+    /// le message du passage part s'il les attendait (et n'attend plus sa description). `event`
+    /// porte `faces` : un passage dont tous les visages sont reconnus ne prévient pas, en Présent
+    /// et Nuit, les appareils qui l'ont choisi.
+    pub fn detection_faces_ready(
+        self: &Arc<Self>,
+        event: &DetectionEventView,
+        clean: &dyn Fn(&str) -> String,
+        ctx: &DetectionCtx<'_>,
+    ) {
+        self.resolve_waiting(event, clean, ctx, |w| w.faces = false);
+    }
+
+    fn resolve_waiting(
+        self: &Arc<Self>,
+        event: &DetectionEventView,
+        clean: &dyn Fn(&str) -> String,
+        ctx: &DetectionCtx<'_>,
+        done: impl FnOnce(&mut Waiting),
+    ) {
+        let (payload, house_only) = {
             let mut det = lock(&self.detections);
-            if !det.pending.remove(&event.id) {
+            let Some(waiting) = det.pending.get_mut(&event.id) else {
+                return;
+            };
+            done(waiting);
+            if waiting.description || waiting.faces {
                 return;
             }
+            det.pending.remove(&event.id);
             remember(&mut det, &event.id);
-            content::detection(clean, event)
+            detection_message(clean, event, ctx)
         };
-        self.notify(Category::Detections, payload);
+        self.notify_detection(payload, house_only);
+    }
+
+    /// Un message de détection. `house_only` : les appareils qui ont coché « Ne pas me prévenir pour
+    /// les gens de la maison » ne le reçoivent pas.
+    fn notify_detection(self: &Arc<Self>, payload: PushPayload, house_only: bool) {
+        {
+            let stored = lock(&self.stored);
+            if !stored.enabled
+                || !stored.subscriptions.iter().any(|s| {
+                    Category::Detections.wanted_by(&s.categories)
+                        && !(house_only && s.categories.skip_house)
+                })
+            {
+                return;
+            }
+        }
+        self.enqueue(Job {
+            house_only,
+            target: None,
+            owner: None,
+            category: Some(Category::Detections),
+            payload,
+        });
     }
 
     // -----------------------------------------------------------------------
@@ -844,6 +962,7 @@ impl Push {
                         .as_deref()
                         .is_none_or(|owner| s.user_id.as_deref() == Some(owner))
                 })
+                .filter(|s| !(job.house_only && s.categories.skip_house))
                 .filter(|s| match (&job.target, job.category) {
                     (Some(id), _) => &s.id == id,
                     (None, Some(c)) => c.wanted_by(&s.categories),
@@ -962,6 +1081,19 @@ pub fn concerns(event: &Event) -> bool {
         } | Event::Status { .. }
             | Event::NodeRemoved(_)
     )
+}
+
+/// Le message d'un passage et s'il ne part pas aux appareils « sans les gens de la maison » : tous
+/// les visages reconnus, et mode Présent ou Nuit. En Absent et Vacances, il part toujours (une
+/// photo tenue devant la caméra ne doit rien couper), avec le nom dans le titre.
+fn detection_message(
+    clean: &dyn Fn(&str) -> String,
+    event: &DetectionEventView,
+    ctx: &DetectionCtx<'_>,
+) -> (PushPayload, bool) {
+    let house_only =
+        event.all_faces_known() && matches!(ctx.mode, HomeMode::Present | HomeMode::Nuit);
+    (content::detection(clean, event, ctx.name_of), house_only)
 }
 
 fn remember(det: &mut Detections, id: &str) {

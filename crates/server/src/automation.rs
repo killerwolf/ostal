@@ -116,6 +116,9 @@ pub struct Firing {
     /// Description de l'événement de détection (vide s'il n'y en a pas) et son niveau en mots.
     pub description: String,
     pub niveau: String,
+    /// Les noms des visages d'un événement de détection, séparés par des virgules : `{qui}`
+    /// (« Anna », « Hamdi, Inconnu » ; « Inconnu » sans visage).
+    pub who: String,
     /// D'où vient le changement de mode (règle « Quand le mode devient… ») : `{source}`. Vide
     /// pour les autres déclencheurs.
     pub source: String,
@@ -128,6 +131,25 @@ pub struct Engine {
     mode: HomeMode,
     nodes: HashMap<u64, NodeState>,
     states: HashMap<u64, RuleState>,
+    /// Passages dont des règles attendent la description ou les visages (voir
+    /// [`Engine::on_detection_with`]).
+    pending: HashMap<String, Pending>,
+}
+
+/// Ce qu'un passage attend encore.
+#[derive(Debug, Default, Clone, Copy)]
+struct Pending {
+    description: bool,
+    faces: bool,
+}
+
+/// Passages en attente retenus au plus (un passage attendu est toujours résolu, ou oublié ici).
+const PENDING_MAX: usize = 256;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Resolved {
+    Description,
+    Faces,
 }
 
 fn compare(v: f64, above: bool, threshold: f64) -> bool {
@@ -218,21 +240,91 @@ impl Engine {
         awaiting: bool,
         clock: &Clock,
     ) -> Vec<Firing> {
+        self.on_detection_with(event, opening, awaiting, false, clock)
+    }
+
+    /// Comme [`Engine::on_detection`], avec `awaiting_faces` : la reconnaissance des visages va
+    /// analyser ce passage ; une règle qui filtre sur les visages ou emploie `{qui}` attend alors
+    /// [`Engine::on_faces`] (la fin du passage). Une règle qui emploie les deux attend les deux.
+    pub fn on_detection_with(
+        &mut self,
+        event: &protocol::wire::DetectionEventView,
+        opening: bool,
+        awaiting: bool,
+        awaiting_faces: bool,
+        clock: &Clock,
+    ) -> Vec<Firing> {
+        if awaiting || awaiting_faces {
+            if self.pending.len() >= PENDING_MAX {
+                self.pending.clear();
+            }
+            let p = self.pending.entry(event.id.clone()).or_default();
+            p.description |= awaiting;
+            p.faces |= awaiting_faces;
+        }
         let firings = self.detection_firings(event, opening, clock, |r| {
-            !(awaiting && r.uses_description())
+            !((awaiting && r.uses_description()) || (awaiting_faces && r.uses_faces()))
         });
-        with_description(firings, event)
+        with_who(with_description(firings, event), &faces_text(event, &[]))
     }
 
     /// La description d'un passage est arrivée (ou ne viendra pas : `event.description` est alors
-    /// vide) : les règles qui l'attendaient partent, avec `{description}` et `{niveau}`.
+    /// vide) : les règles qui l'attendaient partent, avec `{description}` et `{niveau}` (si elles
+    /// attendent aussi les visages, elles partent à l'arrivée des deux).
     pub fn on_described(
         &mut self,
         event: &protocol::wire::DetectionEventView,
         clock: &Clock,
     ) -> Vec<Firing> {
-        let firings = self.detection_firings(event, true, clock, Rule::uses_description);
-        with_description(firings, event)
+        let firings = self.resolve(event, Resolved::Description, clock);
+        with_who(with_description(firings, event), &faces_text(event, &[]))
+    }
+
+    /// Les visages d'un passage sont reconnus (ou ne le seront pas : délai dépassé, moteur absent) :
+    /// les règles qui les attendaient partent, avec `{qui}`. `who` : le nom de chaque visage de
+    /// `event.faces`, dans le même ordre.
+    pub fn on_faces(
+        &mut self,
+        event: &protocol::wire::DetectionEventView,
+        who: &[String],
+        clock: &Clock,
+    ) -> Vec<Firing> {
+        let firings = self.resolve(event, Resolved::Faces, clock);
+        with_who(with_description(firings, event), &faces_text(event, who))
+    }
+
+    fn resolve(
+        &mut self,
+        event: &protocol::wire::DetectionEventView,
+        which: Resolved,
+        clock: &Clock,
+    ) -> Vec<Firing> {
+        let known = self.pending.get(&event.id).copied();
+        // Une résolution des visages sans attente enregistrée : rien ne l'attendait.
+        if which == Resolved::Faces && !known.is_some_and(|p| p.faces) {
+            return Vec::new();
+        }
+        let mut left = known.unwrap_or_default();
+        match which {
+            Resolved::Description => left.description = false,
+            Resolved::Faces => left.faces = false,
+        }
+        if known.is_some() {
+            if left.description || left.faces {
+                self.pending.insert(event.id.clone(), left);
+            } else {
+                self.pending.remove(&event.id);
+            }
+        }
+        self.detection_firings(event, true, clock, |r| {
+            let relevant = match which {
+                Resolved::Description => r.uses_description(),
+                Resolved::Faces => r.uses_faces(),
+            };
+            relevant
+                && !(left.description && r.uses_description())
+                && !(left.faces && r.uses_faces())
+        })
     }
 
     fn detection_firings(
@@ -246,7 +338,10 @@ impl Engine {
         rules
             .iter()
             .filter(|r| wanted(r))
-            .filter(|r| r.trigger.matches_detection(event.camera_id, &event.classes))
+            .filter(|r| {
+                r.trigger
+                    .matches_detection(event.camera_id, &event.classes, &event.faces)
+            })
             .filter(|r| {
                 opening || matches!(&r.trigger, Trigger::Detection { classes, .. } if !classes.is_empty())
             })
@@ -343,6 +438,7 @@ impl Engine {
             time: clock.hhmm(),
             description: String::new(),
             niveau: String::new(),
+            who: String::new(),
             source: String::new(),
         })
     }
@@ -546,6 +642,36 @@ pub trait Actuator: Send + Sync + 'static {
 }
 
 /// `{description}` et `{niveau}` des règles qui partent : ceux de l'événement s'il en a (vides sinon).
+/// `{qui}` des règles qui partent.
+fn with_who(mut firings: Vec<Firing>, who: &str) -> Vec<Firing> {
+    for f in &mut firings {
+        f.who = who.to_string();
+    }
+    firings
+}
+
+/// Les noms des visages d'un événement, séparés par des virgules, chacun une fois ; « Inconnu »
+/// sans visage. `names` : le nom de chaque visage, dans l'ordre (vide : un nom inconnu du moteur
+/// s'écrit « Inconnu »).
+fn faces_text(event: &protocol::wire::DetectionEventView, names: &[String]) -> String {
+    let mut list: Vec<String> = Vec::new();
+    for (i, face) in event.faces.iter().enumerate() {
+        let name = names
+            .get(i)
+            .cloned()
+            .or_else(|| face.person.is_none().then(|| "Inconnu".to_string()))
+            .unwrap_or_else(|| "Inconnu".to_string());
+        if !list.contains(&name) {
+            list.push(name);
+        }
+    }
+    if list.is_empty() {
+        "Inconnu".to_string()
+    } else {
+        list.join(", ")
+    }
+}
+
 fn with_description(
     mut firings: Vec<Firing>,
     event: &protocol::wire::DetectionEventView,
@@ -568,6 +694,7 @@ pub fn render(template: &str, f: &Firing) -> String {
         .replace("{regle}", &f.rule.name)
         .replace("{description}", &f.description)
         .replace("{niveau}", &f.niveau)
+        .replace("{qui}", &f.who)
         .replace("{source}", &f.source)
 }
 
@@ -753,9 +880,13 @@ pub enum EngineCommand {
     /// Un passage détecté sur une caméra vient de se terminer (ticket n° 18).
     /// `true` : début du passage ; `false` : classe nouvelle en cours de passage. Le dernier
     /// booléen : une description va arriver (les règles qui l'emploient attendent).
-    Detection(Box<protocol::wire::DetectionEventView>, bool, bool),
+    /// Le dernier booléen : une description va arriver ; l'avant-dernier : les visages vont être
+    /// reconnus (les règles qui les emploient attendent).
+    Detection(Box<protocol::wire::DetectionEventView>, bool, bool, bool),
     /// La description d'un passage est arrivée, ou ne viendra pas.
     Described(Box<protocol::wire::DetectionEventView>),
+    /// Les visages d'un passage sont reconnus, ou ne le seront pas, avec le nom de chacun.
+    Faces(Box<protocol::wire::DetectionEventView>, Vec<String>),
 }
 
 /// Lance le moteur dans le runtime courant.
@@ -782,12 +913,13 @@ pub fn spawn(
                 cmd = commands.recv() => match cmd {
                     Some(EngineCommand::SetRules(rules)) => { engine.set_rules(rules); Vec::new() }
                     Some(EngineCommand::Mode(mode, source)) => engine.on_mode(mode, &source, &Clock::local()),
-                    Some(EngineCommand::Detection(event, opening, awaiting)) => engine.on_detection(&event, opening, awaiting, &Clock::local()),
+                    Some(EngineCommand::Detection(event, opening, awaiting, faces)) => engine.on_detection_with(&event, opening, awaiting, faces, &Clock::local()),
+                    Some(EngineCommand::Faces(event, who)) => engine.on_faces(&event, &who, &Clock::local()),
                     Some(EngineCommand::Described(event)) => engine.on_described(&event, &Clock::local()),
                     Some(EngineCommand::Test(id)) => engine
                         .rule(id)
                         .cloned()
-                        .map(|rule| Firing { rule, device: "test".into(), value: "test".into(), time: Clock::local().hhmm(), description: "Une personne se tient devant la porte.".into(), niveau: "suspect".into(), source: "test".into() })
+                        .map(|rule| Firing { rule, device: "test".into(), value: "test".into(), time: Clock::local().hhmm(), description: "Une personne se tient devant la porte.".into(), niveau: "suspect".into(), who: "Anna".into(), source: "test".into() })
                         .into_iter()
                         .collect(),
                     None => break,
@@ -1153,6 +1285,7 @@ mod tests {
             time: "22:14".into(),
             description: "Un livreur dépose un colis.".into(),
             niveau: "normal".into(),
+            who: "Anna".into(),
             source: "raccourci iPhone".into(),
         };
         assert_eq!(
@@ -1257,6 +1390,7 @@ mod tests {
             Trigger::Detection {
                 camera_id: Some(9),
                 classes: vec![DetectedClass::Personne],
+                faces: None,
             },
         );
         person_on_9.conditions = vec![Condition::Mode {
@@ -1267,6 +1401,7 @@ mod tests {
             Trigger::Detection {
                 camera_id: None,
                 classes: Vec::new(),
+                faces: None,
             },
         );
         let mut e = Engine::new(vec![person_on_9, any]);
@@ -1328,6 +1463,7 @@ mod tests {
                 Trigger::Detection {
                     camera_id: Some(u64::MAX - 5),
                     classes: vec![DetectedClass::Vehicule],
+                    faces: None,
                 },
             )],
         }))
@@ -1366,6 +1502,7 @@ mod tests {
         let trigger = || Trigger::Detection {
             camera_id: None,
             classes: Vec::new(),
+            faces: None,
         };
         let mut plain = rule(1, trigger());
         plain.actions = vec![Action::Notify {
@@ -1410,6 +1547,7 @@ mod tests {
             Trigger::Detection {
                 camera_id: None,
                 classes: vec![DetectedClass::Personne],
+                faces: None,
             },
         );
         follows_person.actions = vec![Action::Notify {
@@ -1508,6 +1646,7 @@ mod tests {
             time: "23:00".into(),
             description: String::new(),
             niveau: String::new(),
+            who: String::new(),
             source: String::new(),
         };
         run(
@@ -1575,5 +1714,181 @@ mod tests {
         );
         assert!(text.contains(r#""is":["present"]"#), "{text}");
         assert_eq!(serde_json::from_str::<Rule>(&text).unwrap(), r);
+    }
+
+    /// Visages : le filtre « qui » et `{qui}` (docs/reconnaissance-visages.md).
+    mod faces {
+        use super::*;
+        use protocol::automation::FaceFilter;
+        use protocol::wire::{DetectedClass, DetectionEventView, FaceMatch};
+
+        fn passage(faces: &[Option<&str>]) -> DetectionEventView {
+            DetectionEventView {
+                id: "1000-1".into(),
+                camera_id: 1,
+                camera_name: "Entrée".into(),
+                classes: vec![DetectedClass::Personne],
+                score: 0.9,
+                start: 1.0,
+                end: 2.0,
+                has_clip: false,
+                clip_s: 0.0,
+                in_progress: true,
+                description: None,
+                niveau: None,
+                faces: faces
+                    .iter()
+                    .map(|p| FaceMatch {
+                        person: p.map(str::to_string),
+                        score: 0.6,
+                    })
+                    .collect(),
+            }
+        }
+
+        fn filtered(id: u64, filter: Option<FaceFilter>, text: &str) -> Rule {
+            let mut r = rule(
+                id,
+                Trigger::Detection {
+                    camera_id: None,
+                    classes: Vec::new(),
+                    faces: filter,
+                },
+            );
+            r.actions = vec![Action::Notify {
+                title: "t".into(),
+                message: text.into(),
+            }];
+            r
+        }
+
+        fn ids(fired: &[Firing]) -> Vec<u64> {
+            fired.iter().map(|f| f.rule.id).collect()
+        }
+
+        #[test]
+        fn the_filters_pick_unknown_house_or_one_person() {
+            let anna = Some("anna");
+            for (filter, faces, expected) in [
+                (FaceFilter::Unknown, vec![], true),
+                (FaceFilter::Unknown, vec![None], true),
+                (FaceFilter::Unknown, vec![anna, None], true),
+                (FaceFilter::Unknown, vec![anna], false),
+                (FaceFilter::House, vec![], false),
+                (FaceFilter::House, vec![anna], true),
+                (FaceFilter::House, vec![anna, None], false),
+                (
+                    FaceFilter::Person {
+                        person: "anna".into(),
+                    },
+                    vec![anna, None],
+                    true,
+                ),
+                (
+                    FaceFilter::Person {
+                        person: "anna".into(),
+                    },
+                    vec![Some("hamdi")],
+                    false,
+                ),
+                (
+                    FaceFilter::Person {
+                        person: "anna".into(),
+                    },
+                    vec![],
+                    false,
+                ),
+            ] {
+                let event = passage(&faces);
+                assert_eq!(
+                    filter.matches(&event.faces),
+                    expected,
+                    "{filter:?} sur {faces:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn only_rules_with_a_filter_or_who_wait_for_the_end_of_the_passage() {
+            let plain = filtered(1, None, "{valeur}");
+            let who = filtered(2, None, "{qui} est là");
+            let house = filtered(3, Some(FaceFilter::House), "t");
+            assert!(!plain.uses_faces() && who.uses_faces() && house.uses_faces());
+            let mut e = Engine::new(vec![plain, who, house]);
+            // La reconnaissance va analyser : seule la règle sans visages part à l'ouverture.
+            let opening = passage(&[]);
+            let fired = e.on_detection_with(&opening, true, false, true, &clock(10.0, 0));
+            assert_eq!(ids(&fired), [1]);
+            // Les visages arrivent : « {qui} » part (Anna) ; « quelqu'un de la maison » aussi ; la
+            // règle sans visages ne repart pas.
+            let done = passage(&[Some("anna")]);
+            let fired = e.on_faces(&done, &["Anna".into()], &clock(20.0, 0));
+            assert_eq!(ids(&fired), [2, 3]);
+            assert_eq!(fired[0].who, "Anna");
+            assert_eq!(render("{qui} est là", &fired[0]), "Anna est là");
+            // Une seule fois : une seconde résolution ne fait rien.
+            assert!(e
+                .on_faces(&done, &["Anna".into()], &clock(21.0, 0))
+                .is_empty());
+        }
+
+        #[test]
+        fn unknown_and_several_names_and_no_face_are_written_out() {
+            let who = filtered(1, Some(FaceFilter::Unknown), "{qui}");
+            let mut e = Engine::new(vec![who]);
+            e.on_detection_with(&passage(&[]), true, false, true, &clock(10.0, 0));
+            let both = passage(&[Some("hamdi"), None, Some("hamdi")]);
+            let fired = e.on_faces(
+                &both,
+                &["Hamdi".into(), "Inconnu".into(), "Hamdi".into()],
+                &clock(20.0, 0),
+            );
+            assert_eq!(fired[0].who, "Hamdi, Inconnu", "chaque nom une fois");
+            // Délai dépassé ou moteur absent : aucun visage ; « Inconnu » : dans le doute, la règle
+            // « quelqu'un d'inconnu » part.
+            let mut e = Engine::new(vec![filtered(2, Some(FaceFilter::Unknown), "{qui}")]);
+            e.on_detection_with(&passage(&[]), true, false, true, &clock(10.0, 0));
+            let fired = e.on_faces(&passage(&[]), &[], &clock(20.0, 0));
+            assert_eq!((fired.len(), fired[0].who.as_str()), (1, "Inconnu"));
+        }
+
+        #[test]
+        fn recognition_off_means_no_wait_at_all() {
+            // Rien n'est attendu : une règle à filtre est évaluée tout de suite, sans visage (donc
+            // « quelqu'un d'inconnu » part, « quelqu'un de la maison » non), et rien n'attend.
+            let mut e = Engine::new(vec![
+                filtered(1, Some(FaceFilter::Unknown), "{qui}"),
+                filtered(2, Some(FaceFilter::House), "t"),
+            ]);
+            let fired = e.on_detection_with(&passage(&[]), true, false, false, &clock(10.0, 0));
+            assert_eq!(ids(&fired), [1]);
+            assert_eq!(fired[0].who, "Inconnu");
+            // Et une résolution des visages que personne n'attendait ne fait rien.
+            assert!(e.on_faces(&passage(&[]), &[], &clock(20.0, 0)).is_empty());
+        }
+
+        #[test]
+        fn a_rule_using_the_description_and_the_faces_waits_for_both() {
+            let mut r = filtered(1, Some(FaceFilter::House), "{description} {qui}");
+            r.actions = vec![Action::Notify {
+                title: "t".into(),
+                message: "{description} {qui}".into(),
+            }];
+            let mut e = Engine::new(vec![r]);
+            let mut event = passage(&[]);
+            assert!(e
+                .on_detection_with(&event, true, true, true, &clock(10.0, 0))
+                .is_empty());
+            event = passage(&[Some("anna")]);
+            event.description = Some("Une personne.".into());
+            // La description d'abord : la règle attend encore les visages.
+            assert!(e.on_described(&event, &clock(20.0, 0)).is_empty());
+            let fired = e.on_faces(&event, &["Anna".into()], &clock(21.0, 0));
+            assert_eq!(fired.len(), 1);
+            assert_eq!(
+                render("{description} {qui}", &fired[0]),
+                "Une personne. Anna"
+            );
+        }
     }
 }

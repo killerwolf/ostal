@@ -181,17 +181,25 @@ pub fn payload(
 }
 
 /// Un passage détecté : « Personne · Entrée », et la description si elle est venue.
-pub fn detection(clean: &dyn Fn(&str) -> String, event: &DetectionEventView) -> PushPayload {
+pub fn detection(
+    clean: &dyn Fn(&str) -> String,
+    event: &DetectionEventView,
+    name_of: &dyn Fn(&str) -> String,
+) -> PushPayload {
     let classes: Vec<String> = event
         .classes
         .iter()
         .map(|c| c.label().to_string())
         .collect();
-    let what = if classes.is_empty() {
-        "Mouvement".to_string()
-    } else {
-        classes.join(", ")
-    };
+    // Avec des visages reconnus : « Personne · Anna » (le nom reste dans la maison : jamais dans
+    // ce qui part vers l'API Anthropic).
+    let what = event.faces_title(name_of).unwrap_or_else(|| {
+        if classes.is_empty() {
+            "Mouvement".to_string()
+        } else {
+            classes.join(", ")
+        }
+    });
     let title = format!("{what} · {}", event.camera_name);
     let at = chrono::DateTime::from_timestamp(event.start as i64, 0)
         .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string())
