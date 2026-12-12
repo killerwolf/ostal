@@ -105,6 +105,8 @@ pub struct Detection {
     status: Mutex<DetectionStatusView>,
     /// Description des événements par l'API Anthropic (ticket n° 19).
     descriptions: crate::descriptions::Descriptions,
+    /// Reconnaissance des visages de la maison (éteinte par défaut, voir `faces/`).
+    faces: crate::faces::Faces,
     /// Caméras où la détection est suspendue, et pourquoi.
     paused: Mutex<std::collections::BTreeMap<(u64, &'static str), String>>,
     wake: Notify,
@@ -138,6 +140,7 @@ impl Detection {
             store: EventStore::new(events, config.max_total_bytes),
             config: Mutex::new(config),
             descriptions: crate::descriptions::Descriptions::new(data_dir, demo),
+            faces: crate::faces::Faces::new(data_dir, &data_dir.join(MODELS_DIR), demo),
             status: Mutex::new(DetectionStatusView {
                 available: false,
                 engine: if demo {
@@ -158,6 +161,10 @@ impl Detection {
 
     pub fn descriptions(&self) -> &crate::descriptions::Descriptions {
         &self.descriptions
+    }
+
+    pub fn faces(&self) -> &crate::faces::Faces {
+        &self.faces
     }
 
     pub fn models_dir(&self) -> &Path {

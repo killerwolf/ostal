@@ -22,10 +22,10 @@ const PLAINTEXT: &str = "When I grow up, I want to be a watermelon";
 const AS_PRIVATE: &str = "yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw";
 const AS_PUBLIC: &str =
     "BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8";
-const UA_PRIVATE: &str = "q1dXpw3UpT5VOmu_cf_v6ih07Aems3njxI-JWgLcM94";
+pub(crate) const UA_PRIVATE: &str = "q1dXpw3UpT5VOmu_cf_v6ih07Aems3njxI-JWgLcM94";
 const UA_PUBLIC: &str =
     "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4";
-const AUTH: &str = "BTBZMqHH6r4Tts7J_aSIgg";
+pub(crate) const AUTH: &str = "BTBZMqHH6r4Tts7J_aSIgg";
 const SALT: &str = "DGv6ra1nlYgDCS1FRnbzlw";
 const ECDH_SECRET: &str = "kyrL1jIIOHEzg3sM2ZWRHDRB62YACZhhSlknJ672kSs";
 const IKM: &str = "S4lYMb_L0FxCeq0WhDx813KgSYqU26kOyzWUdsXYyrg";
@@ -33,7 +33,7 @@ const CEK: &str = "oIhVW04MRdy2XN9CiKLxTg";
 const NONCE: &str = "4h_95klXJ5E_qnoN";
 const BODY: &str = "DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN";
 
-fn d(text: &str) -> Vec<u8> {
+pub(crate) fn d(text: &str) -> Vec<u8> {
     b64url_decode(text).expect("base64url")
 }
 
@@ -56,7 +56,7 @@ fn ecdh(private: &str, public: &[u8]) -> Vec<u8> {
 }
 
 /// Déchiffre un corps `aes128gcm` avec la clé privée de l'appareil (ce que fait le navigateur).
-fn decrypt(ua_private: &str, auth: &[u8], body: &[u8]) -> Result<Vec<u8>, &'static str> {
+pub(crate) fn decrypt(ua_private: &str, auth: &[u8], body: &[u8]) -> Result<Vec<u8>, &'static str> {
     let salt = &body[..16];
     let rs = u32::from_be_bytes(body[16..20].try_into().unwrap());
     assert_eq!(rs, 4096);
@@ -273,6 +273,18 @@ impl Fake {
     }
     fn count(&self) -> usize {
         self.sent.lock().unwrap().len()
+    }
+    /// Les messages reçus par cet appareil (adresse d'abonnement), déchiffrés.
+    fn to(&self, endpoint: &str) -> Vec<PushPayload> {
+        self.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.endpoint == endpoint)
+            .map(|r| {
+                serde_json::from_slice(&decrypt(UA_PRIVATE, &d(AUTH), &r.body).unwrap()).unwrap()
+            })
+            .collect()
     }
     /// Le dernier message, déchiffré avec la clé de l'appareil du vecteur de test.
     fn last(&self) -> PushPayload {
@@ -742,6 +754,7 @@ fn event(id: &str, description: Option<&str>) -> DetectionEventView {
         in_progress: false,
         description: description.map(str::to_string),
         niveau: description.map(|_| 1),
+        faces: Vec::new(),
     }
 }
 
@@ -1071,4 +1084,424 @@ fn notification_text_never_carries_addresses_passwords_or_raw_ids() {
     assert!(other.contains("hote=<adresse>"));
     // L'adresse d'un événement ne garde que des caractères sûrs.
     assert_eq!(content::event_url("17-ab\"<x>"), "/app/#evenement=17-abx");
+}
+
+// ---------------------------------------------------------------------------
+// Visages : « Ne pas me prévenir pour les gens de la maison »
+// ---------------------------------------------------------------------------
+
+fn passage_with(id: &str, faces: &[Option<&str>]) -> DetectionEventView {
+    let mut e = event(id, None);
+    e.faces = faces
+        .iter()
+        .map(|p| protocol::wire::FaceMatch {
+            person: p.map(str::to_string),
+            score: 0.6,
+            outside: false,
+        })
+        .collect();
+    e
+}
+
+/// Envoie le message d'un passage dont les visages sont déjà connus, dans ce mode.
+fn closed_in(push: &Arc<Push>, event: &DetectionEventView, mode: HomeMode) {
+    let names = |id: &str| match id {
+        "anna" => "Anna".to_string(),
+        "hamdi" => "Hamdi".to_string(),
+        _ => "Quelqu'un".to_string(),
+    };
+    push.detection_closed_with(
+        event,
+        || None,
+        || false,
+        || false,
+        &|s| s.to_string(),
+        &DetectionCtx {
+            mode,
+            name_of: &names,
+            is_account: &|_| false,
+        },
+    );
+    push.run_pending();
+}
+
+#[test]
+fn a_recognised_person_does_not_notify_at_home_but_does_when_away_with_the_name() {
+    let (push, fake, _dir) = rig("house");
+    push.subscribe(request(APPLE), "").unwrap();
+    let anna = passage_with("1800000001-1", &[Some("anna")]);
+    // Présent et Nuit : tous reconnus, l'appareil a gardé la case par défaut : rien.
+    closed_in(&push, &anna, HomeMode::Present);
+    closed_in(
+        &push,
+        &passage_with("1800000002-1", &[Some("anna")]),
+        HomeMode::Nuit,
+    );
+    assert_eq!(
+        fake.count(),
+        0,
+        "reconnue en Présent et Nuit : pas de notification"
+    );
+    // Absent et Vacances : elle part toujours, avec le nom dans le titre.
+    closed_in(
+        &push,
+        &passage_with("1800000003-1", &[Some("anna")]),
+        HomeMode::Absent,
+    );
+    assert_eq!(fake.count(), 1);
+    assert_eq!(fake.last().title, "Personne · Anna · Entrée");
+    closed_in(
+        &push,
+        &passage_with("1800000004-1", &[Some("hamdi"), Some("anna")]),
+        HomeMode::Vacances,
+    );
+    assert_eq!(fake.count(), 2);
+    assert_eq!(fake.last().title, "Personnes · Hamdi, Anna · Entrée");
+    // « Si je suis avec un invité, je suis avec un invité » : quelqu'un de la maison reconnu suffit à se
+    // taire en Présent et Nuit, même avec un inconnu (le passage compte toujours l'inconnu).
+    for (id, mode) in [
+        ("1800000005-1", HomeMode::Present),
+        ("1800000007-1", HomeMode::Nuit),
+    ] {
+        closed_in(&push, &passage_with(id, &[Some("anna"), None]), mode);
+        assert_eq!(fake.count(), 2, "{mode:?}");
+    }
+    // En Absent, l'alerte part toujours, avec l'inconnu dans le titre.
+    closed_in(
+        &push,
+        &passage_with("1800000008-1", &[Some("anna"), None]),
+        HomeMode::Absent,
+    );
+    assert_eq!(fake.count(), 3);
+    assert_eq!(fake.last().title, "Personnes · Anna, Inconnu · Entrée");
+    // Que des inconnus : alerte, en Présent aussi.
+    closed_in(
+        &push,
+        &passage_with("1800000009-1", &[None, None]),
+        HomeMode::Present,
+    );
+    assert_eq!(fake.count(), 4);
+    // Un contact à la case décochée (ou un visage « de trop ») ne suffit pas : il faut quelqu'un de la maison.
+    let mut outsider = passage_with("1800000010-1", &[Some("anna")]);
+    outsider.faces[0].outside = true;
+    closed_in(&push, &outsider, HomeMode::Present);
+    assert_eq!(fake.count(), 5);
+    // …mais avec lui, quelqu'un de la maison reconnu fait taire l'alerte.
+    let mut both = passage_with("1800000011-9", &[Some("hamdi"), Some("anna")]);
+    both.faces[1].outside = true;
+    closed_in(&push, &both, HomeMode::Present);
+    assert_eq!(fake.count(), 5);
+    // Aucun visage exploitable : comme aujourd'hui (titre des classes).
+    closed_in(&push, &passage_with("1800000006-1", &[]), HomeMode::Present);
+    assert_eq!(fake.count(), 6);
+    assert_eq!(fake.last().title, "Personne · Entrée");
+}
+
+#[test]
+fn the_choice_is_per_subscription_and_can_be_unchecked() {
+    let (push, fake, _dir) = rig("house-choice");
+    let mine = push.subscribe(request(APPLE), "").unwrap();
+    assert!(mine.categories.skip_house, "coché par défaut");
+    closed_in(
+        &push,
+        &passage_with("1800000011-1", &[Some("anna")]),
+        HomeMode::Present,
+    );
+    assert_eq!(fake.count(), 0);
+    // Décoché : l'appareil reçoit aussi les gens de la maison.
+    push.update(
+        &mine.id,
+        PushUpdateRequest {
+            label: None,
+            categories: Some(PushCategories {
+                skip_house: false,
+                ..PushCategories::default()
+            }),
+        },
+    )
+    .unwrap();
+    closed_in(
+        &push,
+        &passage_with("1800000012-1", &[Some("anna")]),
+        HomeMode::Present,
+    );
+    assert_eq!(fake.count(), 1);
+    // Un ancien fichier d'abonnement (sans le champ) : coché.
+    let old: PushCategories =
+        serde_json::from_str(r#"{"rules": true, "detections": true}"#).unwrap();
+    assert!(old.skip_house);
+}
+
+#[test]
+fn a_passage_waits_for_its_faces_and_for_its_description_before_leaving() {
+    let (push, fake, _dir) = rig("house-wait");
+    push.subscribe(request(APPLE), "").unwrap();
+    let names = |_: &str| "Anna".to_string();
+    let ctx = DetectionCtx {
+        mode: HomeMode::Absent,
+        name_of: &names,
+        is_account: &|_| false,
+    };
+    let id = |s: &str| s.to_string();
+    let bare = passage_with("1800000021-1", &[]);
+    // Les visages sont attendus : rien ne part à la fin du passage.
+    push.detection_closed_with(&bare, || None, || false, || true, &id, &ctx);
+    push.run_pending();
+    assert_eq!(fake.count(), 0);
+    // Ils arrivent : un message, avec le nom ; une seconde résolution ne renvoie rien.
+    let done = passage_with("1800000021-1", &[Some("anna")]);
+    push.detection_faces_ready(&done, &id, &ctx);
+    push.detection_faces_ready(&done, &id, &ctx);
+    push.run_pending();
+    assert_eq!(fake.count(), 1);
+    assert_eq!(fake.last().title, "Personne · Anna · Entrée");
+    // Description et visages attendus : le message attend les deux, dans n'importe quel ordre.
+    let both = passage_with("1800000022-1", &[]);
+    push.detection_closed_with(&both, || None, || true, || true, &id, &ctx);
+    let mut with_faces = passage_with("1800000022-1", &[Some("anna")]);
+    with_faces.description = Some("Une personne sonne.".into());
+    with_faces.niveau = Some(0);
+    push.detection_described_with(&with_faces, &id, &ctx);
+    push.run_pending();
+    assert_eq!(fake.count(), 1, "les visages manquent encore");
+    push.detection_faces_ready(&with_faces, &id, &ctx);
+    push.run_pending();
+    assert_eq!(fake.count(), 2);
+    assert_eq!(fake.last().body, "Une personne sonne.");
+    // La fiche relue sous le verrou l'emporte : si les visages sont arrivés entre-temps, ils y sont.
+    let stale = passage_with("1800000023-1", &[]);
+    let fresh = passage_with("1800000023-1", &[Some("anna")]);
+    push.detection_closed_with(
+        &stale,
+        || Some(fresh.clone()),
+        || false,
+        || false,
+        &id,
+        &ctx,
+    );
+    push.run_pending();
+    assert_eq!(fake.last().title, "Personne · Anna · Entrée");
+}
+
+// ---------------------------------------------------------------------------
+// « Est-ce bien vous ? » : la question envoyée à la personne reconnue (Absent et Vacances)
+// ---------------------------------------------------------------------------
+
+/// Anna et Hamdi ont un compte (un téléphone chacun) ; « c-0123456789abcdef » est un contact sans
+/// compte.
+fn is_account(id: &str) -> bool {
+    matches!(id, "anna" | "hamdi")
+}
+
+fn ask_in(push: &Arc<Push>, event: &DetectionEventView, mode: HomeMode) {
+    let names = |id: &str| match id {
+        "anna" => "Anna".to_string(),
+        "hamdi" => "Hamdi".to_string(),
+        "c-0123456789abcdef" => "Marie".to_string(),
+        _ => "Quelqu'un".to_string(),
+    };
+    push.detection_closed_with(
+        event,
+        || None,
+        || false,
+        || false,
+        &|s| s.to_string(),
+        &DetectionCtx {
+            mode,
+            name_of: &names,
+            is_account: &is_account,
+        },
+    );
+    push.run_pending();
+}
+
+/// Deux téléphones : celui d'Anna (Apple) et celui d'Hamdi (Google).
+fn two_phones(tag: &str) -> (Arc<Push>, Arc<Fake>, PathBuf) {
+    let (push, fake, dir) = rig(tag);
+    push.subscribe_for("anna", request(APPLE), "").unwrap();
+    push.subscribe_for("hamdi", request(GOOGLE), "").unwrap();
+    (push, fake, dir)
+}
+
+#[test]
+fn a_recognised_person_gets_the_question_alone_and_the_others_get_the_ordinary_alert() {
+    let (push, fake, _dir) = two_phones("ask");
+    ask_in(
+        &push,
+        &passage_with("1800000101-1", &[Some("anna")]),
+        HomeMode::Absent,
+    );
+    let anna = fake.to(APPLE);
+    assert_eq!(anna.len(), 1, "Anna ne reçoit que la question");
+    assert_eq!(anna[0].title, "Est-ce bien vous ? · Entrée");
+    assert_eq!(anna[0].url, "/app/#question=1800000101-1");
+    assert_eq!(anna[0].tag.as_deref(), Some("question-1800000101-1"));
+    let hamdi = fake.to(GOOGLE);
+    assert_eq!(hamdi.len(), 1, "Hamdi garde l'alerte ordinaire");
+    assert_eq!(hamdi[0].title, "Personne · Anna · Entrée");
+    assert_eq!(hamdi[0].url, "/app/#evenement=1800000101-1");
+    // Rien d'autre que l'identifiant de l'événement dans l'adresse : aucun jeton, aucune action.
+    assert!(!anna[0].url.contains("token") && !anna[0].url.contains("mode"));
+    // Le texte de l'écran verrouillé ne dit pas le mode de la maison.
+    let text = format!("{} {}", anna[0].title, anna[0].body).to_lowercase();
+    for word in ["absent", "vacances", "présent", "mode"] {
+        assert!(!text.contains(word), "{word}");
+    }
+}
+
+#[test]
+fn the_question_says_clearly_when_an_unknown_person_was_there_too() {
+    let (push, fake, _dir) = two_phones("ask-unknown");
+    ask_in(
+        &push,
+        &passage_with("1800000111-1", &[Some("anna"), None]),
+        HomeMode::Vacances,
+    );
+    let question = &fake.to(APPLE)[0];
+    assert!(
+        question
+            .body
+            .contains("Une personne inconnue était aussi là."),
+        "{}",
+        question.body
+    );
+    // Sans inconnu : pas de mention.
+    ask_in(
+        &push,
+        &passage_with("1800000112-1", &[Some("hamdi")]),
+        HomeMode::Vacances,
+    );
+    let question = &fake.to(GOOGLE).last().unwrap().clone();
+    assert!(!question.body.contains("inconnue"), "{}", question.body);
+}
+
+#[test]
+fn there_is_no_question_at_home_nor_without_an_account_nor_without_a_subscription() {
+    let (push, fake, _dir) = two_phones("ask-none");
+    // Présent et Nuit : la question n'existe pas (et la règle « gens de la maison » se tait).
+    for (n, mode) in [(121, HomeMode::Present), (122, HomeMode::Nuit)] {
+        ask_in(
+            &push,
+            &passage_with(&format!("18000001{n}-1"), &[Some("anna")]),
+            mode,
+        );
+    }
+    assert_eq!(fake.count(), 0);
+    // Un contact sans compte : jamais de question, l'alerte ordinaire part à tous.
+    ask_in(
+        &push,
+        &passage_with("1800000123-1", &[Some("c-0123456789abcdef")]),
+        HomeMode::Absent,
+    );
+    assert_eq!(fake.to(APPLE).len(), 1);
+    assert_eq!(fake.to(GOOGLE).len(), 1);
+    assert_eq!(fake.to(APPLE)[0].title, "Personne · Marie · Entrée");
+    // Une personne reconnue sans appareil abonné : rien de plus, les autres gardent l'alerte.
+    let (push, fake, _dir) = rig("ask-no-device");
+    push.subscribe_for("hamdi", request(GOOGLE), "").unwrap();
+    ask_in(
+        &push,
+        &passage_with("1800000124-1", &[Some("anna")]),
+        HomeMode::Absent,
+    );
+    assert_eq!(fake.count(), 1);
+    assert_eq!(fake.to(GOOGLE)[0].title, "Personne · Anna · Entrée");
+    // Elle a un appareil, mais sans « détections » : pas de question non plus (et pas de fenêtre
+    // de 10 minutes consommée).
+    let anna = push.subscribe_for("anna", request(APPLE), "").unwrap();
+    push.update_for(
+        "anna",
+        &anna.id,
+        PushUpdateRequest {
+            label: None,
+            categories: Some(PushCategories {
+                detections: false,
+                ..PushCategories::default()
+            }),
+        },
+    )
+    .unwrap();
+    ask_in(
+        &push,
+        &passage_with("1800000125-1", &[Some("anna")]),
+        HomeMode::Absent,
+    );
+    assert!(fake.to(APPLE).is_empty());
+}
+
+#[test]
+fn a_person_is_asked_at_most_once_every_ten_minutes() {
+    let (push, fake, _dir) = two_phones("ask-gap");
+    push.set_question_gap(Duration::from_millis(250));
+    ask_in(
+        &push,
+        &passage_with("1800000131-1", &[Some("anna")]),
+        HomeMode::Absent,
+    );
+    // Le passage suivant, dans le délai : l'alerte ordinaire (avec le nom), pas une seconde question.
+    ask_in(
+        &push,
+        &passage_with("1800000132-1", &[Some("anna")]),
+        HomeMode::Absent,
+    );
+    let anna = fake.to(APPLE);
+    assert_eq!(anna.len(), 2);
+    assert_eq!(anna[0].title, "Est-ce bien vous ? · Entrée");
+    assert_eq!(anna[1].title, "Personne · Anna · Entrée");
+    // Hamdi n'a jamais de question : il n'était pas reconnu.
+    assert!(fake
+        .to(GOOGLE)
+        .iter()
+        .all(|m| m.title == "Personne · Anna · Entrée"));
+    // Le délai passé : la question revient.
+    std::thread::sleep(Duration::from_millis(300));
+    ask_in(
+        &push,
+        &passage_with("1800000133-1", &[Some("anna")]),
+        HomeMode::Absent,
+    );
+    assert_eq!(
+        fake.to(APPLE).last().unwrap().title,
+        "Est-ce bien vous ? · Entrée"
+    );
+}
+
+#[test]
+fn the_ten_minute_window_is_kept_per_person() {
+    let (push, _fake, _dir) = rig("ask-window");
+    let t0 = Instant::now();
+    let gap = QUESTION_GAP;
+    assert_eq!(gap, Duration::from_secs(600));
+    assert!(push.take_question("anna", t0, gap));
+    assert!(!push.take_question("anna", t0 + Duration::from_secs(599), gap));
+    assert!(push.take_question("hamdi", t0 + Duration::from_secs(5), gap));
+    assert!(push.take_question("anna", t0 + Duration::from_secs(600), gap));
+}
+
+#[test]
+fn both_people_recognised_each_get_their_own_question() {
+    let (push, fake, _dir) = two_phones("ask-both");
+    ask_in(
+        &push,
+        &passage_with("1800000141-1", &[Some("anna"), Some("hamdi")]),
+        HomeMode::Absent,
+    );
+    assert_eq!(fake.count(), 2);
+    assert_eq!(fake.to(APPLE)[0].title, "Est-ce bien vous ? · Entrée");
+    assert_eq!(fake.to(GOOGLE)[0].title, "Est-ce bien vous ? · Entrée");
+}
+
+#[test]
+fn a_contact_who_does_not_count_as_house_still_notifies_at_home() {
+    let (push, fake, _dir) = two_phones("outside");
+    let mut event = passage_with("1800000151-1", &[Some("c-0123456789abcdef")]);
+    // Case cochée : reconnue comme les gens de la maison, silence en Présent.
+    ask_in(&push, &event, HomeMode::Present);
+    assert_eq!(fake.count(), 0);
+    // Case décochée : l'alerte part en Présent.
+    event.id = "1800000152-1".into();
+    event.faces[0].outside = true;
+    ask_in(&push, &event, HomeMode::Present);
+    assert_eq!(fake.count(), 2);
+    assert_eq!(fake.to(APPLE)[0].title, "Personne · Marie · Entrée");
 }

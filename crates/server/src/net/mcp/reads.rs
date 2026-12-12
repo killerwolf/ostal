@@ -523,7 +523,8 @@ mod tests {
         assert!(touches_occupation(&rule(
             Trigger::Detection {
                 camera_id: None,
-                classes: vec![]
+                classes: vec![],
+                faces: None,
             },
             vec![],
             vec![notify()]

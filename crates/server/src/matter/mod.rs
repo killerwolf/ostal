@@ -675,8 +675,11 @@ async fn run(
                     Command::SetHomeMode { mode, source } => {
                         let _ = engine_tx.send(automation::EngineCommand::Mode(mode, source));
                     }
-                    Command::Detection { event, opening, awaiting } => {
-                        let _ = engine_tx.send(automation::EngineCommand::Detection(event, opening, awaiting));
+                    Command::Detection { event, opening, awaiting, awaiting_faces } => {
+                        let _ = engine_tx.send(automation::EngineCommand::Detection(event, opening, awaiting, awaiting_faces));
+                    }
+                    Command::DetectionFaces { event, who } => {
+                        let _ = engine_tx.send(automation::EngineCommand::Faces(event, who));
                     }
                     Command::DetectionDescribed { event } => {
                         let _ = engine_tx.send(automation::EngineCommand::Described(event));

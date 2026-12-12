@@ -3824,6 +3824,8 @@ dependencies = [
  "tokio-tungstenite",
  "tower",
  "url",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

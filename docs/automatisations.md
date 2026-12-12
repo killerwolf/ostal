@@ -48,6 +48,7 @@ Les textes des notifications et des webhooks acceptent :
 | `{regle}` | nom de la règle |
 | `{description}` | pour une détection : la phrase qui décrit l'événement (voir [Descriptions](descriptions.md)) ; vide sans description |
 | `{niveau}` | pour une détection : `normal`, `suspect` ou `critique` ; vide sans description |
+| `{qui}` | pour une détection : les noms des personnes vues, séparés par des virgules (« Anna », « Hamdi, Inconnu ») ; « Inconnu » sans visage reconnu (voir [Reconnaissance des visages](reconnaissance-visages.md)) |
 | `{source}` | pour « Quand le mode devient… » : d'où vient le changement (« raccourci iPhone », « app web », « app de bureau », « fenêtre du serveur », « automatisation « Nuit à 23 h » », « autre ») ; vide sinon |
 
 Une règle dont le texte emploie `{description}` ou `{niveau}` **attend la description** de l'événement
@@ -55,11 +56,36 @@ Une règle dont le texte emploie `{description}` ou `{niveau}` **attend la descr
 partir ; sans description (fonction désactivée, plafond atteint, erreur), elle part avec ces variables
 vides. Voir [Descriptions](descriptions.md).
 
+**Visages.** Le déclencheur « une caméra détecte… » a un filtre **« de »** : n'importe qui (par défaut),
+**quelqu'un d'inconnu** (un visage non reconnu, ou aucun visage exploitable : dans le doute, la règle part),
+**quelqu'un de la maison** (au moins un visage, tous reconnus : c'est le filtre des **règles**, plus strict que la règle de notification, qui se tait dès qu'une personne de la maison est reconnue ; un contact sans compte compte, sauf si sa case « Compter comme gens de la maison » est décochée ; un tel contact décoché n'est **pas** non plus « inconnu » : seul le filtre « une personne précise » le retrouve) ou **une personne précise** (un compte ou un contact qui a
+donné son accord). Une règle qui **filtre sur les visages** ou dont le texte emploie `{qui}` **attend la fin du
+passage et le résultat de la reconnaissance** (5 secondes au plus après la fin) avant de partir : elle part
+donc **plus tard** que les autres règles de détection, qui, elles, partent toujours à l'ouverture. Si la
+reconnaissance est éteinte ou sans moteur, rien n'attend : la règle est évaluée tout de suite, sans visage
+(« quelqu'un d'inconnu » part, « quelqu'un de la maison » non). Une règle qui emploie aussi `{description}`
+attend les deux. Le filtre se règle dans l'éditeur de règles de l'app de bureau (il n'y a pas d'éditeur de
+règles dans l'app web).
+
+**Un visage n'est pas une clé.** Une règle dont le déclencheur a le filtre « quelqu'un de la maison » ou
+« une personne précise » **ne peut ni changer le mode, ni appeler une adresse web, ni ouvrir ou déplacer
+un volet (seule la fermeture est permise), ni piloter autre chose qu'une lumière** (une prise peut commander
+une porte, un garage ou une vanne) : une photo montrée à la caméra ne doit rien ouvrir. Permis :
+notifications, attente, lumières, fermeture d'un volet. Une lumière allumée par une telle règle ne doit pas non
+plus déclencher, de proche en proche, une règle qui ouvre ou change le mode. Le serveur refuse l'enregistrement
+(message qui nomme la règle), l'exécution revérifie, et l'éditeur de l'app de bureau grise ces actions.
+Le filtre « inconnu » et les règles sans filtre ne changent pas.
+
 ## Webhooks
 
 L'action « Appeler une URL » fait un GET, ou un POST si un corps est saisi (envoyé en JSON
 s'il commence par `{`, en texte sinon). Seules les adresses `http://` et `https://` sont
 acceptées ; délai maximal de 10 s. Pratique pour IFTTT, ntfy, Slack, Home Assistant…
+
+**`{qui}` dans une adresse ou un corps de webhook envoie les noms des personnes vues à l'adresse que vous avez
+choisie** (un service extérieur, dont vous êtes responsable) : c'est la seule façon dont un nom quitte le Mac,
+et c'est vous qui la décidez, règle par règle. N'employez pas `{qui}` dans un webhook si vous ne voulez pas que
+ces noms sortent.
 
 Une règle **activée** doit avoir une adresse complète : tant qu'elle est vide ou à moitié saisie,
 l'ensemble des règles reste un brouillon (bandeau orange, et « ⚠ Règles non enregistrées » dans la

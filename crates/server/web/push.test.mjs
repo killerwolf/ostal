@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  bytesToUrlBase64, clickTarget, currentSubscription, deviceLabel, eventFromHash, iosVersion, pushSupport,
+  bytesToUrlBase64, clickTarget, currentSubscription, deviceLabel, eventFromHash, iosVersion, pushSupport, questionFromHash,
   sameKey, subscribe, subscriptionBody, syncOnStart, unsubscribe, urlBase64ToUint8Array,
 } from "./push.js";
 
@@ -203,4 +203,24 @@ test("la valeur de « Notifications » dans Réglages : cet appareil abonné et 
   assert.equal(notificationsValue({ enabled: true }, true), "Activées");
   assert.equal(notificationsValue({ enabled: true }, false), "Inactives");
   assert.equal(notificationsValue({ enabled: false }, true), "Inactives", "le serveur est coupé : rien n'est envoyé");
+});
+
+test("« Ne pas me prévenir pour les gens de la maison » : coché par défaut, mots fixes", async () => {
+  const { HOUSE_SKIP, houseSkipOn } = await import("./push.js");
+  assert.equal(HOUSE_SKIP.id, "skip_house");
+  assert.equal(HOUSE_SKIP.label, "Ne pas me prévenir pour les gens de la maison");
+  assert.match(HOUSE_SKIP.note, /Présent et Nuit/);
+  assert.match(HOUSE_SKIP.note, /Absent et Vacances.*toujours/);
+  assert.equal(houseSkipOn({}), true, "absent : coché");
+  assert.equal(houseSkipOn(undefined), true);
+  assert.equal(houseSkipOn({ skip_house: true }), true);
+  assert.equal(houseSkipOn({ skip_house: false }), false);
+});
+
+test("l'adresse d'une question ne porte que l'identifiant du passage", () => {
+  assert.equal(questionFromHash("#question=1800000000-ab12"), "1800000000-ab12");
+  assert.equal(questionFromHash("#question=../x"), null);
+  assert.equal(questionFromHash("#question=1-1&token=abc"), null, "aucun jeton ni paramètre");
+  assert.equal(questionFromHash("#evenement=1-1"), null);
+  assert.equal(questionFromHash(""), null);
 });

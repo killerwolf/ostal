@@ -52,6 +52,10 @@ pub enum Confirmation {
     CloseUncopied,
     /// A18 : activer l'accès des agents IA.
     EnableAgents,
+    /// « Tout effacer » de la reconnaissance des visages.
+    EraseFaces { photos: usize },
+    /// Éteindre la reconnaissance : effacer aussi ce qu'elle a appris (Annuler : le garder).
+    EraseFacesOnOff { photos: usize },
 }
 
 /// Ce que l'alerte affiche.
@@ -91,6 +95,16 @@ impl Confirmation {
                 format!("Supprimer la caméra {name} ?"),
                 "Elle disparaît aussi des clients.".into(),
                 "Supprimer",
+            ),
+            Confirmation::EraseFaces { photos } => (
+                "Tout effacer ?".into(),
+                format!("Les empreintes et les vignettes ({}), les groupes d'inconnus, les accords donnés et les contacts sans compte sont effacés tout de suite, et les anciens événements perdent le nom des gens. Cela ne se défait pas : chacun devra redonner son accord (et les contacts être ajoutés de nouveau) et la maison réapprendre.", crate::faces::stored_line(*photos).trim_end_matches('.')),
+                "Tout effacer",
+            ),
+            Confirmation::EraseFacesOnOff { photos } => (
+                "Effacer aussi ce qui a été appris ?".into(),
+                format!("La reconnaissance est éteinte. Vous pouvez garder ce qu'elle a appris pour le jour où vous la rallumerez, ou l'effacer maintenant : {}. Effacer ne se défait pas.", crate::faces::stored_line(*photos).trim_end_matches('.')),
+                "Tout effacer",
             ),
             Confirmation::RemoveApiKey => (
                 "Retirer la clé ?".into(),
@@ -289,6 +303,8 @@ mod tests {
             Confirmation::TrustNetwork,
             Confirmation::CloseUncopied,
             Confirmation::EnableAgents,
+            Confirmation::EraseFaces { photos: 12 },
+            Confirmation::EraseFacesOnOff { photos: 1 },
         ]
     }
 

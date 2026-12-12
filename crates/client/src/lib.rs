@@ -6,6 +6,7 @@
 
 pub mod affichage;
 pub mod clip;
+pub mod faces;
 pub mod logging;
 pub mod model;
 pub mod net;

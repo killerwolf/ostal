@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 use eframe::egui::{self, RichText};
 
+use super::faces::FacesView;
 use super::theme;
 use ostal_client::clip::{format_time, ClipPlayer};
 use ostal_client::model::Model;
@@ -20,6 +21,8 @@ pub struct EventsView {
     last_seen: Vec<Signature>,
     /// Le clip en cours de lecture dans le panneau (un seul à la fois).
     clip: Option<ClipView>,
+    /// Le dernier `faces_changed` pris en compte (voir `Model::faces_epoch`).
+    faces_epoch: u64,
 }
 
 /// Le lecteur d'un clip et la texture de son image courante.
@@ -44,6 +47,7 @@ impl EventsView {
             textures: HashMap::new(),
             last_seen: Vec::new(),
             clip: None,
+            faces_epoch: 0,
         }
     }
 
@@ -66,13 +70,19 @@ impl EventsView {
         })
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, model: &Model) {
+    pub fn show(&mut self, ui: &mut egui::Ui, model: &Model, faces: &mut FacesView) {
         let seen: Vec<Signature> = model.detections.iter().map(signature).collect();
         let feed = self.feed(ui.ctx()).clone();
         if !seen.is_empty() && seen != self.last_seen {
             self.last_seen = seen;
             feed.refresh();
         }
+        // Un visage nommé ou corrigé change la fiche d'un événement sans changer sa signature.
+        if self.faces_epoch != model.faces_epoch {
+            self.faces_epoch = model.faces_epoch;
+            feed.refresh();
+        }
+        let names = faces.names();
         let state = feed.state();
         if state.server_too_old {
             return;
@@ -81,6 +91,9 @@ impl EventsView {
             ui.heading("Événements");
             if ui.small_button("Actualiser").clicked() {
                 feed.refresh();
+            }
+            if faces.available() && ui.small_button("Visages").clicked() {
+                faces.open = !faces.open;
             }
         });
         let secondary = theme::palette(ui).text_secondary;
@@ -153,7 +166,8 @@ impl EventsView {
                         }
                         ui.vertical(|ui| {
                             let classes: Vec<&str> = ev.classes.iter().map(|c| c.label()).collect();
-                            let mut title = classes.join(", ");
+                            let mut title = ostal_client::faces::event_title(ev, &names)
+                                .unwrap_or_else(|| classes.join(", "));
                             if ev.in_progress {
                                 title.push_str(" · en cours");
                             }
@@ -167,6 +181,7 @@ impl EventsView {
                                 .small()
                                 .color(secondary),
                             );
+                            faces.event_faces(ui, ev);
                             if let Some((text, niveau)) = description_line(ev) {
                                 let p = theme::palette(ui);
                                 let color = match niveau {
@@ -382,6 +397,7 @@ mod tests {
             in_progress: true,
             description: None,
             niveau: None,
+            faces: Vec::new(),
         }
     }
 
