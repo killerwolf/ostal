@@ -195,6 +195,10 @@ change). À décider avec les mesures, pas avant.
   (`PUT /api/rules`, avec le nom de la règle et la raison), vérifié encore à l'exécution (garde-fou), et
   l'éditeur de règles de l'app de bureau grise ces actions et explique. Le filtre « inconnu » et les règles
   sans filtre ne changent pas. Une « lumière » est un appareil dont l'icône est « Lumière ».
+- **Limite restante** : **une seule image est analysée par passage** (la meilleure capture). Un inconnu qui
+  arrive **après** une personne reconnue, dans le même passage et sans être vu en même temps qu'elle, n'est
+  pas compté : en Présent et Nuit, aucune alerte pour ce passage. (Le nombre de personnes vues en même temps
+  ne protège que le cas où elles sont ensemble.) Rien n'est codé pour cela pour l'instant.
 - **Moteur** : jamais chargé dans le fil d'écriture des événements. Il est préchargé au démarrage de la
   détection et à l'allumage (fil « visages-moteur ») ; tant qu'il n'est pas prêt, les alertes partent sans
   attendre.

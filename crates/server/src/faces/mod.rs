@@ -589,7 +589,6 @@ impl Faces {
         let settings = self.settings();
         let at = now();
         library.prune(at, crate::detection::store::RETENTION.as_secs_f64());
-        let seen = found.len();
         let mut out: Vec<FaceMatch> = Vec::new();
         for face in found {
             if face.quality < MIN_QUALITY {
@@ -659,7 +658,7 @@ impl Faces {
         }
         // Des personnes vues en même temps mais sans visage dans l'image : inconnues (rien n'est gardé).
         if out.iter().any(|m| m.person.is_some()) {
-            for _ in seen..people {
+            for _ in out.len()..people {
                 out.push(FaceMatch {
                     person: None,
                     score: 0.0,

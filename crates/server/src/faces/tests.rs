@@ -388,6 +388,25 @@ fn more_people_seen_than_faces_found_adds_unknowns() {
     let one = f.seen_with(2, "7~1", 1);
     assert_eq!(one.faces.len(), 1);
     assert!(one.all_faces_known());
+    // Deux visages de l'image rattachés à la même personne fusionnent en une entrée, mais deux
+    // personnes vues en même temps ne sont pas la même : l'autre compte comme inconnue.
+    let twin = f.seen_with(4, "7~1;7~2", 2);
+    assert_eq!(twin.faces.len(), 2, "{:?}", twin.faces);
+    assert_eq!(
+        twin.faces[0].person.as_deref(),
+        Some(ANNA),
+        "le rang d'Anna ne bouge pas"
+    );
+    assert_eq!(twin.faces[1].person, None);
+    assert!(!twin.all_faces_known());
+    {
+        let lib = f.faces().library();
+        assert!(!lib.find_all_by_link(&twin.id, 0).is_empty());
+        assert!(
+            lib.find_all_by_link(&twin.id, 1).is_empty(),
+            "l'inconnu en trop n'a pas de signature"
+        );
+    }
     // Personne de reconnu : on ne rajoute rien (aucune alerte n'était coupée).
     let nobody = f.seen_with(3, "", 2);
     assert!(nobody.faces.is_empty());
