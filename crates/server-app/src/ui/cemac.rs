@@ -11,7 +11,8 @@ use super::{widgets, App, SLEEP_NOTE};
 
 impl App {
     pub(super) fn this_mac_page(&mut self, ui: &mut egui::Ui, st: &State) {
-        widgets::page_header(ui, "Ce Mac", None, None);
+        let version = format!("Ostal Server, version {}", version::display_version());
+        widgets::page_header(ui, "Ce Mac", Some(&version), None);
         if let Some(migrated) = &st.migrated {
             widgets::section(ui, "Ancienne app", |ui| {
                 ui.label(migrated);

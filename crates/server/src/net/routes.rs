@@ -37,7 +37,6 @@ const LOGIN_LIMIT: usize = 4 * 1024;
 const IMPORT_LIMIT: usize = 128 * 1024 * 1024;
 /// Pause avant de répondre à un échec de connexion.
 const FAILURE_PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
-const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub fn router(state: AppState) -> Router {
     let protected = Router::new()
@@ -396,7 +395,7 @@ async fn version(
         // autre : on lui répond « 3 ». Une version que nous ne parlons pas reçoit la nôtre, pour
         // que le client dise laquelle est en cause.
         protocol_version: negotiate(asked).unwrap_or(wire::PROTOCOL_VERSION),
-        server_version: SERVER_VERSION.to_string(),
+        server_version: crate::version::full().to_string(),
     })
 }
 
@@ -522,7 +521,7 @@ async fn login(
                 expires_at: session.expires_at,
                 max_expires_at: session.max_expires_at,
                 protocol_version: version,
-                server_version: SERVER_VERSION.to_string(),
+                server_version: crate::version::full().to_string(),
                 // Les adresses du tailnet sont annoncées comme avant, adresse publique réglée ou non :
                 // le client range l'adresse publique **après** elles (voir `merge_public_url`).
                 tailnet_urls: if version >= 4 {

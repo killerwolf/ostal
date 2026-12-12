@@ -288,6 +288,7 @@ button.row:active, a.row:active { background-color: var(--color-state-hover); }
 /* Un pied de note posé en aplat « bg » jusqu'au bas de la feuille (la zone sûre en fait partie). */
 #sheet-body:has(> .stack > .sheet-foot:last-child) { padding-bottom: 0; }
 .sheet-foot { margin: 0; padding: 8px 16px calc(8px + env(safe-area-inset-bottom)); background: var(--color-bg); font-size: var(--fs-foot); line-height: var(--lh-foot); color: var(--color-text-secondary); text-align: center; }
+.sheet-foot .server-version:not([hidden]) { display: block; margin-top: 8px; }
 #sheet-body h3 { margin: 0; padding: 8px 16px 4px; font-size: var(--fs-foot); line-height: var(--lh-foot); font-weight: var(--font-weight-normal); color: var(--color-text-secondary); }
 #sheet-body p { margin: 0; }
 @media (prefers-reduced-motion: no-preference) {

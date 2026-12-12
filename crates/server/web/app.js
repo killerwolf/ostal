@@ -43,6 +43,7 @@ const state = {
   cameras: [],
   mode: DEFAULT_MODE, // le mode global de la maison, tenu par le serveur
   hasMode: false, // le serveur a annoncé un mode : sinon la pastille reste cachée
+  serverVersion: "", // « 2.1.0-rc.10 », annoncée par le serveur (hello) : pied de Réglages
   connection: "connecting", // « connecting », « connected » ou « lost » (voir api.connectEvents)
   loaded: false,
   updatedAt: null, // l'heure du dernier état ou événement reçu (« À jour à 18:42 »)
@@ -2354,7 +2355,9 @@ function renderSettingsRoot() {
   add(second, "account", "Compte", () => goPage("account"));
   second.appendChild(listRow({ id: "row-logout", label: "Se déconnecter", danger: true, chevron: false, onClick: confirmLogout }));
   const stack = make("div", "stack");
-  stack.append(first, second, make("p", "sheet-foot", "Agents IA et journal : dans Ostal Server, sur le Mac. Plan : à dessiner dans l'app de bureau."));
+  const foot = make("p", "sheet-foot", "Agents IA et journal : dans Ostal Server, sur le Mac. Plan : à dessiner dans l'app de bureau.");
+  foot.appendChild(make("span", "server-version"));
+  stack.append(first, second, foot);
   body.replaceChildren(stack);
   refreshSettingsRoot();
 }
@@ -2363,6 +2366,11 @@ function refreshSettingsRoot() {
   const rows = settingsUi.rows;
   if (!settingsUi.open || settingsUi.page !== "root" || !rows) return;
   const set = (key, value) => { rows[key].querySelector(".row-value").textContent = value; };
+  const version = $("#sheet-body .server-version");
+  if (version) {
+    version.textContent = state.serverVersion ? `Ostal Server, version ${state.serverVersion}` : "";
+    version.hidden = !state.serverVersion;
+  }
   set("notifications", push.notificationsValue(pushUi.status, Boolean(pushUi.mine)));
   rows.phone.hidden = !state.phones?.linked; // sans box reliée, il n'y a rien à choisir
   set("phone", presence.phoneValue(state.phones));
@@ -3854,6 +3862,7 @@ function start() {
   coldTimer = setTimeout(() => scheduleRender(false), api.COLD_START_MS + 50); // 3 s sans premier état : « Plus de connexion à la maison »
   selectTab(tab);
   events = api.connectEvents({
+    onHello: (hello) => { state.serverVersion = typeof hello.server_version === "string" ? hello.server_version : ""; refreshSettingsRoot(); },
     onSnapshot: applySnapshot,
     onEvent: applyEvent,
     onStatus: (s) => {

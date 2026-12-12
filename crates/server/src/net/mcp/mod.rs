@@ -53,7 +53,6 @@ use crate::security::network::ClientIp;
 const BODY_LIMIT: usize = 64 * 1024;
 /// Pause avant de répondre à un échec d'authentification.
 const FAILURE_PAUSE: Duration = Duration::from_millis(250);
-const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Révision de l'ère moderne (sans session, sans `initialize`).
 const MODERN: &str = "2026-07-28";
@@ -94,7 +93,7 @@ enum Era {
 }
 
 fn server_info() -> Value {
-    json!({"name": "ostal-server", "title": "Ostal", "version": SERVER_VERSION})
+    json!({"name": "ostal-server", "title": "Ostal", "version": crate::version::full()})
 }
 
 fn json_response(status: StatusCode, body: &Value) -> Response {
