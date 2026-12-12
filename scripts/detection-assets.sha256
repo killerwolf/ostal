@@ -6,6 +6,10 @@
 # YOLOX (Apache-2.0), version officielle 0.1.1rc0 de Megvii-BaseDetection/YOLOX.
 c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063  yolox_s.onnx  https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_s.onnx
 c789161ed43c8269fcd4e67c67eeeb4e80c622da2eb296a20bc6007bd18a0b7d  yolox_nano.onnx  https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_nano.onnx
+# Reconnaissance des visages : YuNet (MIT) et SFace (Apache-2.0), OpenCV Zoo, à un commit figé.
+# Mêmes empreintes que dans crates/server/src/faces/real.rs et que les fichiers LFS du dépôt d'origine.
+8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4  face_detection_yunet_2023mar.onnx  https://media.githubusercontent.com/media/opencv/opencv_zoo/eb9f4f2d4b79b58e5513b5d25d5f0243a8357bf4/models/face_detection_yunet/face_detection_yunet_2023mar.onnx
+0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79  face_recognition_sface_2021dec.onnx  https://media.githubusercontent.com/media/opencv/opencv_zoo/eb9f4f2d4b79b58e5513b5d25d5f0243a8357bf4/models/face_recognition_sface/face_recognition_sface_2021dec.onnx
 # ONNX Runtime 1.23.2 (MIT), roues officielles publiées par Microsoft sur PyPI (`onnxruntime`),
 # macOS 13 minimum : la bibliothèque C (`onnxruntime/capi/libonnxruntime.1.23.2.dylib`, avec CoreML)
 # de chaque architecture est réunie en une bibliothèque universelle. Empreintes : champ

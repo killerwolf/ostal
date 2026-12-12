@@ -23,7 +23,8 @@ section « Détection ») affiche le moteur et les caméras analysées.
 | `Contents/Resources/models/detector.onnx` | `yolox_s.onnx`, version 0.1.1rc0 de `Megvii-BaseDetection/YOLOX` | Apache-2.0 |
 | `Contents/Resources/models/detector-cpu.onnx` | `yolox_nano.onnx`, même version | Apache-2.0 |
 | `Contents/Frameworks/libonnxruntime.dylib` | `onnxruntime/capi/libonnxruntime.1.23.2.dylib` des roues PyPI `onnxruntime-1.23.2-cp312-cp312-macosx_13_0_{x86_64,arm64}.whl` (`lipo -create`) | MIT |
-| `Contents/Resources/licences/` | `YOLOX-LICENSE` (copie dans `assets/licences/`), `onnxruntime-LICENSE` et `onnxruntime-ThirdPartyNotices.txt` (tirés de la roue) | — |
+| `Contents/Resources/models/face-detector.onnx`, `face-recognizer.onnx` | YuNet et SFace (OpenCV Zoo), voir [reconnaissance des visages](reconnaissance-visages.md) | MIT, Apache-2.0 |
+| `Contents/Resources/licences/` | `YOLOX-LICENSE`, `YuNet-LICENSE`, `SFace-LICENSE` (copies dans `assets/licences/`), `onnxruntime-LICENSE` et `onnxruntime-ThirdPartyNotices.txt` (tirés de la roue) | — |
 
 Ces fichiers ne sont **pas** dans le dépôt : `scripts/bundle-server-app.sh --with-detection` (la CI
 de publication le passe) les télécharge depuis leurs versions officielles avec

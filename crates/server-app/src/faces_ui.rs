@@ -15,6 +15,9 @@ use ostal_theme as theme;
 
 use crate::ui::widgets;
 
+/// Entre deux groupes de réglages : l'espace les sépare, sans cadre dans le cadre de la section.
+const GAP: f32 = 12.0;
+
 #[derive(Default)]
 pub struct FacesUi {
     error: Option<String>,
@@ -50,7 +53,7 @@ impl FacesUi {
         let names = |_: &str| -> Option<String> { None };
         let stored = words::stored_photos(&faces.groups(&names));
         widgets::section(ui, "Reconnaissance des visages", |ui| {
-            widgets::card(ui, |ui| {
+            ui.scope(|ui| {
                 widgets::switch_row(
                     ui,
                     "Reconnaître les visages de la maison",
@@ -59,12 +62,14 @@ impl FacesUi {
                 );
                 widgets::hint(ui, words::PRIVACY_NOTE);
             });
+            ui.add_space(GAP);
             let (level, line) = words::engine_line(&state);
             ui.horizontal_top(|ui| {
                 widgets::state_icon(ui, level, 14.0);
                 ui.add(egui::Label::new(line).wrap());
             });
-            widgets::card(ui, |ui| {
+            ui.add_space(GAP);
+            ui.scope(|ui| {
                 ui.add_enabled_ui(saved.enabled, |ui| {
                     ui.label(RichText::new("Prudence").strong());
                     let mut position = words::position(saved.threshold_day);
@@ -93,7 +98,8 @@ impl FacesUi {
                 widgets::hint(ui, words::SLIDER_NOTE);
                 widgets::hint(ui, &words::quality_note());
             });
-            widgets::card(ui, |ui| {
+            ui.add_space(GAP);
+            ui.scope(|ui| {
                 ui.horizontal(|ui| {
                     ui.label(words::stored_line(stored));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
