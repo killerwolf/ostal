@@ -41,9 +41,11 @@ Chaque appareil choisit ses catégories (toutes cochées au départ) :
 - **Reconnaissance des visages** ([détails](reconnaissance-visages.md#alertes-et-notifications)) : quand elle
   est allumée sur le Mac, le message d'un passage attend ses résultats, **5 secondes au plus** après la fin du
   passage (rien ne change, aucun retard, si elle est éteinte ou sans moteur). Puis : en **Présent** et **Nuit**,
-  si **toutes** les personnes vues sont reconnues, l'appareil **ne reçoit pas** le message ; un inconnu, ou
-  aucun visage exploitable, ou un délai dépassé : il part comme avant (sans nom si les visages n'étaient pas
-  prêts). En **Absent** et **Vacances**, il part **toujours**, avec le nom dans le titre (« Personne · Anna ·
+  si **au moins une personne de la maison** est reconnue (compte actif, ou contact dont la case « Compter
+  comme gens de la maison » est cochée), l'appareil **ne reçoit pas** le message, **même si des inconnus,
+  des visages illisibles ou des contacts à la case décochée l'accompagnent** (« si je suis avec un invité, je
+  suis avec un invité ») ; aucune personne de la maison reconnue, ou un délai dépassé : il part comme avant
+  (sans nom si les visages n'étaient pas prêts). En **Absent** et **Vacances**, il part **toujours**, avec le nom dans le titre (« Personne · Anna ·
   Entrée »). Le choix **« Ne pas me prévenir pour les gens de la maison »** (Réglages › Notifications, sous
   « Me prévenir pour ») est **par appareil**, coché par défaut. Le nom reste dans la maison : il n'est jamais
   envoyé à l'API d'Anthropic (seule l'image part, pour la description).

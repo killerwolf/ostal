@@ -84,11 +84,12 @@
   attente, aucun changement. Les règles de détection partent à l'ouverture du passage : **seules** celles
   qui filtrent sur les visages ou emploient `{qui}` attendent la fin du passage (plafond existant, comme
   `{description}`).
-- **Règle par défaut** : en Présent et Nuit, pas de notification si toutes les personnes vues sont
-  reconnues, pour les appareils qui ont gardé la case « Ne pas me prévenir pour les gens de la maison » (par
+- **Règle par défaut** : en Présent et Nuit, pas de notification dès qu'**au moins une personne de la
+  maison** est reconnue (même accompagnée d'inconnus : voir « Lot 6 ter »), pour les appareils qui ont gardé la case « Ne pas me prévenir pour les gens de la maison » (par
   appareil abonné, `PushCategories.skip_house`, cochée par défaut, app web seulement : Réglages ›
   Notifications). En Absent et Vacances, la notification part toujours, avec le nom (« Personne · Anna ·
-  Entrée »). Inconnu, aucun visage exploitable, délai dépassé : comme avant.
+  Entrée »). Aucune personne de la maison reconnue (que des inconnus, aucun visage exploitable), délai dépassé :
+  comme avant.
 - **Automatisations** : filtre « de » du déclencheur de détection (`faces` : inconnu, maison, personne
   précise) et variable `{qui}`, réglés dans l'éditeur de règles de l'app de bureau.
 - **Jamais envoyé à Anthropic** : seule l'image part pour la description ; un essai le vérifie avec un nom
@@ -148,8 +149,8 @@ présence déclarée restent tels quels après une reconnaissance.
   Rien ne reste sur le disque (essai qui liste le dossier). « Tout effacer » (Ostal Server) emporte aussi
   les contacts. Un contact ne peut pas s'effacer lui-même : il n'a pas de compte, seuls les membres de la
   maison le font.
-- Case **« Compter comme gens de la maison »** (cochée par défaut) : cochée, un passage où il est seul ne
-  prévient pas en Présent ou Nuit, et le filtre « quelqu'un de la maison » le compte. Décochée (une aide à
+- Case **« Compter comme gens de la maison »** (cochée par défaut) : cochée, un passage où il est reconnu
+  (même avec des inconnus) ne prévient pas en Présent ou Nuit, et le filtre « quelqu'un de la maison » le compte. Décochée (une aide à
   domicile qu'on veut voir signalée), le passage prévient comme celui d'un inconnu en Présent et Nuit, avec son
   nom. Elle est posée sur chaque visage au moment de la reconnaissance (`FaceMatch.outside`) : la
   changer ne vaut que pour les passages suivants. En Absent et Vacances, la notification part toujours.
@@ -161,6 +162,13 @@ présence déclarée restent tels quels après une reconnaissance.
 que sur 29 photos de téléphone de jour, et on ne sait pas encore si les signatures de nuit se comparent mal à
 celles du jour. La comparaison actuelle mélange jour et nuit (`Sig.night` est déjà gardé, seul le seuil
 change). À décider avec les mesures, pas avant.
+
+### Lot 6 ter : « si je suis avec un invité, je suis avec un invité »
+
+La règle de notification est simplifiée (voir « Choix » ci-dessous, dans le lot 6 bis) : en Présent et Nuit, une
+personne de la maison reconnue suffit à faire taire l'alerte (`DetectionEventView::has_house_member`, qui
+remplace `all_faces_known`). Rien d'autre ne change : `faces` compte toujours les inconnus et les personnes
+en trop, les filtres des règles sont inchangés.
 
 ### Lot 6 bis : corrections de la relecture de la PR 32
 
@@ -195,10 +203,14 @@ change). À décider avec les mesures, pas avant.
   (`PUT /api/rules`, avec le nom de la règle et la raison), vérifié encore à l'exécution (garde-fou), et
   l'éditeur de règles de l'app de bureau grise ces actions et explique. Le filtre « inconnu » et les règles
   sans filtre ne changent pas. Une « lumière » est un appareil dont l'icône est « Lumière ».
-- **Limite restante** : **une seule image est analysée par passage** (la meilleure capture). Un inconnu qui
-  arrive **après** une personne reconnue, dans le même passage et sans être vu en même temps qu'elle, n'est
-  pas compté : en Présent et Nuit, aucune alerte pour ce passage. (Le nombre de personnes vues en même temps
-  ne protège que le cas où elles sont ensemble.) Rien n'est codé pour cela pour l'instant.
+- **Choix : « si je suis avec un invité, je suis avec un invité »** (Hamdi, 13/12/2026). En Présent et Nuit,
+  **dès qu'au moins une personne de la maison est reconnue dans le passage, il n'y a pas d'alerte**, même si
+  des inconnus, des visages illisibles ou des contacts à la case décochée l'accompagnent, ou arrivent après
+  elle dans le même passage (une seule image est analysée par passage : on ne cherche plus à les compter pour
+  alerter). `faces` continue pourtant de les compter (titre « Personnes · Anna, Inconnu », filtres des
+  règles inchangés). Aucune personne de la maison reconnue : alerte, comme avant. **Absent et Vacances :
+  inchangé** (l'alerte ou la question part toujours, et la question signale l'inconnu). La case par appareil
+  « Ne pas me prévenir pour les gens de la maison » garde son rôle.
 - **Moteur** : jamais chargé dans le fil d'écriture des événements. Il est préchargé au démarrage de la
   détection et à l'allumage (fil « visages-moteur ») ; tant qu'il n'est pas prêt, les alertes partent sans
   attendre.
@@ -251,7 +263,9 @@ des gens de la maison**, les rattacher à leur compte, et ne plus alerter pour e
 3. **Effaçable.** « Oublier mon visage » efface tout de suite toutes les signatures et vignettes de
    la personne. Éteindre l'interrupteur propose d'effacer tout le dossier.
 4. **Dans le doute, alerte.** Un visage trop petit, flou, de profil, ou un score sous le seuil, compte
-   comme « Inconnu ».
+   comme « Inconnu » : sans personne de la maison reconnue dans le passage, l'alerte part. Exception
+   choisie : avec **au moins une** personne de la maison reconnue, les inconnus qui l'accompagnent ne
+   déclenchent pas d'alerte en Présent et Nuit (voir « Lot 6 ter »).
 5. **Aucune nouvelle crate.** On réutilise ONNX Runtime (CoreML), déjà embarqué pour la
    [détection](detection.md), avec deux petits modèles de plus.
 
@@ -333,7 +347,7 @@ face, prises sur place ou choisies dans les événements), utile pour démarrer 
 
 Nouvelle règle par défaut pour les **détections caméra** :
 
-| Mode | Personne reconnue (toutes les personnes vues) | Inconnu ou pas de visage |
+| Mode | Au moins une personne de la maison reconnue (même avec des inconnus) | Aucune personne de la maison reconnue (inconnus, pas de visage) |
 |---|---|---|
 | Présent, Nuit | **pas de notification** | notification, comme aujourd'hui |
 | Absent, Vacances | **notification quand même**, avec le nom (« Personne · Anna ») | notification |

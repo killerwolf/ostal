@@ -290,10 +290,12 @@ impl DetectionEventView {
         ))
     }
 
-    /// Au moins un visage, et tous reconnus **comme gens de la maison** (un contact dont la case est
-    /// décochée n'en est pas).
-    pub fn all_faces_known(&self) -> bool {
-        !self.faces.is_empty() && self.faces.iter().all(FaceMatch::is_house)
+    /// Au moins une personne **de la maison** est reconnue dans le passage (compte actif, ou contact dont
+    /// la case « Compter comme gens de la maison » est cochée), même accompagnée d'inconnus, de visages
+    /// illisibles ou de contacts à la case décochée : « si je suis avec un invité, je suis avec un
+    /// invité ». C'est ce qui fait taire l'alerte en Présent et Nuit.
+    pub fn has_house_member(&self) -> bool {
+        self.faces.iter().any(FaceMatch::is_house)
     }
 
     /// La classe principale (la plus sûre).

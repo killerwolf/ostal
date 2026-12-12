@@ -58,7 +58,7 @@ vides. Voir [Descriptions](descriptions.md).
 
 **Visages.** Le déclencheur « une caméra détecte… » a un filtre **« de »** : n'importe qui (par défaut),
 **quelqu'un d'inconnu** (un visage non reconnu, ou aucun visage exploitable : dans le doute, la règle part),
-**quelqu'un de la maison** (au moins un visage, tous reconnus ; un contact sans compte compte, sauf si sa case « Compter comme gens de la maison » est décochée ; un tel contact décoché n'est **pas** non plus « inconnu » : seul le filtre « une personne précise » le retrouve) ou **une personne précise** (un compte ou un contact qui a
+**quelqu'un de la maison** (au moins un visage, tous reconnus : c'est le filtre des **règles**, plus strict que la règle de notification, qui se tait dès qu'une personne de la maison est reconnue ; un contact sans compte compte, sauf si sa case « Compter comme gens de la maison » est décochée ; un tel contact décoché n'est **pas** non plus « inconnu » : seul le filtre « une personne précise » le retrouve) ou **une personne précise** (un compte ou un contact qui a
 donné son accord). Une règle qui **filtre sur les visages** ou dont le texte emploie `{qui}` **attend la fin du
 passage et le résultat de la reconnaissance** (5 secondes au plus après la fin) avant de partir : elle part
 donc **plus tard** que les autres règles de détection, qui, elles, partent toujours à l'ouverture. Si la

@@ -226,7 +226,7 @@ export const CATEGORIES = [
 export const HOUSE_SKIP = {
   id: "skip_house",
   label: "Ne pas me prévenir pour les gens de la maison",
-  note: "Seulement en Présent et Nuit, quand toutes les personnes vues sont reconnues. En Absent et Vacances, la maison vous prévient toujours, avec le nom.",
+  note: "Seulement en Présent et Nuit, quand au moins une personne de la maison est reconnue (même avec un invité). En Absent et Vacances, la maison vous prévient toujours, avec le nom.",
 };
 
 /** Le choix est-il actif pour cet appareil ? (absent d'un ancien serveur ou d'un ancien abonnement : oui) */

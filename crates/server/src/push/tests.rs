@@ -1157,17 +1157,43 @@ fn a_recognised_person_does_not_notify_at_home_but_does_when_away_with_the_name(
     );
     assert_eq!(fake.count(), 2);
     assert_eq!(fake.last().title, "Personnes · Hamdi, Anna · Entrée");
-    // Un inconnu, même avec quelqu'un de la maison : comme aujourd'hui, en tout mode.
+    // « Si je suis avec un invité, je suis avec un invité » : quelqu'un de la maison reconnu suffit à se
+    // taire en Présent et Nuit, même avec un inconnu (le passage compte toujours l'inconnu).
+    for (id, mode) in [
+        ("1800000005-1", HomeMode::Present),
+        ("1800000007-1", HomeMode::Nuit),
+    ] {
+        closed_in(&push, &passage_with(id, &[Some("anna"), None]), mode);
+        assert_eq!(fake.count(), 2, "{mode:?}");
+    }
+    // En Absent, l'alerte part toujours, avec l'inconnu dans le titre.
     closed_in(
         &push,
-        &passage_with("1800000005-1", &[Some("anna"), None]),
-        HomeMode::Present,
+        &passage_with("1800000008-1", &[Some("anna"), None]),
+        HomeMode::Absent,
     );
     assert_eq!(fake.count(), 3);
     assert_eq!(fake.last().title, "Personnes · Anna, Inconnu · Entrée");
+    // Que des inconnus : alerte, en Présent aussi.
+    closed_in(
+        &push,
+        &passage_with("1800000009-1", &[None, None]),
+        HomeMode::Present,
+    );
+    assert_eq!(fake.count(), 4);
+    // Un contact à la case décochée (ou un visage « de trop ») ne suffit pas : il faut quelqu'un de la maison.
+    let mut outsider = passage_with("1800000010-1", &[Some("anna")]);
+    outsider.faces[0].outside = true;
+    closed_in(&push, &outsider, HomeMode::Present);
+    assert_eq!(fake.count(), 5);
+    // …mais avec lui, quelqu'un de la maison reconnu fait taire l'alerte.
+    let mut both = passage_with("1800000011-9", &[Some("hamdi"), Some("anna")]);
+    both.faces[1].outside = true;
+    closed_in(&push, &both, HomeMode::Present);
+    assert_eq!(fake.count(), 5);
     // Aucun visage exploitable : comme aujourd'hui (titre des classes).
     closed_in(&push, &passage_with("1800000006-1", &[]), HomeMode::Present);
-    assert_eq!(fake.count(), 4);
+    assert_eq!(fake.count(), 6);
     assert_eq!(fake.last().title, "Personne · Entrée");
 }
 

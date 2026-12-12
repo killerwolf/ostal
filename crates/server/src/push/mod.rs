@@ -1201,8 +1201,8 @@ pub fn concerns(event: &Event) -> bool {
     )
 }
 
-/// Le message d'un passage et s'il ne part pas aux appareils « sans les gens de la maison » : tous
-/// les visages reconnus, et mode Présent ou Nuit. En Absent et Vacances, il part toujours (une
+/// Le message d'un passage et s'il ne part pas aux appareils « sans les gens de la maison » : au moins
+/// une personne de la maison reconnue (même avec des inconnus), et mode Présent ou Nuit. En Absent et Vacances, il part toujours (une
 /// photo tenue devant la caméra ne doit rien couper), avec le nom dans le titre.
 fn detection_message(
     clean: &dyn Fn(&str) -> String,
@@ -1210,7 +1210,7 @@ fn detection_message(
     ctx: &DetectionCtx<'_>,
 ) -> (PushPayload, bool) {
     let house_only =
-        event.all_faces_known() && matches!(ctx.mode, HomeMode::Present | HomeMode::Nuit);
+        event.has_house_member() && matches!(ctx.mode, HomeMode::Present | HomeMode::Nuit);
     (content::detection(clean, event, ctx.name_of), house_only)
 }
 

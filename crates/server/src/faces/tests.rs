@@ -353,7 +353,9 @@ fn an_unusable_face_next_to_a_recognised_one_keeps_the_alert_and_cannot_be_named
     assert_eq!(event.faces.len(), 2);
     assert_eq!(event.faces[0].person.as_deref(), Some(ANNA));
     assert_eq!(event.faces[1].person, None);
-    assert!(!event.all_faces_known(), "l'alerte ne doit pas être coupée");
+    // Décision d'Hamdi : avec quelqu'un de la maison reconnu, l'inconnu qui l'accompagne ne déclenche pas d'alerte
+    // en Présent et Nuit ; `faces` le compte quand même (filtre « inconnu » vrai, « maison » faux).
+    assert!(event.has_house_member());
     assert!(protocol::automation::FaceFilter::Unknown.matches(&event.faces));
     assert!(!protocol::automation::FaceFilter::House.matches(&event.faces));
     // « C'est… » sur ce visage sans signature : une erreur claire, et rien n'est modifié.
@@ -383,11 +385,11 @@ fn more_people_seen_than_faces_found_adds_unknowns() {
     assert_eq!(event.faces.len(), 2);
     assert_eq!(event.faces[0].person.as_deref(), Some(ANNA));
     assert_eq!(event.faces[1].person, None);
-    assert!(!event.all_faces_known());
+    assert!(event.has_house_member());
     // Autant de personnes que de visages : rien de plus.
     let one = f.seen_with(2, "7~1", 1);
     assert_eq!(one.faces.len(), 1);
-    assert!(one.all_faces_known());
+    assert!(one.has_house_member());
     // Deux visages de l'image rattachés à la même personne fusionnent en une entrée, mais deux
     // personnes vues en même temps ne sont pas la même : l'autre compte comme inconnue.
     let twin = f.seen_with(4, "7~1;7~2", 2);
@@ -398,7 +400,7 @@ fn more_people_seen_than_faces_found_adds_unknowns() {
         "le rang d'Anna ne bouge pas"
     );
     assert_eq!(twin.faces[1].person, None);
-    assert!(!twin.all_faces_known());
+    assert!(twin.has_house_member());
     {
         let lib = f.faces().library();
         assert!(!lib.find_all_by_link(&twin.id, 0).is_empty());
@@ -1331,7 +1333,7 @@ fn a_contact_is_attested_recognised_and_forgotten_without_leaving_a_file_or_a_li
         Some(id.as_str())
     );
     assert!(!store.get(&first.id).unwrap().faces[0].outside);
-    assert!(store.get(&first.id).unwrap().all_faces_known());
+    assert!(store.get(&first.id).unwrap().has_house_member());
     let again = f.seen(2, "9~1");
     assert_eq!(
         again.faces[0].person.as_deref(),
@@ -1364,13 +1366,13 @@ fn a_contact_is_attested_recognised_and_forgotten_without_leaving_a_file_or_a_li
         .unwrap();
     let outside = f.seen(3, "9~1");
     assert_eq!(outside.faces[0].person.as_deref(), Some(id.as_str()));
-    assert!(outside.faces[0].outside && !outside.all_faces_known());
+    assert!(outside.faces[0].outside && !outside.has_house_member());
     assert!(!protocol::automation::FaceFilter::House.matches(&outside.faces));
     assert!(
         protocol::automation::FaceFilter::Person { person: id.clone() }.matches(&outside.faces)
     );
     // Les passages d'avant gardent ce qu'ils avaient.
-    assert!(store.get(&first.id).unwrap().all_faces_known());
+    assert!(store.get(&first.id).unwrap().has_house_member());
     // Une correction à la main prend la case du moment.
     f.faces()
         .correct_event_face(&f.hub, &first.id, 0, None)
@@ -1499,7 +1501,7 @@ fn a_disabled_account_is_not_recognised_until_it_is_reactivated_and_its_face_can
     active.store(false, Ordering::SeqCst);
     let unknown = f.seen(2, "7~1");
     assert_eq!(unknown.faces[0].person, None);
-    assert!(!unknown.all_faces_known());
+    assert!(!unknown.has_house_member());
     assert_eq!(f.faces().library().person_sigs(ANNA).len(), signatures);
     // Elle sort des gens de la maison et du menu « C'est… », et apparaît parmi les comptes désactivés.
     let names =

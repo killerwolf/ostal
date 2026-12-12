@@ -30,7 +30,7 @@ export const CONTACT_TEXT = [
 export const CONTACT_AGREED = "La personne a donné son accord";
 export const CONTACT_CHILD = "C'est un enfant : un parent a donné son accord";
 export const CONTACT_HOUSE = "Compter comme gens de la maison";
-export const CONTACT_HOUSE_NOTE = "Coché : un passage où il est seul ne prévient pas en Présent ou Nuit, et « quelqu'un de la maison » le compte. Ne vaut que pour les passages suivants.";
+export const CONTACT_HOUSE_NOTE = "Coché : en Présent ou Nuit, un passage où il est reconnu ne prévient pas (même avec des inconnus), et « quelqu'un de la maison » le compte. Décoché : il ne fait pas taire l'alerte. Ne vaut que pour les passages suivants.";
 export const CONTACT_TAG = "sans compte";
 export const DISABLED_NOTE = "Ces comptes sont désactivés : ils ne sont plus reconnus (ni comptés parmi les gens de la maison). Leur personne ne peut plus se connecter : vous pouvez oublier son visage à sa place.";
 

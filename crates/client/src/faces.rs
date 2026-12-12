@@ -34,7 +34,7 @@ pub const CONTACT_TEXT: [&str; 3] = [
 pub const CONTACT_AGREED: &str = "La personne a donné son accord";
 pub const CONTACT_CHILD: &str = "C'est un enfant : un parent a donné son accord";
 pub const CONTACT_HOUSE: &str = "Compter comme gens de la maison";
-pub const CONTACT_HOUSE_NOTE: &str = "Coché : un passage où il est seul ne prévient pas en Présent ou Nuit, et « quelqu'un de la maison » le compte. Ne vaut que pour les passages suivants.";
+pub const CONTACT_HOUSE_NOTE: &str = "Coché : en Présent ou Nuit, un passage où il est reconnu ne prévient pas (même avec des inconnus), et « quelqu'un de la maison » le compte. Décoché : il ne fait pas taire l'alerte. Ne vaut que pour les passages suivants.";
 pub const CONTACT_TAG: &str = "sans compte";
 /// Longueur maximale du nom d'un contact (caractères).
 pub const CONTACT_NAME_MAX: usize = 40;
