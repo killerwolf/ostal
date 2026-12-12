@@ -88,8 +88,8 @@ Caméras, Événements et Plan (lot 3).
   iPhone »).
 - **Réglages** (« ⋯ ») : une feuille en liste groupée, deux groupes sans titre : Notifications, Mon téléphone
   (absent sans box reliée), Raccourcis et widget, Extensions ; puis le compte (« Hamdi · 2 connexions ») et
-  **Se déconnecter** (alerte de confirmation) ; une seule phrase en pied : « Agents d'IA, journal et plan :
-  dans l'app de bureau. ». Les valeurs (Activées, Installés, 1 active, 2 connexions) arrivent en tâche de
+  **Se déconnecter** (alerte de confirmation) ; une seule phrase en pied : « Agents IA et journal : dans Ostal Server,
+  sur le Mac. Plan : à dessiner dans l'app de bureau. ». Le journal d'activité n'existe pas dans l'app web ; le plan s'y lit, mais se dessine dans l'app de bureau. Les valeurs (Activées, Installés, 1 active, 2 connexions) arrivent en tâche de
   fond et se posent sur place. Les pages s'empilent dans la même feuille (« ‹ Retour ») :
   - **Notifications** : « Autoriser » (cet appareil) ; « Me prévenir pour » (détections de caméra, pile
     faible, un appareil ne répond plus, demande d'un agent, automatismes « Notifier ») ; « Envoyer un essai » ;
@@ -100,7 +100,7 @@ Caméras, Événements et Plan (lot 3).
   - **Extensions** (lecture seule) : nom, Active / Inactive, « Se règle dans Ostal Server, sur le Mac ».
   - **Compte** : connexions ouvertes (« Sur place · 18:31 »), « Retirer l'accès » pour chacune sauf « Cette
     connexion ».
-  - Plus de « Mes agents » (jeton, `.mcp.json`) sur le téléphone : tout est dans l'app de bureau.
+  - Plus de « Mes agents » (jeton, `.mcp.json`) sur le téléphone : les agents se créent dans **Ostal Server, sur le Mac** (Réglages › Agents IA › « Créer un agent »). Les « Demandes à valider » restent ici.
 - **Connexion et choix du téléphone** : « Ostal » (le logotype servi) à 120 pt sous la zone sûre, toujours à
   la même place ; deux champs de 50 pt, bouton principal toujours actif ; une seule ligne d'erreur sous le
   champ (« Trop d'essais. Réessayez dans 30 s. »). Le choix du téléphone est une page (grand titre, liste de
@@ -131,14 +131,14 @@ Ce qui suit décrit l'app avant la refonte iPhone ; les points que le lot 1 remp
   automatisations qui partiraient, un compte à rebours (5 minutes) et **Autoriser** / **Refuser**.
   Tout est écrit avec `textContent` (la logique pure est dans `agents.js`, essayée par
   `agents.test.mjs`). Voir [Agents d'IA](agents-ia.md#les-confirmations-e3).
-- **Mes agents** (retiré du téléphone par le lot 1 : voir l'app de bureau) : bouton en bas de l'accueil, à côté de « Mes connexions ». La feuille liste **vos**
+- **Mes agents** (retiré du téléphone par le lot 1 : la création est dans Ostal Server, sur le Mac ; ce paragraphe décrit l'ancien écran, dont la route `/api/agents` reste) : bouton en bas de l'accueil, à côté de « Mes connexions ». La feuille liste **vos**
   agents d'IA (droits, appareils permis, expiration, dernier appel depuis le démarrage du serveur) avec
   « Révoquer », et « Ajouter un agent » (nom, durée, droits, appareils permis). Le jeton s'affiche
   **une seule fois**, avec les lignes à copier pour Claude Code et Cursor (Trousseau, variable
   d'environnement, `.mcp.json` : jamais le jeton lui-même) ; il disparaît quand on ferme la feuille.
   Elle dit si l'accès des agents est éteint sur le serveur, sans pouvoir l'allumer (c'est dans Ostal
-  Server › Réglages › Agents IA). La logique pure est dans `agents.js`. Voir
-  [Agents d'IA](agents-ia.md#créer-un-agent-app-web).
+  Server › Réglages › Agents IA). Le code de cet écran a été retiré de `agents.js`. Voir
+  [Agents d'IA](agents-ia.md#créer-un-agent-ostal-server).
 - **La maison ne répond pas** (remplacé par le lot 1 : ligne d'alerte, squelettes, « Plus de connexion à la maison ») : bandeau « La maison ne répond pas. » (`role="alert"`) avec la piste : à la maison, Mac éteint, en veille ou hors du Wi-Fi ; par
   Tailscale (`.ts.net`, 100.64.0.0/10), Mac en veille ou Tailscale inactif et « Réessayer » ; les cartes restent à 0,55 d'opacité avec « Dernières valeurs
   connues. Lu à HH:MM. » ; la pastille de mode passe en gris. Le texte vient de `api.js`

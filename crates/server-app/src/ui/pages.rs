@@ -171,6 +171,10 @@ impl App {
                 st.hub.as_ref().map(|h| &h.0),
             ) {
                 Some(agents_ui::Ask::Lists) => self.sheet = Some(Sheet::Protected),
+                Some(agents_ui::Ask::Create) => {
+                    self.agents.start_create(&st.data_dir);
+                    self.sheet = Some(Sheet::NewAgent);
+                }
                 Some(agents_ui::Ask::History) => {
                     self.go(Dest::page(Page::History));
                     self.journal.only_agents();
@@ -365,6 +369,22 @@ impl App {
             (Sheet::Protected, hub, Some(auth)) => {
                 self.agents
                     .lists_sheet(ctx, &st.data_dir, &auth, hub.as_ref())
+            }
+            (Sheet::NewAgent, hub, Some(auth)) => {
+                // L'adresse vient de ce que l'app sait déjà (Tailscale lu en local) : aucune
+                // connexion n'est ouverte pour la proposer.
+                let remote = match &self.web {
+                    tailscale::WebAccess::On { dns } => Some(dns.clone()),
+                    _ => None,
+                };
+                self.agents.create_sheet(
+                    ctx,
+                    &st.data_dir,
+                    &auth,
+                    hub.as_ref(),
+                    remote.as_deref(),
+                    st.url.as_deref(),
+                )
             }
             (Sheet::DemoAccess, ..) => self.demo_access_sheet(ctx, st) != sheet::Event::Open,
             _ => true,

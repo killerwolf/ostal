@@ -2354,7 +2354,7 @@ function renderSettingsRoot() {
   add(second, "account", "Compte", () => goPage("account"));
   second.appendChild(listRow({ id: "row-logout", label: "Se déconnecter", danger: true, chevron: false, onClick: confirmLogout }));
   const stack = make("div", "stack");
-  stack.append(first, second, make("p", "sheet-foot", "Agents d'IA, journal et plan : dans l'app de bureau."));
+  stack.append(first, second, make("p", "sheet-foot", "Agents IA et journal : dans Ostal Server, sur le Mac. Plan : à dessiner dans l'app de bureau."));
   body.replaceChildren(stack);
   refreshSettingsRoot();
 }

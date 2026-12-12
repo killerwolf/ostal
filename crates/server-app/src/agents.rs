@@ -8,17 +8,25 @@
 //! et révocations prennent effet à la requête suivante). Chaque geste écrit une ligne au journal
 //! d'audit, au nom de la fenêtre (« Ostal Server »).
 //!
+//! **La création d'un agent** (formulaire, jeton montré une seule fois, lignes de branchement) se
+//! fait ici aussi : la validation est celle de la route de l'app web (`ostal_server::agent_create`),
+//! sans copie. Le jeton n'existe qu'entre sa création et la fermeture de la feuille : il n'est ni
+//! écrit (le fichier ne garde que son empreinte), ni journalisé, ni dans un message d'erreur.
+//!
 //! **Ce qui ne se fait que d'ici** (ou en ligne de commande, c'est-à-dire devant le Mac du serveur) :
 //! l'interrupteur général, « Tout couper » et les deux listes. L'app web montre l'interrupteur,
 //! mais ne le change pas.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
+use ostal_server::agent_create;
 use ostal_server::audit::{Action, AuditLog, Entry, Who};
 use ostal_server::confirmations::Confirmations;
 use ostal_server::hub::Hub;
 use ostal_server::persistence::SERVER_DIR;
+use ostal_server::rights::Rights;
+use ostal_server::security::account::User;
 use ostal_server::security::agent_tokens::{self, AgentInfo, AgentStore, Scope};
 
 /// Le dossier `serveur/` d'un dossier de données.
@@ -353,6 +361,252 @@ pub fn save_lists(data_dir: &Path, never: &[u64], sensitive: &[u64]) -> Result<b
     Ok(changed)
 }
 
+// ---------------------------------------------------------------------------------------------
+// Créer un agent
+// ---------------------------------------------------------------------------------------------
+
+/// Les durées proposées (jours) et leur libellé.
+pub fn duration_label(days: u32) -> String {
+    match days {
+        365 => "1 an".into(),
+        d => format!("{d} jours"),
+    }
+}
+
+/// Le formulaire « Créer un agent ».
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewAgent {
+    /// L'identifiant du compte à qui l'agent appartiendra.
+    pub user_id: String,
+    pub label: String,
+    pub days: u32,
+    pub occupation: bool,
+    pub control: bool,
+    pub mode: bool,
+    pub devices: BTreeSet<u64>,
+}
+
+impl NewAgent {
+    /// Un formulaire vide ; le compte est présélectionné s'il n'y en a qu'un.
+    pub fn new(active: &[(String, String)]) -> Self {
+        NewAgent {
+            user_id: match active {
+                [(id, _)] => id.clone(),
+                _ => String::new(),
+            },
+            label: String::new(),
+            days: agent_create::DEFAULT,
+            occupation: false,
+            control: false,
+            mode: false,
+            devices: BTreeSet::new(),
+        }
+    }
+
+    /// Ce que le serveur validera : « lecture » toujours, « mode » suppose « occupation ».
+    pub fn request(&self) -> agent_create::Request {
+        let mut scopes = vec![Scope::Read];
+        if self.occupation || self.mode {
+            scopes.push(Scope::Occupation);
+        }
+        if self.control {
+            scopes.push(Scope::Control);
+        }
+        if self.mode {
+            scopes.push(Scope::Mode);
+        }
+        agent_create::Request {
+            label: self.label.clone(),
+            days: self.days,
+            scopes,
+            devices: if self.control {
+                self.devices.iter().map(u64::to_string).collect()
+            } else {
+                Vec::new()
+            },
+        }
+    }
+
+    /// Le bouton « Créer » est possible : un compte, un nom, et au moins un appareil si l'agent
+    /// commande. Les autres refus viennent du serveur, en toutes lettres.
+    pub fn ready(&self) -> bool {
+        !self.user_id.is_empty()
+            && !self.label.trim().is_empty()
+            && (!self.control || !self.devices.is_empty())
+    }
+}
+
+/// Un appareil qu'on peut permettre à un agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceChoice {
+    pub id: u64,
+    pub name: String,
+    /// Chaque commande attend l'accord d'une personne.
+    pub sensitive: bool,
+}
+
+/// Les appareils à cocher : ceux de la liste « jamais » n'y sont pas, ceux de la liste
+/// « sensible » le disent. Le second nombre : combien sont cachés parce qu'interdits.
+pub fn device_choices(
+    devices: &[(u64, String)],
+    never: &[u64],
+    sensitive: &[u64],
+) -> (Vec<DeviceChoice>, usize) {
+    let hidden = devices.iter().filter(|(id, _)| never.contains(id)).count();
+    let shown = devices
+        .iter()
+        .filter(|(id, _)| !never.contains(id))
+        .map(|(id, name)| DeviceChoice {
+            id: *id,
+            name: name.clone(),
+            sensitive: sensitive.contains(id),
+        })
+        .collect();
+    (shown, hidden)
+}
+
+/// Le jeton, le temps de l'afficher : jamais dans un `Debug`, donc jamais dans un journal ni dans
+/// un message d'erreur.
+#[derive(Clone)]
+pub struct Token(String);
+
+impl Token {
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Token {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Token(…)")
+    }
+}
+
+/// Un agent qui vient d'être créé.
+#[derive(Debug, Clone)]
+pub struct Created {
+    pub label: String,
+    pub owner: String,
+    pub token: Token,
+}
+
+/// Une phrase de refus : majuscule et point.
+fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    let mut out: String = chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default();
+    if !out.ends_with(['.', '!', '?']) {
+        out.push('.');
+    }
+    out
+}
+
+/// Crée l'agent : mêmes limites et mêmes refus que la route de l'app web (`agent_create`), un
+/// compte actif seulement, une ligne au journal (le compte, jamais le jeton).
+pub fn create_with(
+    data_dir: &Path,
+    form: &NewAgent,
+    active: &[(String, String)],
+    rights: &Rights,
+    commandable: &[u64],
+    store: &AgentStore,
+) -> Result<Created, String> {
+    let Some((user_id, owner)) = active.iter().find(|(id, _)| *id == form.user_id) else {
+        return Err("Choisissez le compte à qui l'agent appartient.".into());
+    };
+    let plan = agent_create::plan(&form.request(), user_id, rights, commandable, store)
+        .map_err(|r| sentence(&r.text))?;
+    let (agent, token) =
+        agent_create::commit(&dir(data_dir), user_id, &plan).map_err(|r| sentence(&r.text))?;
+    record(
+        data_dir,
+        agent_create::audit_entry(&Who::server_app(), &agent, Some(owner)),
+    );
+    Ok(Created {
+        label: agent.label,
+        owner: owner.clone(),
+        token: Token(token),
+    })
+}
+
+/// Les comptes actifs : (identifiant, nom affiché).
+pub fn active_owners(users: &[User]) -> Vec<(String, String)> {
+    users
+        .iter()
+        .filter(|u| u.active)
+        .map(|u| (u.id.clone(), u.display_name.clone()))
+        .collect()
+}
+
+/// D'où vient l'adresse proposée : de ce que le serveur sait déjà (accès à distance, adresse du
+/// serveur), sans aucune connexion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Address {
+    /// « https://hôte » ou « https://hôte:port », sans `/mcp`.
+    pub origin: String,
+    /// Une phrase qui dit d'où elle vient et ce qu'il faut savoir.
+    pub note: String,
+    /// L'adresse est un exemple à remplacer.
+    pub placeholder: bool,
+}
+
+/// L'adresse du serveur MCP : celle de l'accès à distance (`https://<nom>.ts.net`, certificat
+/// valide) s'il est actif ; sinon l'adresse locale du serveur (certificat d'Ostal) ; sinon un
+/// exemple à remplacer.
+pub fn address(remote_dns: Option<&str>, local_url: Option<&str>) -> Address {
+    if let Some(dns) = remote_dns {
+        return Address {
+            origin: format!("https://{dns}"),
+            note: "Accès à distance actif : cette adresse marche depuis vos autres ordinateurs, avec un vrai certificat.".into(),
+            placeholder: false,
+        };
+    }
+    if let Some(url) = local_url {
+        return Address {
+            origin: url.trim_end_matches('/').to_string(),
+            note: "L'accès à distance n'est pas actif : cette adresse est celle de ce Mac, avec le certificat d'Ostal (auto-signé). Activez l'accès à distance (page Accès à distance) pour un agent sur un autre ordinateur.".into(),
+            placeholder: false,
+        };
+    }
+    Address {
+        origin: "https://<adresse>".into(),
+        note: "L'accès à distance n'est pas actif et le serveur ne donne pas d'adresse : remplacez <adresse> par celle où vous ouvrez l'app web.".into(),
+        placeholder: true,
+    }
+}
+
+/// Les lignes à copier pour brancher un client. **Aucune ne contient le jeton** : il se range dans
+/// le Trousseau du Mac de l'agent (la commande le demande au clavier : il ne passe ni par
+/// l'historique du shell ni par la liste des processus) et le client le lit dans une variable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Snippets {
+    pub keychain: String,
+    pub claude_code: String,
+    pub cursor: String,
+}
+
+pub fn snippets(origin: &str) -> Snippets {
+    let url = format!("{}/mcp", origin.trim_end_matches('/'));
+    let pretty = |v: serde_json::Value| serde_json::to_string_pretty(&v).unwrap_or_default();
+    Snippets {
+        keychain: "security add-generic-password -U -s ostal-agent -a \"$USER\" -w\nexport OSTAL_AGENT_TOKEN=\"$(security find-generic-password -s ostal-agent -w)\"".into(),
+        claude_code: pretty(serde_json::json!({"mcpServers": {"ostal": {
+            "type": "http", "url": url,
+            "headers": {"Authorization": "Bearer ${OSTAL_AGENT_TOKEN}"}}}})),
+        cursor: pretty(serde_json::json!({"mcpServers": {"ostal": {
+            "url": url,
+            "headers": {"Authorization": "Bearer ${env:OSTAL_AGENT_TOKEN}"}}}})),
+    }
+}
+
+/// Ce que dit la feuille quand l'interrupteur général est éteint.
+pub const SWITCH_OFF_ON_CREATE: &str = "L'accès des agents est inactif : cet agent sera créé, mais aucun agent ne peut se connecter tant que l'accès n'est pas actif.";
+
+/// Ce que dit la page quand il n'y a encore aucun agent.
+pub const EMPTY_PAGE: &str = "Aucun agent pour l'instant. « Créer un agent » donne à un outil d'IA (Claude Code, Cursor) un accès limité à la maison, avec un jeton affiché une seule fois.";
+
 /// La phrase d'un geste réussi.
 pub fn cut_notice(count: usize) -> String {
     match count {
@@ -593,5 +847,224 @@ mod tests {
             "Lecture, Changer le mode"
         );
         let _ = std::fs::remove_dir_all(data);
+    }
+
+    fn one_account() -> Vec<(String, String)> {
+        vec![("u1".to_string(), "Hamdi".to_string())]
+    }
+
+    fn form(active: &[(String, String)]) -> NewAgent {
+        NewAgent {
+            label: "Claude Code".into(),
+            ..NewAgent::new(active)
+        }
+    }
+
+    #[test]
+    fn the_account_is_preselected_only_when_there_is_one() {
+        assert_eq!(NewAgent::new(&one_account()).user_id, "u1");
+        let two = vec![("u1".into(), "A".into()), ("u2".into(), "B".into())];
+        assert_eq!(NewAgent::new(&two).user_id, "");
+        assert_eq!(NewAgent::new(&[]).user_id, "");
+        let f = NewAgent::new(&one_account());
+        assert_eq!(f.days, 90);
+        assert!(!f.ready());
+        assert!(form(&one_account()).ready());
+        // Un agent qui commande sans appareil n'est pas prêt.
+        assert!(!NewAgent {
+            control: true,
+            ..form(&one_account())
+        }
+        .ready());
+        assert_eq!(duration_label(7), "7 jours");
+        assert_eq!(duration_label(365), "1 an");
+    }
+
+    #[test]
+    fn the_request_always_reads_and_mode_implies_occupation() {
+        let f = form(&one_account());
+        assert_eq!(f.request().scopes, vec![Scope::Read]);
+        let f2 = NewAgent {
+            mode: true,
+            ..f.clone()
+        };
+        assert_eq!(
+            f2.request().scopes,
+            vec![Scope::Read, Scope::Occupation, Scope::Mode]
+        );
+        // Les appareils cochés puis « commandes » décoché : ils ne partent pas.
+        let f3 = NewAgent {
+            devices: [5, 3].into_iter().collect(),
+            ..f
+        };
+        assert!(f3.request().devices.is_empty());
+        let f4 = NewAgent {
+            control: true,
+            ..f3
+        };
+        assert_eq!(f4.request().devices, vec!["3", "5"]);
+    }
+
+    #[test]
+    fn device_choices_hide_never_and_mark_sensitive() {
+        let devices = vec![
+            (1, "Lampe".to_string()),
+            (2, "Congélateur".to_string()),
+            (3, "Porte de garage".to_string()),
+        ];
+        let (shown, hidden) = device_choices(&devices, &[2], &[3]);
+        assert_eq!(hidden, 1);
+        assert_eq!(shown.len(), 2);
+        assert!(shown.iter().all(|c| c.id != 2));
+        assert!(!shown[0].sensitive && shown[1].sensitive);
+    }
+
+    #[test]
+    fn creating_an_agent_writes_the_file_and_a_journal_line_without_the_token() {
+        let data = temp("create");
+        let d = dir(&data);
+        agent_tokens::set_lists(&d, &[2], &[3]).unwrap();
+        let store = AgentStore::open(&d);
+        let rights = Rights::new();
+        let active = one_account();
+        let f = NewAgent {
+            control: true,
+            devices: [1, 3].into_iter().collect(),
+            days: 30,
+            ..form(&active)
+        };
+        let made = create_with(&data, &f, &active, &rights, &[1, 2, 3], &store).unwrap();
+        assert_eq!(made.label, "Claude Code");
+        assert_eq!(made.owner, "Hamdi");
+        let token = made.token.expose().to_string();
+        assert!(token.starts_with(agent_tokens::PREFIX));
+        // Le jeton ne sort ni d'un Debug, ni du fichier, ni du journal.
+        assert!(!format!("{made:?}").contains(&token));
+        let file = std::fs::read_to_string(d.join(agent_tokens::FILE)).unwrap();
+        assert!(!file.contains(&token));
+        let lines = log_lines(&data);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].action, Action::AgentCreated);
+        assert_eq!(lines[0].target.as_deref(), Some("Claude Code"));
+        assert_eq!(lines[0].detail.as_deref(), Some("Hamdi"));
+        assert!(lines[0]
+            .connection
+            .as_ref()
+            .is_some_and(|c| c.kind == "server"));
+        assert!(!format!("{lines:?}").contains(&token));
+        let stored = AgentStore::open(&d).all_agents();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].devices, vec!["1", "3"]);
+        assert_eq!(
+            stored[0].expires.round() - stored[0].created.round(),
+            30.0 * 86_400.0
+        );
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
+    fn refusals_are_sentences_and_write_nothing() {
+        let data = temp("refuse");
+        let d = dir(&data);
+        let store = AgentStore::open(&d);
+        let rights = Rights::new();
+        let active = one_account();
+        let ask =
+            |f: &NewAgent, known: &[u64]| create_with(&data, f, &active, &rights, known, &store);
+        // Un compte désactivé ou absent.
+        let e = ask(
+            &NewAgent {
+                user_id: "zz".into(),
+                ..form(&active)
+            },
+            &[],
+        )
+        .unwrap_err();
+        assert!(e.starts_with("Choisissez le compte"), "{e}");
+        // Un nom trop long, une durée hors limites.
+        let long = NewAgent {
+            label: "x".repeat(49),
+            ..form(&active)
+        };
+        assert!(ask(&long, &[]).unwrap_err().ends_with('.'));
+        let days = NewAgent {
+            days: 400,
+            ..form(&active)
+        };
+        assert!(ask(&days, &[]).unwrap_err().contains("la durée") || ask(&days, &[]).is_err());
+        // Commander sans avoir classé les appareils.
+        let control = NewAgent {
+            control: true,
+            devices: [1].into_iter().collect(),
+            ..form(&active)
+        };
+        assert!(ask(&control, &[1])
+            .unwrap_err()
+            .contains("classé les appareils"));
+        // Un compte qui n'a pas le droit de commander.
+        agent_tokens::set_lists(&d, &[], &[9]).unwrap();
+        rights.deny(ostal_server::rights::Capability::ControlDevices);
+        assert!(ask(&control, &[1])
+            .unwrap_err()
+            .contains("pas le droit de commander"));
+        rights.allow_all();
+        assert!(AgentStore::open(&d).all_agents().is_empty());
+        assert!(log_lines(&data).is_empty());
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
+    fn only_active_accounts_can_own_an_agent() {
+        use ostal_server::security::account::Role;
+        let user = |id: &str, active| User {
+            id: id.into(),
+            username: id.into(),
+            display_name: id.to_uppercase(),
+            role: Role::Admin,
+            active,
+            created: 0.0,
+            session_epoch: 0,
+        };
+        let owners = active_owners(&[user("a", true), user("b", false)]);
+        assert_eq!(owners, vec![("a".to_string(), "A".to_string())]);
+    }
+
+    #[test]
+    fn the_address_comes_from_what_the_server_knows_and_says_so() {
+        let remote = address(
+            Some("maison.tail1234.ts.net"),
+            Some("https://mac.local:8443/"),
+        );
+        assert_eq!(remote.origin, "https://maison.tail1234.ts.net");
+        assert!(!remote.placeholder);
+        let local = address(None, Some("https://mac.local:8443/"));
+        assert_eq!(local.origin, "https://mac.local:8443");
+        assert!(local.note.contains("pas actif"));
+        let none = address(None, None);
+        assert!(none.placeholder && none.note.contains("remplacez <adresse>"));
+    }
+
+    #[test]
+    fn the_connection_lines_never_contain_the_token() {
+        let s = snippets("https://maison.tail1234.ts.net/");
+        assert!(s
+            .claude_code
+            .contains("\"url\": \"https://maison.tail1234.ts.net/mcp\""));
+        assert!(s.claude_code.contains("Bearer ${OSTAL_AGENT_TOKEN}"));
+        assert!(s.cursor.contains("Bearer ${env:OSTAL_AGENT_TOKEN}"));
+        assert!(s.keychain.contains("security add-generic-password"));
+        for text in [&s.claude_code, &s.cursor, &s.keychain] {
+            assert!(!text.contains(agent_tokens::PREFIX));
+        }
+        assert!(serde_json::from_str::<serde_json::Value>(&s.claude_code).is_ok());
+    }
+
+    #[test]
+    fn the_texts_send_people_to_ostal_server_on_the_mac() {
+        assert!(EMPTY_PAGE.contains("Créer un agent"));
+        assert!(SWITCH_OFF_ON_CREATE.contains("inactif"));
+        for text in [EMPTY_PAGE, SWITCH_OFF_ON_CREATE] {
+            assert!(!text.contains("app web") && !text.contains("Mes agents"));
+        }
     }
 }
