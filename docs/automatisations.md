@@ -48,12 +48,24 @@ Les textes des notifications et des webhooks acceptent :
 | `{regle}` | nom de la règle |
 | `{description}` | pour une détection : la phrase qui décrit l'événement (voir [Descriptions](descriptions.md)) ; vide sans description |
 | `{niveau}` | pour une détection : `normal`, `suspect` ou `critique` ; vide sans description |
+| `{qui}` | pour une détection : les noms des personnes vues, séparés par des virgules (« Anna », « Hamdi, Inconnu ») ; « Inconnu » sans visage reconnu (voir [Reconnaissance des visages](reconnaissance-visages.md)) |
 | `{source}` | pour « Quand le mode devient… » : d'où vient le changement (« raccourci iPhone », « app web », « app de bureau », « fenêtre du serveur », « automatisation « Nuit à 23 h » », « autre ») ; vide sinon |
 
 Une règle dont le texte emploie `{description}` ou `{niveau}` **attend la description** de l'événement
 (à la fin du passage, ou dès la première description si « Décrire dès l'ouverture » est coché) avant de
 partir ; sans description (fonction désactivée, plafond atteint, erreur), elle part avec ces variables
 vides. Voir [Descriptions](descriptions.md).
+
+**Visages.** Le déclencheur « une caméra détecte… » a un filtre **« de »** : n'importe qui (par défaut),
+**quelqu'un d'inconnu** (un visage non reconnu, ou aucun visage exploitable : dans le doute, la règle part),
+**quelqu'un de la maison** (au moins un visage, tous reconnus) ou **une personne précise** (un compte qui a
+donné son accord). Une règle qui **filtre sur les visages** ou dont le texte emploie `{qui}` **attend la fin du
+passage et le résultat de la reconnaissance** (5 secondes au plus après la fin) avant de partir : elle part
+donc **plus tard** que les autres règles de détection, qui, elles, partent toujours à l'ouverture. Si la
+reconnaissance est éteinte ou sans moteur, rien n'attend : la règle est évaluée tout de suite, sans visage
+(« quelqu'un d'inconnu » part, « quelqu'un de la maison » non). Une règle qui emploie aussi `{description}`
+attend les deux. Le filtre se règle dans l'éditeur de règles de l'app de bureau (il n'y a pas d'éditeur de
+règles dans l'app web).
 
 ## Webhooks
 

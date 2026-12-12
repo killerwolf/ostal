@@ -2,7 +2,7 @@
 
 [← Retour au README](../README.md) · [Détection](detection.md) · [Présence](comptes-presence.md) · [Notifications](notifications.md) · [Automatisations](automatisations.md) · [Données](donnees.md)
 
-**Statut : lots 1 (moteur), 2 (serveur), 3 (app web) et 4 (app de bureau et Ostal Server) faits ; le moteur n'a pas encore vu de vrai visage en production.** Cible : version 2.2 (après la 2.1.0). Rédigée le
+**Statut : lots 1 (moteur), 2 (serveur), 3 (app web), 4 (app de bureau et Ostal Server) et 5 (alertes et automatisations) faits ; le moteur n'a pas encore vu de vrai visage en production.** Cible : version 2.2 (après la 2.1.0). Rédigée le
 9/12/2026 à partir de la discussion avec Hamdi.
 
 ### Ce qui est fait (lot 2, branche `claude/visages-serveur`)
@@ -75,13 +75,31 @@
   `web-mock` est en HTTP) et Ostal Server ne se lance pas ici (port 8443, vraies données) : les deux écrans
   n'ont jamais été vus dessinés.
 
+### Lot 5 : alertes, notifications et automatisations
+
+- **Quand part quoi** : le message web push d'un passage part à la fin du passage ; la reconnaissance se
+  fait juste après, dans un fil à part. Le message **attend donc ses résultats, 5 secondes au plus**
+  (`Faces::is_awaiting`, `Push::detection_closed_with` / `detection_faces_ready`, comme il attend déjà la
+  description) ; passé le délai, il part **sans nom**. Reconnaissance éteinte ou sans moteur : aucune
+  attente, aucun changement. Les règles de détection partent à l'ouverture du passage : **seules** celles
+  qui filtrent sur les visages ou emploient `{qui}` attendent la fin du passage (plafond existant, comme
+  `{description}`).
+- **Règle par défaut** : en Présent et Nuit, pas de notification si toutes les personnes vues sont
+  reconnues, pour les appareils qui ont gardé la case « Ne pas me prévenir pour les gens de la maison » (par
+  appareil abonné, `PushCategories.skip_house`, cochée par défaut, app web seulement : Réglages ›
+  Notifications). En Absent et Vacances, la notification part toujours, avec le nom (« Personne · Anna ·
+  Entrée »). Inconnu, aucun visage exploitable, délai dépassé : comme avant.
+- **Automatisations** : filtre « de » du déclencheur de détection (`faces` : inconnu, maison, personne
+  précise) et variable `{qui}`, réglés dans l'éditeur de règles de l'app de bureau.
+- **Jamais envoyé à Anthropic** : seule l'image part pour la description ; un essai le vérifie avec un nom
+  de compte reconnaissable.
+- Pas de page Notifications dans l'app de bureau (elle n'en a pas) ; pas d'éditeur de règles dans l'app web.
+
 ### Ce qui reste
 
 - **Essayer le moteur sur de vrais visages** et **choisir les seuils** avec `faces-essai` sur de
   vraies captures (lot 1) : la netteté et les seuils 0,40 / 0,55 ne sont pas étalonnés.
 - Voir les deux écrans du lot 4 dessinés (captures sur le Mac).
-- **Notifications, automatisations, `{qui}`** (lot 5) : rien n'est fait, une notification part
-  toujours comme avant.
 - Présence par la caméra et signatures « nuit » séparées (lot 6), contacts sans compte.
 
 ## Le but

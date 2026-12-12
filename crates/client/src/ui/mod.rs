@@ -3210,6 +3210,8 @@ impl eframe::App for MatterApp {
                         .iter()
                         .map(|c| (c.id, c.name.clone()))
                         .collect();
+                    self.faces_view.sync(ui.ctx(), self.model.faces_epoch);
+                    self.rules.people = self.faces_view.people();
                     if let rules::RulesAction::Test(id) =
                         self.rules
                             .show(ui, &self.model.devices, &self.model.rule_runs)

@@ -2534,7 +2534,12 @@ function renderPush() {
     for (const c of push.CATEGORIES) {
       list.appendChild(checkRow(c.label, mine.categories[c.id] !== false, (on) => pushAction(() => api.request("PUT", `/api/push/subscriptions/${mine.id}`, { categories: { ...mine.categories, [c.id]: on } })), { disabled: pushUi.busy }));
     }
+    // Visages : seulement quand les détections sont voulues (sinon rien à éviter).
+    if (mine.categories.detections !== false) {
+      list.appendChild(checkRow(push.HOUSE_SKIP.label, push.houseSkipOn(mine.categories), (on) => pushAction(() => api.request("PUT", `/api/push/subscriptions/${mine.id}`, { categories: { ...mine.categories, skip_house: on } })), { disabled: pushUi.busy }));
+    }
     what.appendChild(list);
+    if (mine.categories.detections !== false) note(what, push.HOUSE_SKIP.note);
     stack.appendChild(what);
     const test = make("button", "secondary", "Envoyer un essai");
     test.type = "button";

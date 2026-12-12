@@ -197,6 +197,22 @@ pub fn event_title(event: &DetectionEventView, names: &HashMap<String, String>) 
     ))
 }
 
+/// Le filtre « qui » d'un déclencheur de détection en mots : « quelqu'un d'inconnu », « quelqu'un de
+/// la maison », « Anna » (`name_of` rend le nom d'un compte ; inconnu : « une personne précise »).
+pub fn face_filter_text(
+    filter: &protocol::automation::FaceFilter,
+    name_of: &dyn Fn(&str) -> Option<String>,
+) -> String {
+    use protocol::automation::FaceFilter;
+    match filter {
+        FaceFilter::Unknown => "quelqu'un d'inconnu".to_string(),
+        FaceFilter::House => "quelqu'un de la maison".to_string(),
+        FaceFilter::Person { person } => {
+            name_of(person).unwrap_or_else(|| "une personne précise".to_string())
+        }
+    }
+}
+
 /// Les boutons de correction d'un visage : « Ce n'est pas Anna » (visage nommé seulement) et « C'est… ».
 pub fn correction_labels(
     face: &FaceMatch,
@@ -401,6 +417,38 @@ mod tests {
             event_title(&event(&[(Some("zz"), 1.0)]), &n).as_deref(),
             Some("Personne · Quelqu'un"),
             "compte inconnu ou effacé"
+        );
+    }
+
+    #[test]
+    fn the_who_filter_of_a_rule_in_words() {
+        use protocol::automation::FaceFilter;
+        let name = |id: &str| (id == "u2").then(|| "Anna".to_string());
+        assert_eq!(
+            face_filter_text(&FaceFilter::Unknown, &name),
+            "quelqu'un d'inconnu"
+        );
+        assert_eq!(
+            face_filter_text(&FaceFilter::House, &name),
+            "quelqu'un de la maison"
+        );
+        assert_eq!(
+            face_filter_text(
+                &FaceFilter::Person {
+                    person: "u2".into()
+                },
+                &name
+            ),
+            "Anna"
+        );
+        assert_eq!(
+            face_filter_text(
+                &FaceFilter::Person {
+                    person: "zz".into()
+                },
+                &name
+            ),
+            "une personne précise"
         );
     }
 

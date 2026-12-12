@@ -115,6 +115,19 @@ impl FacesView {
         view
     }
 
+    /// Les comptes qui ont donné leur accord (identifiant, nom), pour le filtre des règles.
+    pub fn people(&self) -> Vec<(String, String)> {
+        self.state()
+            .groups
+            .map(|g| {
+                g.consenting
+                    .into_iter()
+                    .map(|p| (p.person, p.display_name))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Le serveur sait-il reconnaître des visages (sinon rien n'est montré) ?
     pub fn available(&self) -> bool {
         let st = self.state();

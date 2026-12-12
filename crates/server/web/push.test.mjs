@@ -204,3 +204,15 @@ test("la valeur de « Notifications » dans Réglages : cet appareil abonné et 
   assert.equal(notificationsValue({ enabled: true }, false), "Inactives");
   assert.equal(notificationsValue({ enabled: false }, true), "Inactives", "le serveur est coupé : rien n'est envoyé");
 });
+
+test("« Ne pas me prévenir pour les gens de la maison » : coché par défaut, mots fixes", async () => {
+  const { HOUSE_SKIP, houseSkipOn } = await import("./push.js");
+  assert.equal(HOUSE_SKIP.id, "skip_house");
+  assert.equal(HOUSE_SKIP.label, "Ne pas me prévenir pour les gens de la maison");
+  assert.match(HOUSE_SKIP.note, /Présent et Nuit/);
+  assert.match(HOUSE_SKIP.note, /Absent et Vacances.*toujours/);
+  assert.equal(houseSkipOn({}), true, "absent : coché");
+  assert.equal(houseSkipOn(undefined), true);
+  assert.equal(houseSkipOn({ skip_house: true }), true);
+  assert.equal(houseSkipOn({ skip_house: false }), false);
+});

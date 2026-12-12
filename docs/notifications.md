@@ -38,6 +38,15 @@ Chaque appareil choisit ses catégories (toutes cochées au départ) :
 | **Appareil injoignable** | un appareil ne répond plus depuis **10 minutes** ; un message par panne | « Prise du four ne répond plus depuis 10 minutes. » |
 | **Demandes d'un agent d'IA à valider** | un [agent d'IA](agents-ia.md#les-confirmations-e3) demande une action sensible (changer le mode, commander un appareil sensible…) ; **seulement les appareils de la personne à qui appartient l'agent**, jamais ceux des autres ; urgence haute, valable 5 minutes (la durée de la demande) | « Demande à valider : « Claude Code » attend votre accord dans l'app Ostal. » **Rien de plus** : ni le mode demandé, ni l'appareil, car le texte s'affiche sur l'écran verrouillé et « Vacances » dit que la maison est vide. Le toucher ouvre l'accueil, où la carte « Demandes à valider » attend |
 
+- **Reconnaissance des visages** ([détails](reconnaissance-visages.md#alertes-et-notifications)) : quand elle
+  est allumée sur le Mac, le message d'un passage attend ses résultats, **5 secondes au plus** après la fin du
+  passage (rien ne change, aucun retard, si elle est éteinte ou sans moteur). Puis : en **Présent** et **Nuit**,
+  si **toutes** les personnes vues sont reconnues, l'appareil **ne reçoit pas** le message ; un inconnu, ou
+  aucun visage exploitable, ou un délai dépassé : il part comme avant (sans nom si les visages n'étaient pas
+  prêts). En **Absent** et **Vacances**, il part **toujours**, avec le nom dans le titre (« Personne · Anna ·
+  Entrée »). Le choix **« Ne pas me prévenir pour les gens de la maison »** (Réglages › Notifications, sous
+  « Me prévenir pour ») est **par appareil**, coché par défaut. Le nom reste dans la maison : il n'est jamais
+  envoyé à l'API d'Anthropic (seule l'image part, pour la description).
 - Pour une alerte plus fine (seulement en mode Absent, seulement la porte d'entrée…), décochez
   « Détections caméra » et faites une règle « Quand une détection… seulement si le mode est Absent →
   Notifier » : elle arrive par la catégorie « Règles ».

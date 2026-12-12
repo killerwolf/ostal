@@ -34,6 +34,9 @@ pub struct RulesView {
     /// Les caméras (identifiant, nom), pour le déclencheur « détection » : recopiées par la
     /// fenêtre avant chaque affichage.
     pub cameras: Vec<(u64, String)>,
+    /// Les comptes qui ont donné leur accord à la reconnaissance des visages (identifiant, nom),
+    /// pour le filtre « de … » du déclencheur « détection » : recopiés par la fenêtre.
+    pub people: Vec<(String, String)>,
     set: RuleSet,
     selected: Option<u64>,
     confirm_delete: bool,
@@ -371,6 +374,7 @@ fn default_trigger(kind: usize, devices: &BTreeMap<u64, Device>) -> Trigger {
         6 => Trigger::Detection {
             camera_id: None,
             classes: vec![protocol::wire::DetectedClass::Personne],
+            faces: None,
         },
         _ => Trigger::Time {
             hour: 7,
@@ -448,7 +452,11 @@ fn summary_with(rule: &Rule, devices: &BTreeMap<u64, Device>, cameras: &[(u64, S
         }
         Trigger::Time { hour, minute, .. } => format!("à {hour:02}:{minute:02}"),
         Trigger::Mode { to } => format!("le mode devient {}", to.label()),
-        Trigger::Detection { camera_id, classes } => {
+        Trigger::Detection {
+            camera_id,
+            classes,
+            faces,
+        } => {
             let camera = match camera_id {
                 None => "une caméra".to_string(),
                 Some(id) => cameras
@@ -456,7 +464,11 @@ fn summary_with(rule: &Rule, devices: &BTreeMap<u64, Device>, cameras: &[(u64, S
                     .find(|(c, _)| c == id)
                     .map_or_else(|| "?".to_string(), |(_, n)| n.clone()),
             };
-            format!("{camera} détecte {}", classes_text(classes))
+            let who = match faces {
+                None => String::new(),
+                Some(f) => format!(" ({})", ostal_client::faces::face_filter_text(f, &|_| None)),
+            };
+            format!("{camera} détecte {}{who}", classes_text(classes))
         }
     };
     let then: Vec<String> = rule
@@ -535,6 +547,7 @@ impl RulesView {
     pub fn new() -> Self {
         Self {
             cameras: Vec::new(),
+            people: Vec::new(),
             set: RuleSet::default(),
             selected: None,
             confirm_delete: false,
@@ -1091,7 +1104,11 @@ impl RulesView {
                     changed |= ui.toggle_value(&mut days[i], *d).changed();
                 }
             }
-            Trigger::Detection { camera_id, classes } => {
+            Trigger::Detection {
+                camera_id,
+                classes,
+                faces,
+            } => {
                 ui.label("Caméra");
                 let current = match camera_id {
                     None => "toutes".to_string(),
@@ -1126,6 +1143,47 @@ impl RulesView {
                 }
                 if classes.is_empty() {
                     ui.weak("(aucune case : n'importe quoi)");
+                }
+                // Qui : le filtre de la reconnaissance des visages.
+                ui.label("de");
+                let people = self.people.clone();
+                let name_of =
+                    |id: &str| people.iter().find(|(p, _)| p == id).map(|(_, n)| n.clone());
+                egui::ComboBox::from_id_salt(("t_who", rid))
+                    .selected_text(match faces {
+                        None => "n'importe qui".to_string(),
+                        Some(f) => ostal_client::faces::face_filter_text(f, &name_of),
+                    })
+                    .show_ui(ui, |ui| {
+                        changed |= ui.selectable_value(faces, None, "n'importe qui").changed();
+                        changed |= ui
+                            .selectable_value(
+                                faces,
+                                Some(protocol::automation::FaceFilter::Unknown),
+                                "quelqu'un d'inconnu",
+                            )
+                            .changed();
+                        changed |= ui
+                            .selectable_value(
+                                faces,
+                                Some(protocol::automation::FaceFilter::House),
+                                "quelqu'un de la maison",
+                            )
+                            .changed();
+                        for (id, name) in &people {
+                            changed |= ui
+                                .selectable_value(
+                                    faces,
+                                    Some(protocol::automation::FaceFilter::Person {
+                                        person: id.clone(),
+                                    }),
+                                    name.as_str(),
+                                )
+                                .changed();
+                        }
+                    });
+                if faces.is_some() {
+                    ui.weak("(la règle part à la fin du passage, quand les visages sont reconnus)");
                 }
             }
             Trigger::Mode { to } => {
@@ -1446,7 +1504,7 @@ impl RulesView {
                 ui.close();
             }
         });
-        ui.small("Variables dans les textes : {appareil}, {valeur}, {heure}, {regle} ; pour une détection aussi {description} et {niveau} (la règle attend alors la description) ; pour un changement de mode, {source} (raccourci iPhone, app web…).");
+        ui.small("Variables dans les textes : {appareil}, {valeur}, {heure}, {regle} ; pour une détection aussi {description} et {niveau} (la règle attend alors la description) et {qui} (les noms vus, « Anna », « Inconnu » ; la règle attend alors la fin du passage et la reconnaissance des visages : elle part plus tard que les autres) ; pour un changement de mode, {source} (raccourci iPhone, app web…).");
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.label("Pas plus d'une exécution toutes les");

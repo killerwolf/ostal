@@ -213,3 +213,14 @@ export const CATEGORIES = [
   { id: "agent_requests", label: "Demande d'un agent" },
   { id: "rules", label: "Automatismes « Notifier »" },
 ];
+
+/** « Ne pas me prévenir pour les gens de la maison » (reconnaissance des visages) : coché par défaut ;
+ *  il ne vaut qu'en Présent et Nuit, pour un passage où tous les visages vus sont reconnus. */
+export const HOUSE_SKIP = {
+  id: "skip_house",
+  label: "Ne pas me prévenir pour les gens de la maison",
+  note: "Seulement en Présent et Nuit, quand toutes les personnes vues sont reconnues. En Absent et Vacances, la maison vous prévient toujours, avec le nom.",
+};
+
+/** Le choix est-il actif pour cet appareil ? (absent d'un ancien serveur ou d'un ancien abonnement : oui) */
+export const houseSkipOn = (categories) => categories?.skip_house !== false;
