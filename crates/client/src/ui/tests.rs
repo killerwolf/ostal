@@ -2639,14 +2639,22 @@ fn changing_server_offers_to_go_back_to_it() {
 fn the_faces_screens_draw_and_name_the_events() {
     use ostal_client::net::faces::State;
     use protocol::wire::{
-        DetectedClass, DetectionEventView, FaceGroupView, FaceGroupsResponse, FaceMatch,
-        FacePersonView, FacesStatusView,
+        DetectedClass, DetectionEventView, FaceContactView, FaceGroupView, FaceGroupsResponse,
+        FaceMatch, FacePersonView, FacesStatusView,
+    };
+    let marie_person = || FacePersonView {
+        person: "c-0123456789abcdef".into(),
+        display_name: "Marie".into(),
+        count: 2,
+        thumbs: vec!["0123456789abcdef".into()],
+        contact: true,
     };
     let person = |id: &str, name: &str, count: usize| FacePersonView {
         person: id.into(),
         display_name: name.into(),
         count,
         thumbs: vec!["0123456789abcdef".into()],
+        contact: false,
     };
     let group = |id: &str, ignored: bool| FaceGroupView {
         id: id.into(),
@@ -2668,9 +2676,19 @@ fn the_faces_screens_draw_and_name_the_events() {
         }),
         groups: Some(FaceGroupsResponse {
             groups: vec![group("g1", false), group("g2", false), group("g3", true)],
-            people: vec![person("u1", "Hamdi", 9)],
-            consenting: vec![person("u1", "Hamdi", 9)],
+            people: vec![person("u1", "Hamdi", 9), marie_person()],
+            consenting: vec![person("u1", "Hamdi", 9), marie_person()],
             without_consent: vec![person("u3", "Léa", 0)],
+            contacts: vec![FaceContactView {
+                person: "c-0123456789abcdef".into(),
+                display_name: "Marie".into(),
+                agreed_by: "Hamdi".into(),
+                agreed_at: 1.0,
+                child: true,
+                counts_as_house: false,
+                count: 2,
+                thumbs: vec!["0123456789abcdef".into()],
+            }],
         }),
         loaded: true,
         ..State::default()
@@ -2695,10 +2713,12 @@ fn the_faces_screens_draw_and_name_the_events() {
             FaceMatch {
                 person: Some("u1".into()),
                 score: 0.7,
+                outside: false,
             },
             FaceMatch {
                 person: None,
                 score: 0.1,
+                outside: false,
             },
         ],
     };
@@ -2718,6 +2738,21 @@ fn the_faces_screens_draw_and_name_the_events() {
         });
         output.textures_delta.clear();
     }
+    // Le formulaire d'un contact sans compte se dessine, ouvert puis fermé par « Déconnexion ».
+    view.open_contact_form();
+    assert!(view.contact_form_open());
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        view.page(ui, 100.0, 0, &|_| None);
+    });
+    output.textures_delta.clear();
+    assert!(
+        view.names().contains_key("c-0123456789abcdef"),
+        "le nom du contact vient de la réponse du serveur"
+    );
+    assert!(view
+        .people()
+        .iter()
+        .any(|(id, name)| id == "c-0123456789abcdef" && name == "Marie"));
     // Un serveur sans visages : rien n'est montré, aucun bouton.
     let missing = faces::FacesView::with_state(State {
         loaded: true,
@@ -2727,5 +2762,5 @@ fn the_faces_screens_draw_and_name_the_events() {
     assert!(!missing.available());
     // Déconnexion : tout est oublié.
     view.clear();
-    assert!(!view.open && view.names().is_empty());
+    assert!(!view.open && view.names().is_empty() && !view.contact_form_open());
 }

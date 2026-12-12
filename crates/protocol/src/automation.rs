@@ -209,7 +209,8 @@ pub enum FaceFilter {
     /// Quelqu'un d'inconnu : un visage non reconnu, **ou aucun visage exploitable** (dans le doute,
     /// la règle part).
     Unknown,
-    /// Quelqu'un de la maison : au moins un visage, tous reconnus.
+    /// Quelqu'un de la maison : au moins un visage, tous reconnus et comptés comme gens de la maison
+    /// (un contact sans compte l'est, sauf si sa case « Compter comme gens de la maison » est décochée).
     House,
     /// Cette personne (l'identifiant de son compte) figure parmi les visages vus.
     Person { person: String },
@@ -219,7 +220,9 @@ impl FaceFilter {
     pub fn matches(&self, faces: &[crate::wire::FaceMatch]) -> bool {
         match self {
             FaceFilter::Unknown => faces.is_empty() || faces.iter().any(|f| f.person.is_none()),
-            FaceFilter::House => !faces.is_empty() && faces.iter().all(|f| f.person.is_some()),
+            FaceFilter::House => {
+                !faces.is_empty() && faces.iter().all(crate::wire::FaceMatch::is_house)
+            }
             FaceFilter::Person { person } => faces
                 .iter()
                 .any(|f| f.person.as_deref() == Some(person.as_str())),

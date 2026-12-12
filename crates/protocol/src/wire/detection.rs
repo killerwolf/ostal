@@ -235,6 +235,22 @@ pub struct FaceMatch {
     pub person: Option<String>,
     /// Similarité avec la meilleure signature connue (0 à 1).
     pub score: f32,
+    /// Reconnu, mais **pas compté parmi les gens de la maison** : un contact sans compte dont la case
+    /// « Compter comme gens de la maison » est décochée. Fixé quand le visage est reconnu (ou corrigé) ;
+    /// décocher la case plus tard ne change pas les passages déjà enregistrés.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub outside: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+impl FaceMatch {
+    /// Ce visage est-il celui d'une personne de la maison (reconnue, et comptée comme telle) ?
+    pub fn is_house(&self) -> bool {
+        self.person.is_some() && !self.outside
+    }
 }
 
 /// Les mots des niveaux de menace (`{niveau}` dans les textes des règles, affichage).
@@ -274,9 +290,10 @@ impl DetectionEventView {
         ))
     }
 
-    /// Au moins un visage, et tous reconnus.
+    /// Au moins un visage, et tous reconnus **comme gens de la maison** (un contact dont la case est
+    /// décochée n'en est pas).
     pub fn all_faces_known(&self) -> bool {
-        !self.faces.is_empty() && self.faces.iter().all(|f| f.person.is_some())
+        !self.faces.is_empty() && self.faces.iter().all(FaceMatch::is_house)
     }
 
     /// La classe principale (la plus sûre).

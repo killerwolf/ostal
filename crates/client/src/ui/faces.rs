@@ -15,8 +15,8 @@ use std::collections::HashMap;
 
 use eframe::egui::{self, RichText};
 use protocol::wire::{
-    DetectionEventView, FaceAssignRequest, FaceConsentRequest, FaceGroupView, FaceIgnoreRequest,
-    FaceMergeRequest,
+    DetectionEventView, FaceAssignRequest, FaceConsentRequest, FaceContactRequest,
+    FaceContactUpdate, FaceContactView, FaceGroupView, FaceIgnoreRequest, FaceMergeRequest,
 };
 
 use super::theme;
@@ -41,6 +41,32 @@ enum Confirm {
     },
     Forget,
     WithdrawConsent,
+    /// « Oublier ce contact » (identifiant, nom, nombre de photos).
+    ForgetContact {
+        person: String,
+        name: String,
+        photos: usize,
+    },
+}
+
+/// Le formulaire « Ajouter un contact sans compte ».
+#[derive(Debug, Clone)]
+struct ContactForm {
+    name: String,
+    agreed: bool,
+    child: bool,
+    house: bool,
+}
+
+impl ContactForm {
+    fn new() -> Self {
+        Self {
+            name: String::new(),
+            agreed: false,
+            child: false,
+            house: true,
+        }
+    }
 }
 
 pub struct FacesView {
@@ -52,6 +78,7 @@ pub struct FacesView {
     menu: Option<Menu>,
     confirm: Option<Confirm>,
     ignored_open: bool,
+    contact_form: Option<ContactForm>,
 }
 
 impl FacesView {
@@ -64,6 +91,7 @@ impl FacesView {
             menu: None,
             confirm: None,
             ignored_open: false,
+            contact_form: None,
         }
     }
 
@@ -75,6 +103,7 @@ impl FacesView {
         self.textures.clear();
         self.menu = None;
         self.confirm = None;
+        self.contact_form = None;
         self.open = false;
         self.last_epoch = u64::MAX;
     }
@@ -113,6 +142,18 @@ impl FacesView {
         view.feed = Some(feed);
         view.last_epoch = 0;
         view
+    }
+
+    /// Pour les essais : ouvre le formulaire d'ajout d'un contact.
+    #[cfg(test)]
+    pub(super) fn open_contact_form(&mut self) {
+        self.contact_form = Some(ContactForm::new());
+    }
+
+    /// Pour les essais : le formulaire d'ajout est-il ouvert ?
+    #[cfg(test)]
+    pub(super) fn contact_form_open(&self) -> bool {
+        self.contact_form.is_some()
     }
 
     /// Les comptes qui ont donné leur accord (identifiant, nom), pour le filtre des règles.
@@ -284,9 +325,17 @@ impl FacesView {
                         .iter()
                         .find(|x| x.person == person.person)
                         .unwrap_or(person);
+                    let contact = groups.contacts.iter().find(|c| c.person == person.person);
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(&person.display_name).strong());
+                        if contact.is_some() {
+                            ui.label(
+                                RichText::new(words::CONTACT_TAG)
+                                    .small()
+                                    .color(p.text_secondary),
+                            );
+                        }
                         ui.label(
                             RichText::new(words::photos_text(own.count)).color(p.text_secondary),
                         );
@@ -297,29 +346,125 @@ impl FacesView {
                                 .small()
                                 .color(p.text_secondary),
                         );
-                        continue;
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        for id in &own.thumbs {
-                            let hover = format!(
-                                "Ce n'est pas {} : retirer cette photo",
-                                person.display_name
-                            );
-                            if self.thumb(ui, st, id, 44.0, true, &hover) {
-                                self.confirm = Some(Confirm::NotThem {
-                                    signature: id.clone(),
-                                    name: person.display_name.clone(),
-                                });
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            for id in &own.thumbs {
+                                let hover = format!(
+                                    "Ce n'est pas {} : retirer cette photo",
+                                    person.display_name
+                                );
+                                if self.thumb(ui, st, id, 44.0, true, &hover) {
+                                    self.confirm = Some(Confirm::NotThem {
+                                        signature: id.clone(),
+                                        name: person.display_name.clone(),
+                                    });
+                                }
                             }
-                        }
-                    });
-                    ui.label(
-                        RichText::new("Touchez une photo qui n'est pas la bonne.")
-                            .small()
-                            .color(p.text_secondary),
-                    );
+                        });
+                        ui.label(
+                            RichText::new("Touchez une photo qui n'est pas la bonne.")
+                                .small()
+                                .color(p.text_secondary),
+                        );
+                    }
+                    if let Some(contact) = contact {
+                        self.contact_controls(ui, st, contact);
+                    }
                 }
+                ui.add_space(8.0);
+                self.contact_adder(ui, st);
             });
+    }
+
+    /// Sous un contact sans compte : qui a attesté son accord, la case « gens de la maison », l'oubli.
+    fn contact_controls(&mut self, ui: &mut egui::Ui, st: &State, contact: &FaceContactView) {
+        let p = *theme::palette(ui);
+        ui.label(
+            RichText::new(words::contact_line(contact))
+                .small()
+                .color(p.text_secondary),
+        );
+        let mut house = contact.counts_as_house;
+        ui.add_enabled_ui(!st.busy, |ui| {
+            ui.horizontal(|ui| {
+                if theme::toggle_switch(ui, &mut house, words::CONTACT_HOUSE).changed() {
+                    self.send(Request::json(
+                        "PUT",
+                        format!("/api/faces/contacts/{}", contact.person),
+                        &FaceContactUpdate {
+                            display_name: None,
+                            counts_as_house: Some(house),
+                        },
+                    ));
+                }
+                ui.label(words::CONTACT_HOUSE);
+            });
+        });
+        ui.label(
+            RichText::new(words::CONTACT_HOUSE_NOTE)
+                .small()
+                .color(p.text_secondary),
+        );
+        if ui
+            .add_enabled(!st.busy, egui::Button::new("Oublier ce contact"))
+            .clicked()
+        {
+            self.confirm = Some(Confirm::ForgetContact {
+                person: contact.person.clone(),
+                name: contact.display_name.clone(),
+                photos: contact.count,
+            });
+        }
+    }
+
+    /// « Ajouter un contact sans compte » : le bouton, puis le formulaire (nom, accord attesté, enfant,
+    /// case « gens de la maison »). Le bouton « Ajouter » reste grisé sans nom ni accord.
+    fn contact_adder(&mut self, ui: &mut egui::Ui, st: &State) {
+        let p = *theme::palette(ui);
+        let Some(form) = self.contact_form.as_mut() else {
+            if ui
+                .add_enabled(
+                    !st.busy,
+                    egui::Button::new("Ajouter un contact sans compte"),
+                )
+                .clicked()
+            {
+                self.contact_form = Some(ContactForm::new());
+            }
+            return;
+        };
+        ui.label(RichText::new("Nom (40 caractères au plus)").small());
+        ui.add(
+            egui::TextEdit::singleline(&mut form.name)
+                .char_limit(words::CONTACT_NAME_MAX)
+                .desired_width(f32::INFINITY),
+        );
+        ui.checkbox(&mut form.agreed, words::CONTACT_AGREED);
+        ui.checkbox(&mut form.child, words::CONTACT_CHILD);
+        ui.checkbox(&mut form.house, words::CONTACT_HOUSE);
+        for line in words::CONTACT_TEXT {
+            ui.label(RichText::new(line).small().color(p.text_secondary));
+        }
+        let ready = words::contact_form_ready(&form.name, form.agreed);
+        let body = FaceContactRequest {
+            display_name: form.name.trim().to_string(),
+            agreed: form.agreed,
+            child: form.child,
+            counts_as_house: form.house,
+        };
+        let (mut add, mut cancel) = (false, false);
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(ready && !st.busy, |ui| {
+                add = theme::primary_button(ui, "Ajouter").clicked();
+            });
+            cancel = theme::secondary_button(ui, "Annuler").clicked();
+        });
+        if add && ready {
+            self.send(Request::json("POST", "/api/faces/contacts", &body));
+            self.contact_form = None;
+        } else if cancel {
+            self.contact_form = None;
+        }
     }
 
     fn groups_card(
@@ -521,6 +666,13 @@ impl FacesView {
                 "Retirer votre accord ? Votre visage est effacé en même temps : empreinte, vignettes et nom sur les anciens événements.".to_string(),
                 "Retirer et effacer".to_string(),
             ),
+            Confirm::ForgetContact { name, photos, .. } => (
+                format!(
+                    "Oublier {name} ? {} gardées sur le Mac de la maison sont effacées tout de suite, avec son nom, et ses anciens passages repassent à « Personne ». Cela ne peut pas être annulé.",
+                    words::photos_text(*photos)
+                ),
+                "Oublier ce contact".to_string(),
+            ),
         };
         ui.add_space(8.0);
         ui.colored_label(p.error, question);
@@ -538,6 +690,10 @@ impl FacesView {
                         "POST",
                         "/api/me/faces/consent",
                         &FaceConsentRequest { consent: false },
+                    )),
+                    Confirm::ForgetContact { person, .. } => self.send(Request::new(
+                        "DELETE",
+                        format!("/api/faces/contacts/{person}"),
                     )),
                 }
                 self.confirm = None;

@@ -25,6 +25,43 @@ pub const CONSENT_TEXT: [&str; 4] = [
     "Vous pouvez tout effacer quand vous voulez avec « Oublier mon visage » ; décocher la case l'efface aussi.",
 ];
 
+/// Les contacts sans compte (mêmes mots que l'app web).
+pub const CONTACT_TEXT: [&str; 3] = [
+    "Un contact sans compte (famille, aide à domicile…) est reconnu comme les gens de la maison, sans pouvoir se connecter.",
+    "Sa personne doit être d'accord : vous l'attestez en cochant la case, et votre nom est gardé avec. Pour un enfant, c'est un parent qui donne l'accord.",
+    "Ses photos et son nom restent sur le Mac de la maison ; « Oublier ce contact » efface tout, tout de suite. Un contact ne reçoit jamais de notification.",
+];
+pub const CONTACT_AGREED: &str = "La personne a donné son accord";
+pub const CONTACT_CHILD: &str = "C'est un enfant : un parent a donné son accord";
+pub const CONTACT_HOUSE: &str = "Compter comme gens de la maison";
+pub const CONTACT_HOUSE_NOTE: &str = "Coché : un passage où il est seul ne prévient pas en Présent ou Nuit, et « quelqu'un de la maison » le compte. Ne vaut que pour les passages suivants.";
+pub const CONTACT_TAG: &str = "sans compte";
+/// Longueur maximale du nom d'un contact (caractères).
+pub const CONTACT_NAME_MAX: usize = 40;
+
+/// « Accord attesté par Anna », « Accord attesté par Anna · enfant : accord d'un parent ».
+pub fn contact_line(contact: &protocol::wire::FaceContactView) -> String {
+    let by = if contact.agreed_by.is_empty() {
+        "?"
+    } else {
+        contact.agreed_by.as_str()
+    };
+    format!(
+        "Accord attesté par {by}{}",
+        if contact.child {
+            " · enfant : accord d'un parent"
+        } else {
+            ""
+        }
+    )
+}
+
+/// Le formulaire d'ajout est-il complet ? Un nom, et l'accord coché (jamais sans).
+pub fn contact_form_ready(name: &str, agreed: bool) -> bool {
+    let n = name.trim().chars().count();
+    agreed && (1..=CONTACT_NAME_MAX).contains(&n)
+}
+
 /// « Éteinte », « Moteur indisponible » ou « Active ».
 pub fn status_value(status: &FacesStatusView) -> &'static str {
     if !status.enabled {
@@ -119,13 +156,20 @@ pub struct MenuEntry {
     pub note: &'static str,
 }
 
-/// Les comptes qui ont accepté, puis les autres, grisés ; chaque série triée par nom.
+/// Les comptes (et contacts sans compte) qui ont accepté, puis les autres, grisés ; chaque série
+/// triée par nom.
 pub fn assign_menu(response: &FaceGroupsResponse) -> Vec<MenuEntry> {
     let entry = |p: &protocol::wire::FacePersonView, enabled: bool| MenuEntry {
         person: p.person.clone(),
         label: p.display_name.clone(),
         enabled,
-        note: if enabled { "" } else { NO_CONSENT },
+        note: if !enabled {
+            NO_CONSENT
+        } else if p.contact {
+            CONTACT_TAG
+        } else {
+            ""
+        },
     };
     let mut yes: Vec<MenuEntry> = response.consenting.iter().map(|p| entry(p, true)).collect();
     let mut no: Vec<MenuEntry> = response
@@ -256,6 +300,7 @@ mod tests {
             display_name: name.into(),
             count: 0,
             thumbs: Vec::new(),
+            contact: false,
         }
     }
 
@@ -278,6 +323,7 @@ mod tests {
                 .map(|(p, s)| FaceMatch {
                     person: p.map(str::to_string),
                     score: *s,
+                    outside: false,
                 })
                 .collect(),
         }
@@ -458,15 +504,67 @@ mod tests {
         let named = FaceMatch {
             person: Some("u2".into()),
             score: 0.5,
+            outside: false,
         };
         let unknown = FaceMatch {
             person: None,
             score: 0.1,
+            outside: false,
         };
         assert_eq!(
             correction_labels(&named, &n),
             (Some("Ce n'est pas Anna".to_string()), "C'est…")
         );
         assert_eq!(correction_labels(&unknown, &n), (None, "C'est…"));
+    }
+
+    #[test]
+    fn contacts_are_listed_in_the_menu_and_the_form_needs_the_agreement() {
+        let mut marie = person("c-0123456789abcdef", "Marie");
+        marie.contact = true;
+        let response = FaceGroupsResponse {
+            consenting: vec![person("u1", "Hamdi"), marie],
+            ..FaceGroupsResponse::default()
+        };
+        let menu: Vec<_> = assign_menu(&response)
+            .into_iter()
+            .map(|m| (m.label, m.enabled, m.note))
+            .collect();
+        assert_eq!(
+            menu,
+            [
+                ("Hamdi".to_string(), true, ""),
+                ("Marie".to_string(), true, "sans compte"),
+            ]
+        );
+        assert_eq!(
+            names_from(&response)
+                .get("c-0123456789abcdef")
+                .map(String::as_str),
+            Some("Marie")
+        );
+        assert!(contact_form_ready("Marie", true));
+        assert!(!contact_form_ready("Marie", false), "jamais sans l'accord");
+        assert!(!contact_form_ready("   ", true));
+        assert!(!contact_form_ready(&"x".repeat(41), true));
+        let view = protocol::wire::FaceContactView {
+            person: "c-0123456789abcdef".into(),
+            display_name: "Marie".into(),
+            agreed_by: "Anna".into(),
+            agreed_at: 1.0,
+            child: false,
+            counts_as_house: true,
+            count: 0,
+            thumbs: Vec::new(),
+        };
+        assert_eq!(contact_line(&view), "Accord attesté par Anna");
+        let child = protocol::wire::FaceContactView {
+            child: true,
+            ..view
+        };
+        assert_eq!(
+            contact_line(&child),
+            "Accord attesté par Anna · enfant : accord d'un parent"
+        );
     }
 }

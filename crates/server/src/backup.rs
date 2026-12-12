@@ -1828,6 +1828,10 @@ mod tests {
             ("vignettes/0123456789abcdef.jpg", b"VIGNETTE-FACTICE"),
             ("inconnus.json", br#"{"groups":["GROUPE-INCONNU-FACTICE"]}"#),
             ("consentements.json", br#"{"accounts":["aude0123"]}"#),
+            (
+                "contacts.json",
+                br#"{"contacts":[{"id":"c-0123456789abcdef","name":"CONTACT-SANS-COMPTE","agreed_by":"aude0123","agreed_at":1.0}]}"#,
+            ),
             ("reglages.json", br#"{"enabled":true}"#),
         ] {
             crate::security::write_secret(&faces.join(name), text).unwrap();
@@ -1843,6 +1847,8 @@ mod tests {
             "visages",
             "personnes",
             "consentements",
+            "CONTACT-SANS-COMPTE",
+            "contacts.json",
         ] {
             assert!(!text.contains(secret), "{secret}");
         }
@@ -1863,6 +1869,7 @@ mod tests {
         assert_eq!(mode(&after.join("personnes")), 0o700);
         assert_eq!(mode(&after.join("personnes").join("aude0123.bin")), 0o600);
         assert_eq!(mode(&after.join("inconnus.json")), 0o600);
+        assert_eq!(mode(&after.join("contacts.json")), 0o600);
         std::fs::remove_dir_all(base).unwrap();
     }
 

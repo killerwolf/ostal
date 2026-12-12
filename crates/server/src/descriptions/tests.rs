@@ -596,6 +596,7 @@ fn a_recognised_name_is_never_sent_to_the_anthropic_api() {
     event.faces = vec![protocol::wire::FaceMatch {
         person: Some("compte-anna-0123".into()),
         score: 0.8,
+        outside: false,
     }];
     f.hub
         .set_account_names(Arc::new(|_| Some("Anna Lachance".to_string())));

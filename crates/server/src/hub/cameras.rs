@@ -250,12 +250,14 @@ impl Hub {
         // Le message web push du passage, s'il attendait sa description (ticket n° 17).
         let clean = self.push_cleaner();
         let name_of = |id: &str| self.account_name(id);
+        let is_account = |id: &str| self.is_account(id);
         self.push().detection_described_with(
             event,
             &clean,
             &crate::push::DetectionCtx {
                 mode: self.mode(),
                 name_of: &name_of,
+                is_account: &is_account,
             },
         );
     }
@@ -279,12 +281,14 @@ impl Hub {
         });
         let clean = self.push_cleaner();
         let name_of = |id: &str| self.account_name(id);
+        let is_account = |id: &str| self.is_account(id);
         self.push().detection_faces_ready(
             event,
             &clean,
             &crate::push::DetectionCtx {
                 mode: self.mode(),
                 name_of: &name_of,
+                is_account: &is_account,
             },
         );
     }

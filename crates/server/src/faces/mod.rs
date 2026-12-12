@@ -22,7 +22,10 @@
 //! - **Dans le doute, alerte** : un visage de qualité insuffisante n'est pas compté ; un score sous
 //!   le seuil est « inconnu ».
 //! - **Rien dans les journaux** : ni signature, ni score, ni nom ; seulement des nombres de visages.
-//! - **Reste à faire** : notifications et règles (lot 5), écrans (lots 3 et 4).
+//! - **Pas de présence par la caméra** : la reconnaissance ne change jamais le mode ni la présence déclarée
+//!   (`follow_presence`, `apply_wifi_rule` et `others_at_home` ne la lisent pas) ; en Absent et Vacances, la
+//!   personne reconnue reçoit la question « Est-ce bien vous ? » (`push/`) et décide elle-même.
+//! - **Contacts sans compte** : voir `library.rs` (`Contact`), reconnus comme un compte, sans notification.
 
 pub mod engine;
 pub mod exif;
@@ -44,7 +47,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use anyhow::Result;
 
 use protocol::wire::{
-    DetectedClass, DetectionEventView, FaceGroupsResponse, FaceMatch, FacesStatusView,
+    DetectedClass, DetectionEventView, FaceContactView, FaceGroupsResponse, FaceMatch,
+    FacesStatusView,
 };
 
 use crate::hub::Hub;
@@ -307,6 +311,7 @@ impl Faces {
             unknown_groups: library.group_count(),
             my_consent: me.is_some_and(|m| library.has_consent(m)),
             my_signatures: me.map_or(0, |m| library.signature_count(m)),
+            me: me.unwrap_or_default().to_string(),
         }
     }
 
@@ -520,6 +525,7 @@ impl Faces {
                     {
                         Some(known) => known.score = known.score.max(score),
                         None => out.push(FaceMatch {
+                            outside: library.is_outside(&person),
                             person: Some(person),
                             score,
                         }),
@@ -532,6 +538,7 @@ impl Faces {
                     out.push(FaceMatch {
                         person: None,
                         score,
+                        outside: false,
                     });
                     let member = Member {
                         sig,
@@ -554,25 +561,75 @@ impl Faces {
     // Lecture
     // -----------------------------------------------------------------------
 
-    /// Les groupes d'inconnus, les personnes et les comptes qui ont donné leur accord.
+    /// Les groupes d'inconnus, les personnes, les comptes et les contacts qui ont donné leur accord.
     /// `names` : le nom affiché d'un compte actif (`None` : compte inconnu ou désactivé).
     pub fn groups(&self, names: &dyn Fn(&str) -> Option<String>) -> FaceGroupsResponse {
         let mut library = lock(&self.library);
         library.prune(now(), crate::detection::store::RETENTION.as_secs_f64());
+        let name_of = |library: &Library, p: &str| -> Option<String> {
+            library
+                .contact(p)
+                .map(|c| c.name.clone())
+                .or_else(|| names(p))
+        };
         FaceGroupsResponse {
             groups: library.groups_view(),
             people: library
                 .people()
                 .iter()
-                .map(|p| library.person_view(p, names(p).unwrap_or_else(|| p.clone())))
+                .map(|p| library.person_view(p, name_of(&library, p).unwrap_or_else(|| p.clone())))
                 .collect(),
             consenting: library
                 .consenting()
                 .iter()
-                .filter_map(|p| Some(library.person_view(p, names(p)?)))
+                .filter_map(|p| Some(library.person_view(p, name_of(&library, p)?)))
                 .collect(),
             without_consent: Vec::new(),
+            contacts: Self::contacts_of(&library, names),
         }
+    }
+
+    fn contacts_of(
+        library: &Library,
+        names: &dyn Fn(&str) -> Option<String>,
+    ) -> Vec<FaceContactView> {
+        library
+            .contacts()
+            .iter()
+            .map(|c| {
+                let view = library.person_view(&c.id, c.name.clone());
+                FaceContactView {
+                    person: c.id.clone(),
+                    display_name: c.name.clone(),
+                    agreed_by: names(&c.agreed_by).unwrap_or_else(|| "?".to_string()),
+                    agreed_at: c.agreed_at,
+                    child: c.child,
+                    counts_as_house: c.counts_as_house,
+                    count: view.count,
+                    thumbs: view.thumbs,
+                }
+            })
+            .collect()
+    }
+
+    /// La fiche d'un contact (`None` : inconnu).
+    pub fn contact_view(
+        &self,
+        id: &str,
+        names: &dyn Fn(&str) -> Option<String>,
+    ) -> Option<FaceContactView> {
+        Self::contacts_of(&lock(&self.library), names)
+            .into_iter()
+            .find(|c| c.person == id)
+    }
+
+    /// Le nom d'un contact sans compte (`None` : ce n'est pas un contact).
+    pub fn contact_name(&self, id: &str) -> Option<String> {
+        lock(&self.library).contact(id).map(|c| c.name.clone())
+    }
+
+    pub fn is_contact(&self, id: &str) -> bool {
+        lock(&self.library).is_contact(id)
     }
 
     /// La vignette d'une signature (JPEG).
@@ -600,6 +657,7 @@ impl Faces {
         event_id: &str,
         slot: usize,
         person: &str,
+        outside: bool,
     ) -> (Option<DetectionEventView>, Option<(usize, usize)>) {
         let mut removed = None;
         let event = hub.detection().store().edit_faces(event_id, |faces| {
@@ -615,7 +673,10 @@ impl Faces {
                     faces.remove(slot);
                     removed = Some((slot, if i > slot { i - 1 } else { i }));
                 }
-                None => faces[slot].person = Some(person.to_string()),
+                None => {
+                    faces[slot].person = Some(person.to_string());
+                    faces[slot].outside = outside;
+                }
             }
         });
         (event, removed)
@@ -636,7 +697,8 @@ impl Faces {
             if event_id.is_empty() {
                 continue;
             }
-            let (event, removed) = Self::relabel(hub, &event_id, slot, person);
+            let outside = library.is_outside(person);
+            let (event, removed) = Self::relabel(hub, &event_id, slot, person, outside);
             changed.extend(event);
             if let Some((gone, into)) = removed {
                 library.merge_slot(&event_id, gone, into);
@@ -706,6 +768,7 @@ impl Faces {
         person: Option<&str>,
     ) -> Option<DetectionEventView> {
         let mut removed = None;
+        let outside = person.is_some_and(|p| library.is_outside(p));
         let event = hub.detection().store().edit_faces(event_id, |faces| {
             if slot >= faces.len() {
                 return;
@@ -722,7 +785,10 @@ impl Faces {
                     faces.remove(slot);
                     removed = Some((slot, if i > slot { i - 1 } else { i }));
                 }
-                None => faces[slot].person = person.map(str::to_string),
+                None => {
+                    faces[slot].person = person.map(str::to_string);
+                    faces[slot].outside = outside;
+                }
             }
         });
         if let Some((gone, into)) = removed {
@@ -786,6 +852,55 @@ impl Faces {
         let mut library = lock(&self.library);
         let count = library.forget(person)?;
         let changed = hub.detection().store().strip_person(person);
+        for (event, removed) in &changed {
+            library.shift_slots(&event.id, removed);
+        }
+        drop(library);
+        let events: Vec<DetectionEventView> = changed.into_iter().map(|(e, _)| e).collect();
+        Self::publish(hub, &events);
+        Ok(count)
+    }
+
+    // -----------------------------------------------------------------------
+    // Contacts sans compte
+    // -----------------------------------------------------------------------
+
+    /// Ajoute un contact sans compte. `agreed_by` : le compte qui atteste « La personne a donné son
+    /// accord » (pour un enfant, l'accord d'un parent). Rend son identifiant.
+    pub fn add_contact(
+        &self,
+        hub: &Hub,
+        name: &str,
+        agreed_by: &str,
+        child: bool,
+        counts_as_house: bool,
+    ) -> Result<String, FacesError> {
+        let contact =
+            lock(&self.library).add_contact(name, agreed_by, child, counts_as_house, now())?;
+        hub.publish_faces_changed();
+        Ok(contact.id)
+    }
+
+    /// Renomme un contact ou change sa case « Compter comme gens de la maison » (ne vaut que pour
+    /// les passages suivants).
+    pub fn update_contact(
+        &self,
+        hub: &Hub,
+        id: &str,
+        name: Option<&str>,
+        counts_as_house: Option<bool>,
+    ) -> Result<(), FacesError> {
+        lock(&self.library).update_contact(id, name, counts_as_house)?;
+        hub.publish_faces_changed();
+        Ok(())
+    }
+
+    /// Oubli complet d'un contact : signatures, vignettes, fichier, accord, fiche, et son nom
+    /// disparaît des passages (ils repassent à « Personne »). Rend le nombre de signatures effacées.
+    pub fn forget_contact(&self, hub: &Hub, id: &str) -> Result<usize, FacesError> {
+        let mut library = lock(&self.library);
+        let count = library.forget_contact(id)?;
+        let changed = hub.detection().store().strip_person(id);
         for (event, removed) in &changed {
             library.shift_slots(&event.id, removed);
         }

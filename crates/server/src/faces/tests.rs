@@ -1052,3 +1052,338 @@ fn recognition_off_means_no_delay_at_all() {
     f.hub.push_detection_closed(&again);
     settle("la seconde notification", || service.count() == 2);
 }
+
+// ---------------------------------------------------------------------------
+// « Est-ce bien vous ? » : la reconnaissance n'agit jamais sur le mode ni sur la présence
+// ---------------------------------------------------------------------------
+
+/// Un faux service de push qui garde les messages, déchiffrés (clés de test publiques de la RFC 8291).
+#[derive(Default)]
+struct RecordingPush {
+    sent: Mutex<Vec<(String, protocol::wire::PushPayload)>>,
+}
+
+impl crate::push::transport::Transport for RecordingPush {
+    fn post(
+        &self,
+        request: &crate::push::transport::PushRequest,
+    ) -> Result<crate::push::transport::PushReply, crate::push::transport::SendError> {
+        use crate::push::tests::{d, decrypt, AUTH, UA_PRIVATE};
+        let plain = decrypt(UA_PRIVATE, &d(AUTH), &request.body).unwrap();
+        self.sent.lock().unwrap().push((
+            request.endpoint.clone(),
+            serde_json::from_slice(&plain).unwrap(),
+        ));
+        Ok(crate::push::transport::PushReply {
+            status: 201,
+            retry_after: None,
+        })
+    }
+}
+
+impl RecordingPush {
+    fn to(&self, endpoint: &str) -> Vec<protocol::wire::PushPayload> {
+        self.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(e, _)| e == endpoint)
+            .map(|(_, m)| m.clone())
+            .collect()
+    }
+}
+
+const APPLE: &str = "https://web.push.apple.com/QGuQyavXutnMH";
+const GOOGLE: &str = "https://fcm.googleapis.com/fcm/send/abc123";
+
+/// Deux téléphones, un par compte (Anna, Hamdi) ; les deux comptes sont actifs.
+fn two_people(tag: &str) -> (Fixture, Arc<RecordingPush>) {
+    let f = fixture(tag);
+    let service = Arc::new(RecordingPush::default());
+    f.hub.push().set_transport(service.clone());
+    for (owner, endpoint) in [(ANNA, APPLE), (HAMDI, GOOGLE)] {
+        f.hub
+            .push()
+            .subscribe_for(
+                owner,
+                protocol::wire::PushSubscribeRequest {
+                    endpoint: endpoint.into(),
+                    keys: protocol::wire::PushKeys {
+                        p256dh: "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4".into(),
+                        auth: "BTBZMqHH6r4Tts7J_aSIgg".into(),
+                    },
+                    label: "téléphone de test".into(),
+                    categories: None,
+                },
+                "",
+            )
+            .unwrap();
+    }
+    f.hub.set_account_names(Arc::new(|id| match id {
+        ANNA => Some("Anna".to_string()),
+        HAMDI => Some("Hamdi".to_string()),
+        _ => None,
+    }));
+    (f, service)
+}
+
+#[test]
+fn recognition_asks_the_person_but_never_moves_the_mode_or_the_presence() {
+    let (f, service) = two_people("ask-mode");
+    f.enable();
+    named_anna(&f);
+    f.hub
+        .set_mode(
+            protocol::mode::HomeMode::Absent,
+            protocol::mode::ModeSource::ServerApp,
+        )
+        .unwrap();
+    let presence_before = f.hub.declared_presence();
+    let saved = passage_ends(&f, 1, "7~1");
+    settle("la question", || !service.to(APPLE).is_empty());
+    settle("l'alerte d'Hamdi", || !service.to(GOOGLE).is_empty());
+    assert_eq!(service.to(APPLE).len(), 1);
+    assert_eq!(service.to(APPLE)[0].title, "Est-ce bien vous ? · Entrée");
+    assert_eq!(service.to(GOOGLE)[0].title, "Personne · Anna · Entrée");
+    // La reconnaissance seule ne change rien : ni le mode, ni ce que chacun a déclaré.
+    assert_eq!(f.hub.mode(), protocol::mode::HomeMode::Absent);
+    assert_eq!(f.hub.declared_presence(), presence_before);
+    assert!(
+        f.hub
+            .detection()
+            .store()
+            .get(&saved.id)
+            .is_some_and(|e| e.faces.iter().any(|m| m.person.as_deref() == Some(ANNA))),
+        "Anna est bien reconnue"
+    );
+    // Même une seconde reconnaissance, ou en Vacances : le mode reste celui qu'un humain a choisi.
+    f.hub
+        .set_mode(
+            protocol::mode::HomeMode::Vacances,
+            protocol::mode::ModeSource::ServerApp,
+        )
+        .unwrap();
+    passage_ends(&f, 2, "7~1");
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(f.hub.mode(), protocol::mode::HomeMode::Vacances);
+    assert_eq!(f.hub.declared_presence(), presence_before);
+}
+
+#[test]
+fn a_contact_is_named_in_the_alert_and_never_asked() {
+    let (f, service) = two_people("ask-contact");
+    f.enable();
+    let id = f
+        .faces()
+        .add_contact(&f.hub, "Marie", ANNA, false, true)
+        .unwrap();
+    let a = f.seen(1, "9");
+    f.faces()
+        .assign_group(&f.hub, &f.group_of(&a), &id)
+        .unwrap();
+    f.hub
+        .set_mode(
+            protocol::mode::HomeMode::Absent,
+            protocol::mode::ModeSource::ServerApp,
+        )
+        .unwrap();
+    passage_ends(&f, 2, "9~1");
+    settle("l'alerte à Anna", || !service.to(APPLE).is_empty());
+    settle("l'alerte à Hamdi", || !service.to(GOOGLE).is_empty());
+    for endpoint in [APPLE, GOOGLE] {
+        let messages = service.to(endpoint);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].title, "Personne · Marie · Entrée", "{endpoint}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Contacts sans compte
+// ---------------------------------------------------------------------------
+
+fn file_exists(f: &Fixture, name: &str) -> bool {
+    f.visages().join(name).exists()
+}
+
+#[test]
+fn a_contact_is_attested_recognised_and_forgotten_without_leaving_a_file_or_a_link() {
+    let f = fixture("contact");
+    f.enable();
+    f.consent(ANNA);
+    let id = f
+        .faces()
+        .add_contact(&f.hub, "Marie", ANNA, false, true)
+        .unwrap();
+    assert!(library::is_contact_id(&id), "{id}");
+    // Le registre garde qui atteste l'accord ; les comptes restent à part (pas son identifiant).
+    assert!(file_exists(&f, "contacts.json"));
+    let registry = std::fs::read_to_string(f.visages().join("contacts.json")).unwrap();
+    assert!(registry.contains(ANNA) && registry.contains("Marie"));
+    let consents = std::fs::read_to_string(f.visages().join("consentements.json")).unwrap();
+    assert!(
+        !consents.contains(&id),
+        "un contact n'est pas un compte consentant"
+    );
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(f.visages().join("contacts.json"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600);
+
+    // Un visage inconnu devient Marie : l'événement porte son identifiant, la fiche son nom.
+    let first = f.seen(1, "9");
+    f.faces()
+        .assign_group(&f.hub, &f.group_of(&first), &id)
+        .unwrap();
+    let store = f.hub.detection().store();
+    assert_eq!(
+        store.get(&first.id).unwrap().faces[0].person.as_deref(),
+        Some(id.as_str())
+    );
+    assert!(!store.get(&first.id).unwrap().faces[0].outside);
+    assert!(store.get(&first.id).unwrap().all_faces_known());
+    let again = f.seen(2, "9~1");
+    assert_eq!(
+        again.faces[0].person.as_deref(),
+        Some(id.as_str()),
+        "reconnue"
+    );
+    let view = f
+        .faces()
+        .groups(&|a| (a == ANNA).then(|| "Anna".to_string()));
+    assert_eq!(view.contacts.len(), 1);
+    assert_eq!(view.contacts[0].display_name, "Marie");
+    assert_eq!(view.contacts[0].agreed_by, "Anna");
+    assert!(view.contacts[0].counts_as_house && view.contacts[0].count >= 1);
+    let proposed = view.consenting.iter().find(|p| p.person == id).unwrap();
+    assert!(
+        proposed.contact,
+        "« C'est… » la propose, marquée sans compte"
+    );
+    assert_eq!(f.hub.account_name(&id), "Marie");
+    assert!(!f.hub.is_account(&id));
+
+    // Il survit à un redémarrage (relecture du dossier).
+    let reopened = Library::open(Some(&f.dir));
+    assert!(reopened.is_contact(&id) && reopened.has_consent(&id));
+    assert!(reopened.signature_count(&id) >= 1);
+
+    // Case décochée : les passages suivants ne comptent plus Marie comme gens de la maison.
+    f.faces()
+        .update_contact(&f.hub, &id, None, Some(false))
+        .unwrap();
+    let outside = f.seen(3, "9~1");
+    assert_eq!(outside.faces[0].person.as_deref(), Some(id.as_str()));
+    assert!(outside.faces[0].outside && !outside.all_faces_known());
+    assert!(!protocol::automation::FaceFilter::House.matches(&outside.faces));
+    assert!(
+        protocol::automation::FaceFilter::Person { person: id.clone() }.matches(&outside.faces)
+    );
+    // Les passages d'avant gardent ce qu'ils avaient.
+    assert!(store.get(&first.id).unwrap().all_faces_known());
+    // Une correction à la main prend la case du moment.
+    f.faces()
+        .correct_event_face(&f.hub, &first.id, 0, None)
+        .unwrap();
+    f.faces()
+        .correct_event_face(&f.hub, &first.id, 0, Some(&id))
+        .unwrap();
+    assert!(store.get(&first.id).unwrap().faces[0].outside);
+    f.faces()
+        .update_contact(&f.hub, &id, Some("Marie D."), Some(true))
+        .unwrap();
+    assert_eq!(f.hub.account_name(&id), "Marie D.");
+
+    // Oubli complet : aucun fichier, aucun lien, plus d'accord, plus de nom dans les passages.
+    assert!(f.files_in("personnes") == 1 && f.files_in("vignettes") >= 2);
+    let erased = f.faces().forget_contact(&f.hub, &id).unwrap();
+    assert!(erased >= 2);
+    assert_eq!(f.files_in("personnes"), 0);
+    assert_eq!(f.files_in("vignettes"), 0);
+    assert!(!file_exists(&f, "contacts.json"));
+    {
+        let lib = f.faces().library();
+        assert!(!lib.is_contact(&id) && !lib.has_consent(&id));
+        assert_eq!(lib.signature_count(&id), 0);
+        for event in [&first, &again, &outside] {
+            for slot in 0..2 {
+                assert!(lib.find_all_by_link(&event.id, slot).is_empty());
+            }
+        }
+        assert!(lib.all_sig_ids().is_empty());
+    }
+    for event in [&first, &again, &outside] {
+        assert!(
+            store.get(&event.id).unwrap().faces.is_empty(),
+            "le nom a disparu des passages"
+        );
+    }
+    let view = f.faces().groups(&|_| None);
+    assert!(view.contacts.is_empty() && view.people.is_empty());
+    assert!(view.consenting.iter().all(|p| p.person != id));
+    // Il n'existe plus : on ne peut ni le nommer, ni l'oublier deux fois.
+    assert!(matches!(
+        f.faces().forget_contact(&f.hub, &id),
+        Err(FacesError::NotFound)
+    ));
+    let next = f.seen(4, "9~2");
+    assert_eq!(next.faces[0].person, None, "redevenu inconnu");
+    assert!(matches!(
+        f.faces().assign_group(&f.hub, &f.group_of(&next), &id),
+        Err(FacesError::NoConsent)
+    ));
+}
+
+#[test]
+fn a_contact_needs_a_clean_name_a_valid_account_and_is_limited() {
+    let f = fixture("contact-names");
+    for bad in ["", "   ", &"x".repeat(41), "Ma\nrie"] {
+        assert!(
+            matches!(
+                f.faces().add_contact(&f.hub, bad, ANNA, false, true),
+                Err(FacesError::Invalid(_))
+            ),
+            "{bad:?}"
+        );
+    }
+    assert!(matches!(
+        f.faces()
+            .add_contact(&f.hub, "Marie", "../etc", false, true),
+        Err(FacesError::Invalid(_))
+    ));
+    assert!(!file_exists(&f, "contacts.json"), "rien d'écrit pour rien");
+    for n in 0..library::MAX_CONTACTS {
+        f.faces()
+            .add_contact(&f.hub, &format!("Contact {n}"), ANNA, n % 2 == 0, true)
+            .unwrap();
+    }
+    assert!(matches!(
+        f.faces()
+            .add_contact(&f.hub, "Un de trop", ANNA, false, true),
+        Err(FacesError::Invalid(_))
+    ));
+    // Un enfant est noté comme tel.
+    let view = f.faces().groups(&|_| None);
+    assert!(view.contacts.iter().any(|c| c.child) && view.contacts.iter().any(|c| !c.child));
+    // « Tout effacer » emporte aussi les contacts.
+    f.faces().erase_all(&f.hub).unwrap();
+    assert!(!file_exists(&f, "contacts.json"));
+    assert!(f.faces().groups(&|_| None).contacts.is_empty());
+}
+
+#[test]
+fn a_contact_file_with_bad_ids_is_ignored() {
+    let f = fixture("contact-bad");
+    f.faces()
+        .add_contact(&f.hub, "Marie", ANNA, false, true)
+        .unwrap();
+    let path = f.visages().join("contacts.json");
+    let text = std::fs::read_to_string(&path).unwrap();
+    // Un identifiant qui n'est pas celui d'un contact (ni sûr comme nom de fichier) n'est pas relu.
+    let id = f.faces().library().contacts()[0].id.clone();
+    std::fs::write(&path, text.replace(&id, "../../dehors")).unwrap();
+    let reopened = Library::open(Some(&f.dir));
+    assert!(reopened.contacts().is_empty());
+}

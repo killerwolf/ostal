@@ -185,6 +185,28 @@ fn gated() -> Vec<Gated> {
             Some(json!({"person": null})),
             ControlDevices,
         ),
+        // Les contacts sans compte : les créer, les modifier et les oublier demandent le même droit.
+        g(
+            "POST",
+            "/api/faces/contacts",
+            "/api/faces/contacts",
+            Some(json!({"display_name": "Marie", "agreed": true})),
+            ControlDevices,
+        ),
+        g(
+            "PUT",
+            "/api/faces/contacts/{id}",
+            "/api/faces/contacts/c-0123456789abcdef",
+            Some(json!({"counts_as_house": false})),
+            ControlDevices,
+        ),
+        g(
+            "DELETE",
+            "/api/faces/contacts/{id}",
+            "/api/faces/contacts/c-0123456789abcdef",
+            None,
+            ControlDevices,
+        ),
         g(
             "POST",
             "/api/faces/{signature}/assign",
@@ -338,6 +360,8 @@ fn gated_routes_in_source_form() -> BTreeSet<String> {
             "/api/push" => "wire::PUSH_PATH".to_string(),
             "/api/events/{id}" => "wire::EVENT_PATH".to_string(),
             "/api/events/{id}/faces/{slot}/assign" => "wire::FACES_EVENT_ASSIGN_PATH".to_string(),
+            "/api/faces/contacts" => "wire::FACES_CONTACTS_PATH".to_string(),
+            "/api/faces/contacts/{id}" => "wire::FACES_CONTACT_PATH".to_string(),
             other => other.to_string(),
         })
         .collect()

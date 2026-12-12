@@ -8,6 +8,7 @@
 //! | `vignettes/<signature>.jpg` | vignette 112 × 112 d'une signature gardée |
 //! | `inconnus.json` | groupes d'inconnus : signatures, événement d'origine, dates |
 //! | `consentements.json` | les comptes qui ont accepté d'être reconnus |
+//! | `contacts.json` | les contacts sans compte (famille, aide à domicile) : nom, qui atteste leur accord |
 //!
 //! - **Rien n'est créé tant que rien n'est écrit** : lire un dossier absent ne le crée pas.
 //! - **Aucun fichier orphelin** : une vignette part avec sa signature (groupe expiré, signature
@@ -43,6 +44,15 @@ const PEOPLE_DIR: &str = "personnes";
 const THUMBS_DIR: &str = "vignettes";
 const GROUPS_FILE: &str = "inconnus.json";
 const CONSENT_FILE: &str = "consentements.json";
+const CONTACTS_FILE: &str = "contacts.json";
+/// Les contacts sans compte portent un identifiant `c-` suivi de 16 chiffres hexadécimaux : il ne
+/// peut pas se confondre avec celui d'un compte (32 chiffres hexadécimaux) et reste un nom de
+/// fichier sûr ([`valid_account`]).
+const CONTACT_PREFIX: &str = "c-";
+/// Contacts sans compte gardés au plus.
+pub const MAX_CONTACTS: usize = 20;
+/// Longueur maximale du nom d'un contact (caractères).
+pub const CONTACT_NAME_MAX: usize = 40;
 const MAGIC: &[u8; 4] = b"OSF2";
 /// L'ancien format (sans lien vers l'événement), toujours relu.
 const MAGIC_V1: &[u8; 4] = b"OSF1";
@@ -60,6 +70,11 @@ pub fn valid_account(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Un identifiant de contact sans compte (`c-` et 16 chiffres hexadécimaux).
+pub fn is_contact_id(id: &str) -> bool {
+    id.strip_prefix(CONTACT_PREFIX).is_some_and(valid_id)
 }
 
 pub fn new_id() -> String {
@@ -122,13 +137,44 @@ struct ConsentFile {
     accounts: BTreeSet<String>,
 }
 
+/// Un contact sans compte : une personne que la maison reconnaît sans qu'elle ait de compte
+/// (famille, aide à domicile). Son accord est **attesté** par un compte de la maison (« La personne
+/// a donné son accord »), qui reste écrit ici ; pour un enfant, l'accord est celui d'un parent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Contact {
+    pub id: String,
+    pub name: String,
+    /// Le compte qui atteste l'accord.
+    pub agreed_by: String,
+    pub agreed_at: f64,
+    /// Un enfant : l'accord est celui d'un parent.
+    #[serde(default)]
+    pub child: bool,
+    /// Compte parmi les gens de la maison (notification et filtre « quelqu'un de la maison »).
+    #[serde(default = "yes")]
+    pub counts_as_house: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct ContactsFile {
+    #[serde(default)]
+    contacts: Vec<Contact>,
+}
+
 /// Le contenu de `serveur/visages/`, en mémoire et sur disque.
 pub struct Library {
     /// Le dossier de données (`None` en démonstration : rien n'est lu ni écrit).
     data_dir: Option<PathBuf>,
     people: BTreeMap<String, Vec<Sig>>,
     groups: Vec<Group>,
+    /// Les comptes qui ont accepté **et** les contacts (leur accord est attesté : ils sont aussi ici,
+    /// en mémoire seulement ; `consentements.json` ne garde que les comptes).
     consent: BTreeSet<String>,
+    contacts: BTreeMap<String, Contact>,
 }
 
 // ---------------------------------------------------------------------------
@@ -244,6 +290,7 @@ impl Library {
             people: BTreeMap::new(),
             groups: Vec::new(),
             consent: BTreeSet::new(),
+            contacts: BTreeMap::new(),
         };
         let Some(root) = lib.root() else { return lib };
         match crate::persistence::load_json::<GroupsFile>(&root.join(GROUPS_FILE)) {
@@ -263,10 +310,21 @@ impl Library {
                     .unwrap_or_default()
                     .accounts
                     .into_iter()
-                    .filter(|a| valid_account(a))
+                    .filter(|a| valid_account(a) && !is_contact_id(a))
                     .collect();
             }
             Err(_) => log::warn!("visages : {CONSENT_FILE} illisible, ignoré"),
+        }
+        match crate::persistence::load_json::<ContactsFile>(&root.join(CONTACTS_FILE)) {
+            Ok(file) => {
+                for contact in file.unwrap_or_default().contacts {
+                    if is_contact_id(&contact.id) && valid_account(&contact.agreed_by) {
+                        lib.consent.insert(contact.id.clone());
+                        lib.contacts.insert(contact.id.clone(), contact);
+                    }
+                }
+            }
+            Err(_) => log::warn!("visages : {CONTACTS_FILE} illisible, ignoré"),
         }
         if let Ok(entries) = std::fs::read_dir(root.join(PEOPLE_DIR)) {
             for path in entries.flatten().map(|e| e.path()) {
@@ -362,15 +420,35 @@ impl Library {
         let Some(root) = self.root() else {
             return Ok(());
         };
-        if self.consent.is_empty() {
+        let accounts: BTreeSet<String> = self
+            .consent
+            .iter()
+            .filter(|p| !self.contacts.contains_key(*p))
+            .cloned()
+            .collect();
+        if accounts.is_empty() {
             let _ = std::fs::remove_file(root.join(CONSENT_FILE));
             return Ok(());
         }
         if let Some(dir) = self.ensure(None)? {
+            crate::persistence::save_json(&dir.join(CONSENT_FILE), &ConsentFile { accounts })?;
+        }
+        Ok(())
+    }
+
+    fn persist_contacts(&self) -> Result<()> {
+        let Some(root) = self.root() else {
+            return Ok(());
+        };
+        if self.contacts.is_empty() {
+            let _ = std::fs::remove_file(root.join(CONTACTS_FILE));
+            return Ok(());
+        }
+        if let Some(dir) = self.ensure(None)? {
             crate::persistence::save_json(
-                &dir.join(CONSENT_FILE),
-                &ConsentFile {
-                    accounts: self.consent.clone(),
+                &dir.join(CONTACTS_FILE),
+                &ContactsFile {
+                    contacts: self.contacts.values().cloned().collect(),
                 },
             )?;
         }
@@ -410,6 +488,7 @@ impl Library {
         self.consent.contains(person)
     }
 
+    /// Les comptes (et contacts) dont l'accord est donné.
     pub fn consenting(&self) -> Vec<String> {
         self.consent.iter().cloned().collect()
     }
@@ -429,6 +508,115 @@ impl Library {
             self.persist_consent()?;
         }
         Ok(())
+    }
+
+    // --- Contacts sans compte -------------------------------------------------------------------
+
+    pub fn is_contact(&self, id: &str) -> bool {
+        self.contacts.contains_key(id)
+    }
+
+    pub fn contact(&self, id: &str) -> Option<&Contact> {
+        self.contacts.get(id)
+    }
+
+    pub fn contacts(&self) -> Vec<Contact> {
+        self.contacts.values().cloned().collect()
+    }
+
+    /// Ce visage reconnu ne compte pas parmi les gens de la maison (contact à la case décochée).
+    pub fn is_outside(&self, person: &str) -> bool {
+        self.contacts
+            .get(person)
+            .is_some_and(|c| !c.counts_as_house)
+    }
+
+    /// Un nom de contact acceptable : 1 à [`CONTACT_NAME_MAX`] caractères, sans caractère de
+    /// contrôle ni espace en bordure.
+    fn clean_name(name: &str) -> Result<String, FacesError> {
+        let name = name.trim();
+        if name.is_empty()
+            || name.chars().count() > CONTACT_NAME_MAX
+            || name.chars().any(char::is_control)
+        {
+            return Err(FacesError::Invalid("nom invalide (1 à 40 caractères)"));
+        }
+        Ok(name.to_string())
+    }
+
+    /// Enregistre un contact dont `agreed_by` (un compte de la maison) atteste l'accord. Son accord
+    /// compte comme un consentement : on peut le reconnaître tout de suite.
+    pub fn add_contact(
+        &mut self,
+        name: &str,
+        agreed_by: &str,
+        child: bool,
+        counts_as_house: bool,
+        now: f64,
+    ) -> Result<Contact, FacesError> {
+        let name = Self::clean_name(name)?;
+        if !valid_account(agreed_by) {
+            return Err(FacesError::Invalid("compte invalide"));
+        }
+        if self.contacts.len() >= MAX_CONTACTS {
+            return Err(FacesError::Invalid("trop de contacts"));
+        }
+        let id = loop {
+            let id = format!("{CONTACT_PREFIX}{}", new_id());
+            if !self.contacts.contains_key(&id) {
+                break id;
+            }
+        };
+        let contact = Contact {
+            id: id.clone(),
+            name,
+            agreed_by: agreed_by.to_string(),
+            agreed_at: now,
+            child,
+            counts_as_house,
+        };
+        self.contacts.insert(id.clone(), contact.clone());
+        self.consent.insert(id.clone());
+        if let Err(e) = self.persist_contacts() {
+            self.contacts.remove(&id);
+            self.consent.remove(&id);
+            return Err(e.into());
+        }
+        Ok(contact)
+    }
+
+    /// Change le nom et/ou la case « Compter comme gens de la maison » d'un contact.
+    pub fn update_contact(
+        &mut self,
+        id: &str,
+        name: Option<&str>,
+        counts_as_house: Option<bool>,
+    ) -> Result<Contact, FacesError> {
+        let name = name.map(Self::clean_name).transpose()?;
+        let contact = self.contacts.get_mut(id).ok_or(FacesError::NotFound)?;
+        if let Some(name) = name {
+            contact.name = name;
+        }
+        if let Some(counts) = counts_as_house {
+            contact.counts_as_house = counts;
+        }
+        let updated = contact.clone();
+        self.persist_contacts()?;
+        Ok(updated)
+    }
+
+    /// Oubli complet d'un contact : ses signatures, ses vignettes, son fichier, son accord et sa
+    /// fiche. Rend le nombre de signatures effacées. Les passages où il figure se corrigent à part
+    /// (`Faces::forget_contact`).
+    pub fn forget_contact(&mut self, id: &str) -> Result<usize, FacesError> {
+        if !self.contacts.contains_key(id) {
+            return Err(FacesError::NotFound);
+        }
+        let count = self.forget(id)?;
+        self.contacts.remove(id);
+        self.consent.remove(id);
+        self.persist_contacts()?;
+        Ok(count)
     }
 
     // --- Personnes ----------------------------------------------------------------------------
@@ -521,12 +709,14 @@ impl Library {
         self.people.clear();
         self.groups.clear();
         self.consent.clear();
+        self.contacts.clear();
         if let Some(root) = self.root() {
             for sub in [PEOPLE_DIR, THUMBS_DIR] {
                 let _ = std::fs::remove_dir_all(root.join(sub));
             }
             let _ = std::fs::remove_file(root.join(GROUPS_FILE));
             let _ = std::fs::remove_file(root.join(CONSENT_FILE));
+            let _ = std::fs::remove_file(root.join(CONTACTS_FILE));
         }
         Ok(count)
     }
@@ -925,6 +1115,7 @@ impl Library {
                 .take(PERSON_THUMBS_SHOWN)
                 .map(|s| s.id.clone())
                 .collect(),
+            contact: self.contacts.contains_key(person),
         }
     }
 

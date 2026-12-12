@@ -176,6 +176,7 @@ mod tests {
                 display_name: "Anna".into(),
                 count: 5,
                 thumbs: Vec::new(),
+                contact: false,
             }],
             groups: vec![FaceGroupView {
                 id: "g".into(),

@@ -98,7 +98,7 @@ impl Confirmation {
             ),
             Confirmation::EraseFaces { photos } => (
                 "Tout effacer ?".into(),
-                format!("Les empreintes et les vignettes ({}), les groupes d'inconnus et les accords donnés sont effacés tout de suite, et les anciens événements perdent le nom des gens. Cela ne se défait pas : chacun devra redonner son accord et la maison réapprendre.", crate::faces::stored_line(*photos).trim_end_matches('.')),
+                format!("Les empreintes et les vignettes ({}), les groupes d'inconnus, les accords donnés et les contacts sans compte sont effacés tout de suite, et les anciens événements perdent le nom des gens. Cela ne se défait pas : chacun devra redonner son accord (et les contacts être ajoutés de nouveau) et la maison réapprendre.", crate::faces::stored_line(*photos).trim_end_matches('.')),
                 "Tout effacer",
             ),
             Confirmation::EraseFacesOnOff { photos } => (

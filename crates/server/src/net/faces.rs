@@ -12,6 +12,9 @@
 //! | `POST /api/faces/{signature}/assign {person}` | corrige une vignette ; `person: null` la renvoie aux inconnus (droit « commandes ») |
 //! | `POST /api/events/{id}/faces/{rang}/assign {person}` | corrige le visage d'un événement (« C'est… », « Ce n'est pas lui ») : la signature d'où il vient change de fiche (droit « commandes ») |
 //! | `GET /api/faces/thumb/{id}` | la vignette, `image/jpeg` (même contrôle d'accès que les captures d'événement) |
+//! | `POST /api/faces/contacts {display_name, agreed, child, counts_as_house}` | ajoute un contact sans compte ; `agreed` doit être vrai (« La personne a donné son accord ») et le compte de la session l'atteste (droit « commandes ») |
+//! | `PUT /api/faces/contacts/{id} {display_name?, counts_as_house?}` | renomme, ou change la case « Compter comme gens de la maison » (droit « commandes ») |
+//! | `DELETE /api/faces/contacts/{id}` | oubli complet du contact : visage, fichiers, accord, fiche et nom des passages (droit « commandes ») |
 //! | `POST /api/me/faces/consent {consent}` | accepte (ou retire, ce qui efface aussi son visage) : **son** compte seulement |
 //! | `DELETE /api/me/faces` | « Oublier mon visage » : **son** compte seulement, toujours possible |
 //!
@@ -27,13 +30,14 @@ use axum::routing::{delete, get, post, put};
 use axum::{Extension, Json, Router};
 
 use protocol::wire::{
-    self, Accepted, ApiError, ErrorCode, FaceAssignRequest, FaceConsentRequest, FaceGroupsResponse,
-    FaceIgnoreRequest, FaceMergeRequest, FacesStatusView,
+    self, Accepted, ApiError, ErrorCode, FaceAssignRequest, FaceConsentRequest, FaceContactRequest,
+    FaceContactUpdate, FaceContactView, FaceGroupsResponse, FaceIgnoreRequest, FaceMergeRequest,
+    FacesStatusView,
 };
 
 use super::routes::{blocking, require, ApiErr, ApiJson};
 use super::AppState;
-use crate::faces::library::{valid_account, valid_id};
+use crate::faces::library::{is_contact_id, valid_account, valid_id};
 use crate::faces::FacesError;
 use crate::rights::Capability;
 use crate::security::sessions::SessionInfo;
@@ -53,6 +57,11 @@ pub fn router() -> Router<AppState> {
         .route(wire::FACES_THUMB_PATH, get(thumb))
         .route("/api/faces/{signature}/assign", post(assign_signature))
         .route(wire::FACES_EVENT_ASSIGN_PATH, post(assign_event_face))
+        .route(wire::FACES_CONTACTS_PATH, post(add_contact))
+        .route(
+            wire::FACES_CONTACT_PATH,
+            put(update_contact).delete(forget_contact),
+        )
         .route("/api/me/faces/consent", post(consent))
         .route("/api/me/faces", delete(forget_me))
 }
@@ -87,12 +96,13 @@ fn checked_id(id: &str) -> Result<String, ApiError> {
         .ok_or_else(|| bad("identifiant invalide"))
 }
 
-/// Le compte visé par un nom ou une correction : un compte actif de la maison.
+/// La personne visée par un nom ou une correction : un compte actif de la maison, ou un contact sans
+/// compte.
 fn active_account(state: &AppState, person: &str) -> Result<(), ApiError> {
     if !valid_account(person) {
         return Err(bad("compte invalide"));
     }
-    if state.auth.accounts.is_active(person) {
+    if state.auth.accounts.is_active(person) || state.hub.detection().faces().is_contact(person) {
         Ok(())
     } else {
         Err(ApiError::with_detail(ErrorCode::NotFound, "compte inconnu"))
@@ -138,6 +148,7 @@ async fn groups(State(state): State<AppState>) -> Result<Json<FaceGroupsResponse
                 display_name: u.display_name,
                 count: 0,
                 thumbs: Vec::new(),
+                contact: false,
             })
             .collect();
         Ok(view)
@@ -270,6 +281,105 @@ async fn thumb(State(state): State<AppState>, Path(id): Path<String>) -> Result<
         HeaderValue::from_static("private, no-store"),
     );
     Ok(response)
+}
+
+/// L'identifiant d'un contact, vérifié avant de toucher au disque.
+fn checked_contact(id: &str) -> Result<String, ApiError> {
+    is_contact_id(id)
+        .then(|| id.to_string())
+        .ok_or_else(|| bad("contact invalide"))
+}
+
+/// Le nom affiché d'un compte actif, pour les fiches des contacts (« attesté par Anna »).
+fn account_names(state: &AppState) -> impl Fn(&str) -> Option<String> + '_ {
+    |id: &str| {
+        state
+            .auth
+            .accounts
+            .is_active(id)
+            .then(|| state.auth.accounts.display_name(id))
+            .flatten()
+    }
+}
+
+/// `POST /api/faces/contacts` : un contact sans compte. Le compte de la session atteste son accord.
+async fn add_contact(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionInfo>,
+    ApiJson(request): ApiJson<FaceContactRequest>,
+) -> Result<(StatusCode, Json<FaceContactView>), ApiErr> {
+    require(&state, &session.user_id, Capability::ControlDevices)?;
+    if !request.agreed {
+        return Err(bad("l'accord de la personne est requis").into());
+    }
+    let (hub, st) = (state.hub.clone(), state.clone());
+    let me = session.user_id;
+    let view = blocking(move || {
+        let faces = hub.detection().faces();
+        let id = faces
+            .add_contact(
+                &hub,
+                &request.display_name,
+                &me,
+                request.child,
+                request.counts_as_house,
+            )
+            .map_err(failed)?;
+        faces
+            .contact_view(&id, &account_names(&st))
+            .ok_or_else(|| ApiError::new(ErrorCode::Internal))
+    })
+    .await?;
+    Ok((StatusCode::CREATED, Json(view)))
+}
+
+/// `PUT /api/faces/contacts/{id}` : le nom, ou la case « Compter comme gens de la maison » (elle ne
+/// vaut que pour les passages suivants).
+async fn update_contact(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionInfo>,
+    Path(id): Path<String>,
+    ApiJson(request): ApiJson<FaceContactUpdate>,
+) -> Result<Json<FaceContactView>, ApiErr> {
+    require(&state, &session.user_id, Capability::ControlDevices)?;
+    let id = checked_contact(&id)?;
+    let (hub, st) = (state.hub.clone(), state.clone());
+    let view = blocking(move || {
+        let faces = hub.detection().faces();
+        faces
+            .update_contact(
+                &hub,
+                &id,
+                request.display_name.as_deref(),
+                request.counts_as_house,
+            )
+            .map_err(failed)?;
+        faces
+            .contact_view(&id, &account_names(&st))
+            .ok_or_else(|| ApiError::new(ErrorCode::NotFound))
+    })
+    .await?;
+    Ok(Json(view))
+}
+
+/// `DELETE /api/faces/contacts/{id}` : l'oubli complet.
+async fn forget_contact(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionInfo>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiErr> {
+    require(&state, &session.user_id, Capability::ControlDevices)?;
+    let id = checked_contact(&id)?;
+    let hub = state.hub.clone();
+    blocking(move || {
+        hub.detection()
+            .faces()
+            .forget_contact(&hub, &id)
+            .map(|_| ())
+            .map_err(failed)
+    })
+    .await?;
+    Ok(accepted())
 }
 
 /// `POST /api/me/faces/consent` : son propre accord, jamais celui d'un autre compte.

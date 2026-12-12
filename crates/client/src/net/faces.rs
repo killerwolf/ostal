@@ -240,12 +240,14 @@ mod tests {
             display_name: "Anna".into(),
             count: thumbs.len(),
             thumbs: thumbs.iter().map(|t| t.to_string()).collect(),
+            contact: false,
         };
         let response = FaceGroupsResponse {
             groups: vec![group(&["a1", "a2", "a3", "a4", "a5"]), group(&["b1"])],
             people: vec![person(&["p1", "a1"])],
             consenting: vec![person(&["p1"])],
             without_consent: Vec::new(),
+            contacts: Vec::new(),
         };
         assert_eq!(wanted(&response), ["a1", "a2", "a3", "a4", "b1", "p1"]);
     }

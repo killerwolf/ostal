@@ -1741,6 +1741,7 @@ mod tests {
                     .map(|p| FaceMatch {
                         person: p.map(str::to_string),
                         score: 0.6,
+                        outside: false,
                     })
                     .collect(),
             }

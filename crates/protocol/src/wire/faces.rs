@@ -12,6 +12,11 @@ pub const FACES_STATUS_PATH: &str = "/api/faces/status";
 pub const FACES_GROUPS_PATH: &str = "/api/faces/groups";
 /// `GET /api/faces/thumb/{id}` : la vignette (`image/jpeg`) d'une signature.
 pub const FACES_THUMB_PATH: &str = "/api/faces/thumb/{id}";
+/// `POST /api/faces/contacts` (ajoute un contact sans compte) ; `GET` n'existe pas : la liste est
+/// dans `GET /api/faces/groups` (`contacts`).
+pub const FACES_CONTACTS_PATH: &str = "/api/faces/contacts";
+/// `PUT` (nom, case « Compter comme gens de la maison ») et `DELETE` (oubli complet) d'un contact.
+pub const FACES_CONTACT_PATH: &str = "/api/faces/contacts/{id}";
 
 /// Où en est la reconnaissance. L'interrupteur général est en lecture seule : il se règle dans
 /// Ostal Server, sur le Mac.
@@ -32,6 +37,10 @@ pub struct FacesStatusView {
     pub my_consent: bool,
     /// Combien de signatures de ce compte sont gardées.
     pub my_signatures: usize,
+    /// L'identifiant du compte qui interroge (pour retrouver son visage dans un passage : l'écran de la
+    /// question « Est-ce bien vous ? »). Vide si le serveur n'a pas de compte en face.
+    #[serde(default)]
+    pub me: String,
 }
 
 /// Un groupe de visages inconnus qui se ressemblent.
@@ -60,6 +69,54 @@ pub struct FacePersonView {
     pub display_name: String,
     pub count: usize,
     pub thumbs: Vec<String>,
+    /// Un contact sans compte (et non un compte de la maison).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub contact: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// Un contact sans compte (famille, aide à domicile) : reconnu avec l'accord attesté par un compte
+/// de la maison. Un contact ne reçoit jamais de notification ni de question.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FaceContactView {
+    /// Son identifiant (`c-` et 16 chiffres hexadécimaux), à employer comme `person`.
+    pub person: String,
+    pub display_name: String,
+    /// Le nom du compte qui a attesté son accord.
+    pub agreed_by: String,
+    pub agreed_at: f64,
+    /// Un enfant : l'accord est celui d'un parent.
+    #[serde(default)]
+    pub child: bool,
+    /// Compte parmi les gens de la maison (notification, filtre « quelqu'un de la maison »).
+    pub counts_as_house: bool,
+    pub count: usize,
+    pub thumbs: Vec<String>,
+}
+
+/// `POST /api/faces/contacts` : `agreed` doit être vrai (« La personne a donné son accord » ; pour un
+/// enfant, celui d'un parent). Le compte de la session est celui qui atteste.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FaceContactRequest {
+    pub display_name: String,
+    #[serde(default)]
+    pub agreed: bool,
+    #[serde(default)]
+    pub child: bool,
+    #[serde(default = "yes")]
+    pub counts_as_house: bool,
+}
+
+/// `PUT /api/faces/contacts/{id}` : ce qui change.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct FaceContactUpdate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counts_as_house: Option<bool>,
 }
 
 /// `GET /api/faces/groups`
@@ -73,6 +130,9 @@ pub struct FaceGroupsResponse {
     /// (« pas d'accord donné »).
     #[serde(default)]
     pub without_consent: Vec<FacePersonView>,
+    /// Les contacts sans compte (aussi dans `consenting`, avec `contact: true`).
+    #[serde(default)]
+    pub contacts: Vec<FaceContactView>,
 }
 
 /// `POST /api/events/{id}/faces/{rang}/assign` : corrige le visage de rang `rang` de l'événement

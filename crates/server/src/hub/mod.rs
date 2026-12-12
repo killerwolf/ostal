@@ -472,6 +472,7 @@ impl Hub {
         let faces = self.detection.faces();
         let store = self.detection.store();
         let name_of = |id: &str| self.account_name(id);
+        let is_account = |id: &str| self.is_account(id);
         self.push.detection_closed_with(
             event,
             || store.get(&event.id),
@@ -481,6 +482,7 @@ impl Hub {
             &crate::push::DetectionCtx {
                 mode: self.mode(),
                 name_of: &name_of,
+                is_account: &is_account,
             },
         );
     }
@@ -490,14 +492,26 @@ impl Hub {
         *self.account_names.lock().unwrap_or_else(|e| e.into_inner()) = Some(names);
     }
 
-    /// Le nom d'affichage d'un compte (« Quelqu'un » s'il est inconnu ou effacé).
+    /// Le nom d'affichage d'un compte actif, ou d'un contact sans compte (« Quelqu'un » s'il est
+    /// inconnu ou effacé).
     pub fn account_name(&self, id: &str) -> String {
         self.account_names
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .and_then(|f| f(id))
+            .or_else(|| self.detection().faces().contact_name(id))
             .unwrap_or_else(|| "Quelqu'un".to_string())
+    }
+
+    /// Cette personne a-t-elle un **compte** actif ? Seuls les comptes reçoivent la question « Est-ce
+    /// bien vous ? » : un contact sans compte n'en reçoit jamais.
+    pub fn is_account(&self, id: &str) -> bool {
+        self.account_names
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|f| f(id).is_some())
     }
 
     // -----------------------------------------------------------------------

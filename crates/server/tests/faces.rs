@@ -326,3 +326,194 @@ fn faces_end_to_end_with_the_fake_engine() {
         assert_eq!(r.status, 202);
     });
 }
+
+#[test]
+fn contacts_without_an_account_end_to_end_and_the_question_screen_only_uses_guarded_routes() {
+    let dir = common::temp_dir("faces-contacts");
+    let rig = in_process::start(in_process::Setup {
+        data_dir: &dir,
+        listen: "127.0.0.1:0",
+        password: PASSWORD,
+        camera_addr: "127.0.0.1:0",
+        camera: Default::default(),
+        client_write_timeout: Duration::from_secs(10),
+    });
+    let client = Client::new(rig.server.addr, &rig.fingerprint);
+    let faces = rig.hub.detection().faces();
+    common::runtime().block_on(async {
+        // Sans session : tout est refusé, y compris ce que l'écran de la question appelle.
+        for (method, path) in [
+            ("POST", "/api/faces/contacts"),
+            ("PUT", "/api/faces/contacts/c-0123456789abcdef"),
+            ("DELETE", "/api/faces/contacts/c-0123456789abcdef"),
+            ("PUT", "/api/mode"),
+            ("POST", "/api/events/1763500000001-1/faces/0/assign"),
+        ] {
+            assert_eq!(
+                client.request(method, path, None, None).await.status,
+                401,
+                "{method} {path}"
+            );
+        }
+        let resp = client
+            .login_as(in_process::USER, PASSWORD, PROTOCOL_VERSION)
+            .await;
+        assert_eq!(resp.status, 200, "{}", resp.text());
+        let token = resp.json()["token"].as_str().unwrap().to_string();
+        faces
+            .update(Settings {
+                enabled: true,
+                ..Settings::default()
+            })
+            .unwrap();
+        faces.set_engine(Some(Arc::new(FakeEngine)));
+        let mut ws = client.ws(&token, PROTOCOL_VERSION).await.expect("ws");
+
+        // L'accord de la personne est obligatoire ; le nom aussi.
+        for body in [
+            json!({"display_name": "Marie"}),
+            json!({"display_name": "Marie", "agreed": false}),
+            json!({"display_name": "  ", "agreed": true}),
+        ] {
+            let r = client
+                .send_json("POST", "/api/faces/contacts", &token, &body)
+                .await;
+            assert_eq!(r.status, 400, "{body}: {}", r.text());
+        }
+        assert!(!dir.join("serveur/visages/contacts.json").exists());
+        // Sans le droit « commandes » : refusé, avant tout.
+        rig.hub.rights().deny(Capability::ControlDevices);
+        for (method, path, body) in [
+            (
+                "POST",
+                "/api/faces/contacts",
+                json!({"display_name": "Marie", "agreed": true}),
+            ),
+            (
+                "PUT",
+                "/api/faces/contacts/c-0123456789abcdef",
+                json!({"counts_as_house": false}),
+            ),
+            ("DELETE", "/api/faces/contacts/c-0123456789abcdef", json!({})),
+        ] {
+            let r = client.send_json(method, path, &token, &body).await;
+            assert_eq!((r.status, r.code().as_str()), (403, "forbidden"), "{method}");
+        }
+        rig.hub.rights().allow_all();
+
+        // Un contact, avec l'accord attesté par ce compte ; un enfant et la case décochée sont gardés.
+        let r = client
+            .send_json(
+                "POST",
+                "/api/faces/contacts",
+                &token,
+                &json!({"display_name": "Marie", "agreed": true, "child": true, "counts_as_house": false}),
+            )
+            .await;
+        assert_eq!(r.status, 201, "{}", r.text());
+        let contact = r.json();
+        let id = contact["person"].as_str().unwrap().to_string();
+        assert!(id.starts_with("c-") && id.len() == 18, "{id}");
+        assert_eq!(contact["display_name"], "Marie");
+        assert_eq!(contact["child"], true);
+        assert_eq!(contact["counts_as_house"], false);
+        assert!(!contact["agreed_by"].as_str().unwrap().is_empty());
+        let groups = client.get("/api/faces/groups", &token).await.json();
+        assert_eq!(groups["contacts"].as_array().unwrap().len(), 1);
+        let proposed = groups["consenting"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["person"] == id.as_str())
+            .expect("« C'est… » la propose");
+        assert_eq!(proposed["contact"], true);
+        assert!(
+            groups["without_consent"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|p| p["person"] != id.as_str())
+        );
+
+        // La reconnaître : un visage inconnu devient Marie, qui n'est pas « de la maison » (case décochée).
+        let ev = event(&rig, 2);
+        let jpeg = image("9");
+        rig.hub
+            .detection()
+            .store()
+            .save(ev.clone(), Some(&jpeg), None)
+            .unwrap();
+        faces.on_close(&rig.hub, &ev, &jpeg);
+        common::wait_event(&mut ws, "faces_changed", Duration::from_secs(10), |_| true).await;
+        let groups = client.get("/api/faces/groups", &token).await.json();
+        let group = groups["groups"][0]["id"].as_str().unwrap().to_string();
+        let r = client
+            .send_json(
+                "POST",
+                &format!("/api/faces/groups/{group}/assign"),
+                &token,
+                &json!({"person": id}),
+            )
+            .await;
+        assert_eq!(r.status, 202, "{}", r.text());
+        let one = client
+            .get(&format!("/api/events/{}", ev.id), &token)
+            .await
+            .json();
+        assert_eq!(one["faces"][0]["person"], id.as_str());
+        assert_eq!(one["faces"][0]["outside"], true);
+
+        // Renommer, recocher : les identifiants sont vérifiés.
+        let path = format!("/api/faces/contacts/{id}");
+        let r = client
+            .send_json(
+                "PUT",
+                &path,
+                &token,
+                &json!({"display_name": "Marie D.", "counts_as_house": true}),
+            )
+            .await;
+        assert_eq!(r.status, 200, "{}", r.text());
+        assert_eq!(r.json()["display_name"], "Marie D.");
+        assert_eq!(r.json()["counts_as_house"], true);
+        for (method, bad, status) in [
+            ("PUT", "/api/faces/contacts/zz", 400),
+            ("DELETE", "/api/faces/contacts/aude0123", 400),
+            ("PUT", "/api/faces/contacts/c-ffffffffffffffff", 404),
+            ("DELETE", "/api/faces/contacts/c-ffffffffffffffff", 404),
+        ] {
+            let r = client.send_json(method, bad, &token, &json!({})).await;
+            assert_eq!(r.status, status, "{method} {bad}");
+        }
+
+        // Oubli complet : aucune trace sur le disque, le passage repasse à « Personne ».
+        let r = client.request("DELETE", &path, Some(&token), None).await;
+        assert_eq!(r.status, 202, "{}", r.text());
+        let one = client
+            .get(&format!("/api/events/{}", ev.id), &token)
+            .await
+            .json();
+        assert!(one["faces"].as_array().is_none_or(Vec::is_empty));
+        let groups = client.get("/api/faces/groups", &token).await.json();
+        assert!(groups["contacts"].as_array().unwrap().is_empty());
+        let visages = dir.join("serveur/visages");
+        assert!(!visages.join("contacts.json").exists());
+        for sub in ["personnes", "vignettes"] {
+            let left: Vec<_> = std::fs::read_dir(visages.join(sub))
+                .map(|d| d.flatten().collect())
+                .unwrap_or_default();
+            assert!(left.is_empty(), "{sub}: {left:?}");
+        }
+
+        // L'écran de la question n'emploie que des routes gardées : changer le mode demande le droit
+        // « mode » (rien ne bouge sans lui), et « Ce n'est pas moi » celui des commandes.
+        let mode_before = rig.hub.mode();
+        rig.hub.rights().deny(Capability::ChangeMode);
+        let r = client
+            .send_json("PUT", "/api/mode", &token, &json!({"mode": "present"}))
+            .await;
+        assert_eq!((r.status, r.code().as_str()), (403, "forbidden"));
+        assert_eq!(rig.hub.mode(), mode_before);
+        rig.hub.rights().allow_all();
+    });
+}

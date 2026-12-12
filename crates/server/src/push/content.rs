@@ -224,6 +224,47 @@ pub fn detection(
     )
 }
 
+/// La page de la question « Est-ce bien vous ? » (l'app web ouvre un petit écran). **Aucun jeton** :
+/// seul l'identifiant de l'événement y figure, l'écran n'agit que dans une session connectée.
+pub fn question_url(id: &str) -> String {
+    let safe: String = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    format!("/app/#question={safe}")
+}
+
+/// « Est-ce bien vous ? » : envoyée à la personne reconnue par une caméra, en Absent ou Vacances.
+/// Le texte reste **générique** (écran verrouillé) : ni le mode, ni ce que la réponse change. Un
+/// inconnu dans le passage est dit clairement.
+pub fn question(clean: &dyn Fn(&str) -> String, event: &DetectionEventView) -> PushPayload {
+    let at = chrono::DateTime::from_timestamp(event.start as i64, 0)
+        .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string())
+        .unwrap_or_default();
+    let mut body = if at.is_empty() {
+        format!("La caméra {} a reconnu votre visage.", event.camera_name)
+    } else {
+        format!(
+            "La caméra {} a reconnu votre visage à {at}.",
+            event.camera_name
+        )
+    };
+    if event.faces.iter().any(|f| f.person.is_none()) {
+        body.push_str(" Une personne inconnue était aussi là.");
+    }
+    let id = question_url(&event.id);
+    payload(
+        clean,
+        &format!("Est-ce bien vous ? · {}", event.camera_name),
+        &body,
+        id.clone(),
+        Some(format!(
+            "question-{}",
+            id.trim_start_matches("/app/#question=")
+        )),
+    )
+}
+
 /// Pile faible d'un appareil (nom déjà connu ; « un appareil » sinon).
 pub fn battery(
     clean: &dyn Fn(&str) -> String,
