@@ -2,6 +2,7 @@
 //! aucune interface graphique. Le binaire `ostal-server` (voir `main.rs`) l'assemble.
 
 pub mod agent_audit;
+pub mod agent_create;
 pub mod announce;
 pub mod app;
 pub mod audit;

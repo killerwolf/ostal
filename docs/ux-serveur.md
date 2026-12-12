@@ -163,7 +163,7 @@ LaunchAgent, jamais le vrai Tailscale, dossier temporaire. `--demo-setup` passe 
 installation, `--demo-blocked` montre l'arrêt. `--open` prend une page (`vue`, `appareils`,
 `cameras`, `historique`, `ordinateurs`, `acces`, `notifications`, `raccourcis`, `comptes`,
 `presence`, `agents`, `extensions`, `ce-mac`) ou une feuille (`ajouter-appareil`, `ajouter-camera`,
-`cle-api`, `activer-acces`, `relais`, `ajouter-compte`, `relier-box`, `listes-agents`,
+`cle-api`, `activer-acces`, `relais`, `ajouter-compte`, `relier-box`, `listes-agents`, `creer-agent`,
 `acces-demo`, `meteo`, `volets-somfy`). `OSTAL_THEME=light` ou `dark` force le thème ; `OSTAL_DEMO_HEALTHY=1` rend la caméra
 Garage joignable.
 

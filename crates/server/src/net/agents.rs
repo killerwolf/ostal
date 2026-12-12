@@ -12,7 +12,10 @@
 //! L'interrupteur général, les listes « jamais » et « sensible » et « Tout couper » ne se règlent
 //! **pas** d'ici : seulement dans la fenêtre d'Ostal Server (Réglages › Agents IA) ou en ligne de
 //! commande, c'est-à-dire par quelqu'un qui est devant le Mac du serveur. L'app web les montre.
+//! L'écran de création d'un agent est dans cette fenêtre ; cette route reste pour qui la
+//! appelle directement (et pour les essais).
 //!
+//! La validation de la création est partagée avec la fenêtre d'Ostal Server (`agent_create`).
 //! Chaque droit demandé doit être **un droit du compte lui-même** (on ne donne pas à un agent ce
 //! qu'on n'a pas) : « commandes » demande de pouvoir commander, « mode » de pouvoir changer le mode.
 //! Les appareils permis existent, sont des prises, des lampes ou des volets, et ne sont pas dans la
@@ -30,16 +33,13 @@ use protocol::wire::{ApiError, ErrorCode};
 
 use super::routes::{ApiErr, ApiJson, Ctx};
 use super::AppState;
+use crate::agent_create;
 use crate::audit::{Action, Entry};
 use crate::rights::Capability;
 use crate::security::agent_tokens::{
     self, AgentInfo, Scope, DEFAULT_DAYS, MAX_DAYS, MAX_DEVICES_PER_AGENT,
 };
 use crate::security::sessions::SessionInfo;
-
-/// Le libellé d'un agent : 48 caractères, comme celui d'un jeton de raccourci (le fichier garde au
-/// plus ces 48 : plus long, il serait coupé en silence, donc on le refuse).
-const MAX_LABEL: usize = 48;
 
 /// Un corps de création tient dans quelques centaines d'octets (20 appareils au plus).
 const BODY_LIMIT: usize = 4 * 1024;
@@ -139,117 +139,32 @@ async fn create(
     Extension(session): Extension<SessionInfo>,
     ApiJson(request): ApiJson<CreateRequest>,
 ) -> Result<Response, ApiErr> {
-    let label = request.label.trim();
-    if label.is_empty() || label.chars().count() > MAX_LABEL {
-        return Err(bad(&format!(
-            "donnez un nom de {MAX_LABEL} caractères au plus à cet agent"
-        )));
-    }
-    if request.days == 0 || request.days > MAX_DAYS {
-        return Err(bad(&format!("la durée va de 1 à {MAX_DAYS} jours")));
-    }
-    let scopes =
-        agent_tokens::normalize_scopes(&request.scopes).map_err(|_| bad("droit inconnu"))?;
-    // Le compte ne donne que ce qu'il a lui-même.
-    let can = |c| state.hub.rights().can(&session.user_id, c);
-    if scopes.contains(&Scope::Control) && !can(Capability::ControlDevices) {
-        return Err(forbidden(
-            "ce compte n'a pas le droit de commander la maison",
-        ));
-    }
-    if scopes.contains(&Scope::Mode) && !can(Capability::ChangeMode) {
-        return Err(forbidden("ce compte n'a pas le droit de changer le mode"));
-    }
-    if !can(Capability::View) {
-        return Err(forbidden("ce compte n'a pas le droit de voir la maison"));
-    }
-    // Les appareils : identifiants canoniques, existants, prises, lampes ou volets.
-    let mut devices: Vec<u64> = Vec::new();
-    for text in &request.devices {
-        let id =
-            protocol::wire::parse_id(text).map_err(|_| bad("identifiant d'appareil invalide"))?;
-        if !devices.contains(&id) {
-            devices.push(id);
-        }
-    }
-    if scopes.contains(&Scope::Control) {
-        if devices.is_empty() {
-            return Err(bad(
-                "choisissez au moins un appareil que cet agent peut commander",
-            ));
-        }
-    } else if !devices.is_empty() {
-        return Err(bad(
-            "des appareils permis n'ont de sens qu'avec le droit de commander",
-        ));
-    }
-    if devices.len() > MAX_DEVICES_PER_AGENT {
-        return Err(bad(&format!(
-            "{MAX_DEVICES_PER_AGENT} appareils permis au plus par agent"
-        )));
-    }
-    let snapshot = state.hub.current_snapshot();
-    // Le droit de commander n'est donné qu'une fois les listes « jamais » et « sensibles » choisies
-    // dans Ostal Server (elles peuvent rester vides seulement si aucun appareil ne se commande).
-    if scopes.contains(&Scope::Control) {
-        let (never, sensitive) = state.auth.agents.lists();
-        let commandable = snapshot
-            .devices
-            .iter()
-            .any(|v| v.device.caps.on_off || v.device.caps.cover);
-        if never.is_empty() && sensitive.is_empty() && commandable {
-            return Err(forbidden(
-                "Ostal Server n'a pas encore classé les appareils : demandez à la personne qui gère le serveur de régler les listes « jamais » et « sensibles » (Réglages › Agents IA)",
-            ));
-        }
-    }
-    for id in &devices {
-        let ok = snapshot
-            .devices
-            .iter()
-            .find(|v| v.device.node_id == *id)
-            .is_some_and(|v| v.device.caps.on_off || v.device.caps.cover);
-        if !ok {
-            return Err(bad(
-                "un des appareils n'existe pas ou ne se commande pas (prises, lampes et volets seulement)",
-            ));
-        }
-        if state.auth.agents.never_commanded(*id) {
-            return Err(bad(
-                "un des appareils est dans la liste « jamais par un agent » d'Ostal Server",
-            ));
-        }
-    }
+    // La validation est celle de la fenêtre d'Ostal Server : `agent_create`.
+    let wanted = agent_create::Request {
+        label: request.label,
+        days: request.days,
+        scopes: request.scopes,
+        devices: request.devices,
+    };
+    let plan = agent_create::plan(
+        &wanted,
+        &session.user_id,
+        state.hub.rights(),
+        &agent_create::commandable_ids(&state.hub.current_snapshot()),
+        &state.auth.agents,
+    )
+    .map_err(refusal)?;
     let (user_id, user_name) = (
         session.user_id.clone(),
         state.auth.accounts.display_name(&session.user_id),
     );
     let dir = state.auth.accounts.dir().to_path_buf();
-    let label = label.to_string();
-    let days = request.days;
-    let created = tokio::task::spawn_blocking(move || {
-        agent_tokens::add_with(&dir, &user_id, &label, days, &scopes, &devices)
-    })
-    .await
-    .map_err(|_| ApiErr(ApiError::new(ErrorCode::Internal)))?;
-    let (agent, token) = match created {
-        Ok(done) => done,
-        Err(e) => {
-            // Les refus du fichier (16 agents, libellé déjà pris, appareil « jamais ») sont des
-            // phrases françaises sans secret ; une panne de disque ne se détaille pas.
-            let text = format!("{e:#}");
-            log::warn!("agent d'IA non créé : {text}");
-            return Err(if is_user_error(&text) {
-                bad(&text)
-            } else {
-                ApiErr(ApiError::new(ErrorCode::Internal))
-            });
-        }
-    };
+    let created = tokio::task::spawn_blocking(move || agent_create::commit(&dir, &user_id, &plan))
+        .await
+        .map_err(|_| ApiErr(ApiError::new(ErrorCode::Internal)))?;
+    let (agent, token) = created.map_err(refusal)?;
     let log = state.hub.audit().clone();
-    let entry = Entry::new(Action::AgentCreated, &who)
-        .target(&agent.label)
-        .detail(user_name.as_deref().unwrap_or(""));
+    let entry = agent_create::audit_entry(&who, &agent, user_name.as_deref());
     let _ = tokio::task::spawn_blocking(move || log.record(entry)).await;
     let mut response = (
         StatusCode::CREATED,
@@ -263,13 +178,12 @@ async fn create(
     Ok(response)
 }
 
-/// Les refus de `add_with` qui se disent à la personne.
-fn is_user_error(text: &str) -> bool {
-    text.contains("agents au plus par personne")
-        || text.contains("a déjà un agent")
-        || text.contains("liste « jamais")
-        || text.contains("la durée va de")
-        || text.contains("appareils permis")
+fn refusal(r: agent_create::Refusal) -> ApiErr {
+    match r.kind {
+        agent_create::Kind::BadRequest => bad(&r.text),
+        agent_create::Kind::Forbidden => forbidden(&r.text),
+        agent_create::Kind::Internal => ApiErr(ApiError::new(ErrorCode::Internal)),
+    }
 }
 
 async fn revoke(

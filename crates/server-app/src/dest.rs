@@ -123,6 +123,8 @@ pub enum Sheet {
     AddAccount,
     LinkBox,
     Protected,
+    /// Créer un agent d'IA (formulaire, puis jeton montré une fois).
+    NewAgent,
     DemoAccess,
     /// Le lieu de la météo extérieure.
     Weather,
@@ -134,7 +136,7 @@ pub enum Sheet {
 }
 
 impl Sheet {
-    pub const ALL: [Sheet; 14] = [
+    pub const ALL: [Sheet; 15] = [
         Sheet::AddDevice,
         Sheet::AddCamera,
         Sheet::ApiKey,
@@ -144,6 +146,7 @@ impl Sheet {
         Sheet::AddAccount,
         Sheet::LinkBox,
         Sheet::Protected,
+        Sheet::NewAgent,
         Sheet::DemoAccess,
         Sheet::Weather,
         Sheet::Somfy,
@@ -162,6 +165,7 @@ impl Sheet {
             Sheet::AddAccount => "ajouter-compte",
             Sheet::LinkBox => "relier-box",
             Sheet::Protected => "listes-agents",
+            Sheet::NewAgent => "creer-agent",
             Sheet::DemoAccess => "acces-demo",
             Sheet::Weather => "meteo",
             Sheet::Somfy => "volets-somfy",
@@ -180,7 +184,7 @@ impl Sheet {
             Sheet::SecretCode => Page::Shortcuts,
             Sheet::AddAccount => Page::Accounts,
             Sheet::LinkBox => Page::Presence,
-            Sheet::Protected => Page::Agents,
+            Sheet::Protected | Sheet::NewAgent => Page::Agents,
             Sheet::DemoAccess => Page::Overview,
             Sheet::Weather | Sheet::Somfy | Sheet::Linky | Sheet::Gazpar => Page::Extensions,
         }
