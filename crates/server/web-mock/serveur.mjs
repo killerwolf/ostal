@@ -222,6 +222,7 @@ function seedFaces(now, scenario) {
     ],
     people: { u1: sigs(0x100, 9), u2: sigs(0x200, 5), u3: [], "c-00000000000000c1": sigs(0x600, 4) },
     // Les contacts sans compte (leurs signatures sont dans `people`, sous leur identifiant).
+    disabled: [{ person: "u7", display_name: "Sam", sigs: sigs(0x700, 3) }],
     contacts: [{ person: "c-00000000000000c1", display_name: "Marie", agreed_by: "Hamdi", agreed_at: now - 86400 * 4, child: false, counts_as_house: true }],
     groups: [
       { id: hex(0xa1), sigs: sigs(0x300, 14), ignored: false, cameras: [camId(1), camId(2)], last_seen: now - 3600 * 5 },
@@ -670,6 +671,7 @@ export function start({ port = 0, scenario = "normal", quiet = true, web = WEB }
           consenting: people(),
           without_consent: F.accounts.filter((a) => !a.consent).map((a) => ({ person: a.person, display_name: a.display_name, count: 0, thumbs: [] })),
           contacts: F.contacts.map((c) => ({ ...c, count: F.people[c.person].length, thumbs: F.people[c.person].slice(0, 12) })),
+          disabled: F.disabled.map((d) => ({ person: d.person, display_name: d.display_name, count: d.sigs.length, thumbs: d.sigs.slice(0, 12) })),
         });
       }
       if (method === "GET" && (m = /^\/api\/faces\/thumb\/([0-9a-f]{16})$/.exec(pathname))) {
@@ -708,6 +710,11 @@ export function start({ port = 0, scenario = "normal", quiet = true, web = WEB }
         if (to && !canBeNamed(to)) return apiError(res, 400, "bad_request", "ce compte n'a pas accepté d'être reconnu");
         event.faces[slot] = { score: event.faces[slot].score, person: to, ...(to && outsideOf(to) ? { outside: true } : {}) };
         broadcast({ type: "detection", event });
+        return done();
+      }
+      if (method === "DELETE" && (m = /^\/api\/faces\/accounts\/([\w-]+)$/.exec(pathname))) {
+        if (!F.disabled.some((d) => d.person === m[1])) return apiError(res, 400, "bad_request", "ce compte est actif : la personne efface son visage elle-même");
+        F.disabled = F.disabled.filter((d) => d.person !== m[1]);
         return done();
       }
       if (method === "POST" && pathname === "/api/faces/contacts") {

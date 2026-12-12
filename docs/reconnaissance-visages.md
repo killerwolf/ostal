@@ -162,6 +162,50 @@ que sur 29 photos de téléphone de jour, et on ne sait pas encore si les signat
 celles du jour. La comparaison actuelle mélange jour et nuit (`Sig.night` est déjà gardé, seul le seuil
 change). À décider avec les mesures, pas avant.
 
+### Lot 6 bis : corrections de la relecture de la PR 32
+
+- **Un visage inexploitable compte comme un inconnu.** Un visage trouvé mais trop flou, de profil ou trop
+  petit (qualité sous 0,5) figure maintenant dans `faces` comme **inconnu**, **sans** signature, vignette ni
+  groupe (il ne peut donc pas être nommé : « C'est… » sur lui répond « ce visage est inexploitable… »).
+  Avant, il était ignoré, et un passage « Anna + un inconnu de profil » pouvait passer pour « tout
+  le monde est reconnu » et couper l'alerte. De plus, le passage retient **le plus de personnes vues en
+  même temps** (`Passage.max_people`) : s'il y en a plus que de visages trouvés sur l'image, les personnes
+  en trop comptent comme inconnues (seulement si quelqu'un a été reconnu : sinon `faces` reste vide, et
+  l'alerte part de toute façon). Le filtre **« quelqu'un de la maison » veut dire : au moins une personne
+  vue, et toutes sont des gens de la maison** (aucun inconnu, aucun visage inexploitable, aucune
+  personne de trop) ; pour « au moins une personne de la maison, même avec un inconnu », prenez
+  « une personne précise ». Un passage dont le seul visage est inexploitable s'affiche « Personne ·
+  Inconnu ».
+- **Compte désactivé** : plus reconnu, ne compte plus comme la maison (il devient inconnu) ; ses signatures
+  sont gardées, il est reconnu de nouveau à la réactivation. Il apparaît sous « Comptes désactivés »
+  (Réglages › Visages, et page Visages de l'app de bureau), où un membre avec le droit `ControlDevices`
+  peut **oublier son visage** à sa place (`DELETE /api/faces/accounts/{id}`, refusé pour un compte actif :
+  il s'oublie seul). Un compte **disparu** (il n'y a pas de suppression de compte aujourd'hui ; fichier de
+  comptes restauré autrement) est effacé par la purge périodique.
+- **Course oubli / analyse** : l'analyse (lente) n'a aucun verrou ; ce qu'elle écrit ne s'écrit que si
+  aucun effacement (oubli, retrait d'accord, contact oublié, « Tout effacer ») n'a eu lieu entre-temps
+  (numéro d'effacement de la bibliothèque) et si l'interrupteur est encore allumé. La comparaison, le
+  rangement et la fiche de l'événement se font sous le même verrou : **ordre unique des verrous,
+  bibliothèque puis événements**, comme l'oubli.
+- **Règles déclenchées par un visage** (filtre « quelqu'un de la maison » ou « une personne précise ») :
+  **ni changer le mode, ni appeler une adresse web, ni ouvrir ou déplacer un volet (seule la fermeture),
+  ni piloter autre chose qu'une lumière** (une prise peut commander un garage). Permis : notifications,
+  attente, lumières, fermer un volet. L'effet indirect compte : une lumière que ces règles allument ne
+  peut pas déclencher, de proche en proche, une règle qui ouvre ou change le mode. Refusé par le serveur
+  (`PUT /api/rules`, avec le nom de la règle et la raison), vérifié encore à l'exécution (garde-fou), et
+  l'éditeur de règles de l'app de bureau grise ces actions et explique. Le filtre « inconnu » et les règles
+  sans filtre ne changent pas. Une « lumière » est un appareil dont l'icône est « Lumière ».
+- **Moteur** : jamais chargé dans le fil d'écriture des événements. Il est préchargé au démarrage de la
+  détection et à l'allumage (fil « visages-moteur ») ; tant qu'il n'est pas prêt, les alertes partent sans
+  attendre.
+- **Conservation** : aucune signature ni vignette d'inconnu au-delà de 7 jours, **par âge de chaque
+  signature** (avant : par groupe, un groupe revu rafraîchissait tout). La purge tourne avec celle des
+  événements, au démarrage puis toutes les heures, **même sans passage**.
+- **Attentes jamais levées** : événement effacé pendant l'attente des visages : **l'alerte part quand même**
+  (dans le doute on alerte), sans nom, avec la fiche telle qu'elle était à la fin du passage ; événement
+  qui n'a pas pu être enregistré (disque plein) : l'alerte de fin de passage part quand même, sans nom
+  ni capture.
+
 ### Ce qui reste
 
 - **Essayer le moteur sur de vrais visages** et **choisir les seuils** avec `faces-essai` sur de
@@ -183,7 +227,7 @@ des gens de la maison**, les rattacher à leur compte, et ne plus alerter pour e
 
 ## Ce que ça ne fait pas
 
-- **Rien ne sort du Mac** : ni image de visage, ni signature, ni nom. Aucun service en ligne.
+- **Rien ne sort du Mac** : ni image de visage, ni signature, ni nom. Aucun service en ligne. **Une seule exception, choisie par vous** : une règle dont le texte emploie `{qui}` dans une action « Appeler une adresse web » envoie les noms à l'adresse que vous avez écrite (et seulement pour une règle sans filtre « maison » ni « personne précise », qui n'ont pas le droit d'appeler une adresse, voir plus bas).
 - **Pas d'identification d'inconnus** : un visage non nommé reste « Inconnu », jamais rapproché
   d'une base extérieure.
 - **Pas une clé** : un visage reconnu n'ouvre rien, ne désarme rien et **ne coupe jamais une alerte

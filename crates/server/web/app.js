@@ -2821,6 +2821,33 @@ function renderFaces() {
   people.appendChild(cards);
   people.appendChild(contactAdder());
 
+  // Comptes désactivés : plus reconnus ; un membre oublie leur visage à leur place.
+  const disabledAccounts = faces.disabledOf(facesUi.groups);
+  if (disabledAccounts.length) {
+    const off = make("div", "group");
+    off.appendChild(make("h3", "group-title", "Comptes désactivés"));
+    const list = make("div", "list");
+    for (const a of disabledAccounts) {
+      const row = make("div", "face-card");
+      const head = make("div", "face-head");
+      head.append(make("strong", "", a.display_name), make("span", "row-value", faces.personCaption(a)));
+      row.appendChild(head);
+      const forget = make("button", "row danger");
+      forget.type = "button";
+      forget.disabled = facesUi.busy;
+      forget.appendChild(make("span", "row-text", "Oublier son visage"));
+      forget.addEventListener("click", async () => {
+        const text = `${faces.photosText(a.count)} gardées sur le Mac de la maison sont effacées tout de suite, avec son accord et son nom sur les anciens passages. Cela ne peut pas être annulé.`;
+        if (!await askConfirm({ title: `Oublier le visage de ${a.display_name} ?`, text, action: "Oublier son visage" })) return;
+        faceAction(() => faces.forgetAccount(a.person));
+      });
+      row.appendChild(forget);
+      list.appendChild(row);
+    }
+    off.append(list, make("p", "group-note", faces.DISABLED_NOTE));
+    people.appendChild(off);
+  }
+
   // À nommer : les groupes d'inconnus.
   const { pending, ignored } = faces.splitGroups(facesUi.groups?.groups);
   const todo = make("div", "group");

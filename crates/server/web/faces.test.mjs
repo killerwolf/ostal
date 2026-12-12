@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  ON_THE_MAC, assignMenu, contactBody, contactFormReady, contactLine, contactsOf, correctionLabels, questionView, eventTitle, faceNames, groupCaption, mergeTargets, namesFrom,
+  ON_THE_MAC, assignMenu, contactBody, contactFormReady, disabledOf, contactLine, contactsOf, correctionLabels, questionView, eventTitle, faceNames, groupCaption, mergeTargets, namesFrom,
   personCaption, photosText, splitGroups, statusNote, statusValue,
 } from "./faces.js";
 
@@ -152,4 +152,10 @@ test("la question « Est-ce bien vous ? » : ce qu'elle propose, et ce qu'elle d
   assert.match(corrected.intro, /n'est plus sur ce passage/);
   // Sans compte connu (serveur ancien) : aucun visage n'est « le mien ».
   assert.equal(questionView(event([{ person: "u2" }]), { me: "", mode: "absent", now }).mineSlot, null);
+});
+
+test("les comptes désactivés : triés par nom, vides sans la liste", () => {
+  assert.deepEqual(disabledOf({ disabled: [{ display_name: "Zoé" }, { display_name: "Léo" }] }).map((p) => p.display_name), ["Léo", "Zoé"]);
+  assert.deepEqual(disabledOf(null), []);
+  assert.deepEqual(disabledOf({}), []);
 });

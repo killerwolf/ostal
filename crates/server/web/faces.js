@@ -32,6 +32,7 @@ export const CONTACT_CHILD = "C'est un enfant : un parent a donné son accord";
 export const CONTACT_HOUSE = "Compter comme gens de la maison";
 export const CONTACT_HOUSE_NOTE = "Coché : un passage où il est seul ne prévient pas en Présent ou Nuit, et « quelqu'un de la maison » le compte. Ne vaut que pour les passages suivants.";
 export const CONTACT_TAG = "sans compte";
+export const DISABLED_NOTE = "Ces comptes sont désactivés : ils ne sont plus reconnus (ni comptés parmi les gens de la maison). Leur personne ne peut plus se connecter : vous pouvez oublier son visage à sa place.";
 
 // ---- l'état -------------------------------------------------------------------------------------
 
@@ -110,6 +111,9 @@ export function namesFrom(response) {
 
 /** Les contacts, par nom. */
 export const contactsOf = (response) => [...(response?.contacts ?? [])].sort((a, b) => a.display_name.localeCompare(b.display_name, "fr"));
+
+/** Les comptes désactivés ou disparus dont le serveur garde encore un visage ou un accord, par nom. */
+export const disabledOf = (response) => [...(response?.disabled ?? [])].sort((a, b) => a.display_name.localeCompare(b.display_name, "fr"));
 
 /** « Accord attesté par Anna », « Accord attesté par Anna · enfant : accord d'un parent ». */
 export function contactLine(contact) {
@@ -210,6 +214,7 @@ export const correctSignature = (signature, person) => request("POST", `/api/fac
 export const correctEventFace = (eventId, slot, person) => request("POST", `/api/events/${encodeURIComponent(eventId)}/faces/${slot}/assign`, { person });
 export const addContact = (form) => request("POST", "/api/faces/contacts", contactBody(form));
 export const updateContact = (id, patch) => request("PUT", `/api/faces/contacts/${encodeURIComponent(id)}`, patch);
+export const forgetAccount = (id) => request("DELETE", `/api/faces/accounts/${encodeURIComponent(id)}`);
 export const forgetContact = (id) => request("DELETE", `/api/faces/contacts/${encodeURIComponent(id)}`);
 export const setConsent = (consent) => request("POST", "/api/me/faces/consent", { consent });
 export const forgetMe = () => request("DELETE", "/api/me/faces");

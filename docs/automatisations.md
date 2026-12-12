@@ -67,11 +67,25 @@ reconnaissance est éteinte ou sans moteur, rien n'attend : la règle est évalu
 attend les deux. Le filtre se règle dans l'éditeur de règles de l'app de bureau (il n'y a pas d'éditeur de
 règles dans l'app web).
 
+**Un visage n'est pas une clé.** Une règle dont le déclencheur a le filtre « quelqu'un de la maison » ou
+« une personne précise » **ne peut ni changer le mode, ni appeler une adresse web, ni ouvrir ou déplacer
+un volet (seule la fermeture est permise), ni piloter autre chose qu'une lumière** (une prise peut commander
+une porte, un garage ou une vanne) : une photo montrée à la caméra ne doit rien ouvrir. Permis :
+notifications, attente, lumières, fermeture d'un volet. Une lumière allumée par une telle règle ne doit pas non
+plus déclencher, de proche en proche, une règle qui ouvre ou change le mode. Le serveur refuse l'enregistrement
+(message qui nomme la règle), l'exécution revérifie, et l'éditeur de l'app de bureau grise ces actions.
+Le filtre « inconnu » et les règles sans filtre ne changent pas.
+
 ## Webhooks
 
 L'action « Appeler une URL » fait un GET, ou un POST si un corps est saisi (envoyé en JSON
 s'il commence par `{`, en texte sinon). Seules les adresses `http://` et `https://` sont
 acceptées ; délai maximal de 10 s. Pratique pour IFTTT, ntfy, Slack, Home Assistant…
+
+**`{qui}` dans une adresse ou un corps de webhook envoie les noms des personnes vues à l'adresse que vous avez
+choisie** (un service extérieur, dont vous êtes responsable) : c'est la seule façon dont un nom quitte le Mac,
+et c'est vous qui la décidez, règle par règle. N'employez pas `{qui}` dans un webhook si vous ne voulez pas que
+ces noms sortent.
 
 Une règle **activée** doit avoir une adresse complète : tant qu'elle est vide ou à moitié saisie,
 l'ensemble des règles reste un brouillon (bandeau orange, et « ⚠ Règles non enregistrées » dans la
