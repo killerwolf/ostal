@@ -965,6 +965,16 @@ button.face-thumb:active { opacity: 0.7; }
 .face-actions .btn { flex: 1 1 auto; min-width: 0; }
 .btn.face-accent { background: var(--color-accent); border-color: var(--color-accent); color: var(--color-on-accent); }
 .btn:disabled.face-accent { opacity: 0.45; }
+.face-tag { font-size: var(--fs-foot); font-weight: normal; color: var(--color-text-secondary); }
+.face-contact { margin-top: 8px; }
+.face-contact .row { padding-left: 0; padding-right: 0; }
+.face-contact-add { margin: 12px 16px 0; }
+.face-contact-add > .btn { width: 100%; }
+.face-contact-form { display: flex; flex-direction: column; gap: 8px; }
+.face-field { display: flex; flex-direction: column; gap: 4px; }
+.face-field input { min-height: var(--web-control-h); padding: 0 12px; border: var(--web-line) solid var(--color-line); border-radius: var(--web-radius); background: var(--color-surface); color: var(--color-text); font-size: var(--fs-body); }
+.question-warning { color: var(--color-error); }
+.question-actions { margin: 0; padding: 8px 16px 16px; }
 .face-menu { margin-top: 8px; border-radius: var(--web-radius); overflow: hidden; border: var(--web-line) solid var(--color-line); }
 .face-menu .row:disabled { color: var(--color-text-faint); }
 .face-menu .row .face-thumb { width: 36px; height: 36px; }

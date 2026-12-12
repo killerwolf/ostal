@@ -9,6 +9,7 @@
 
 import { ApiError, request, requestBlob } from "./api.js";
 import { whenText } from "./events.js";
+import { modeLabel } from "./mode.js";
 
 export const ON_THE_MAC = "La reconnaissance des visages se règle dans Ostal Server, sur le Mac";
 export const UNKNOWN = "Inconnu";
@@ -20,6 +21,17 @@ export const CONSENT_TEXT = [
   "Rien ne part sur Internet, rien n'est envoyé à personne, et ces données ne sont jamais dans une sauvegarde.",
   "Vous pouvez tout effacer quand vous voulez avec « Oublier mon visage » ; décocher la case l'efface aussi.",
 ];
+
+export const CONTACT_TEXT = [
+  "Un contact sans compte (famille, aide à domicile…) est reconnu comme les gens de la maison, sans pouvoir se connecter.",
+  "Sa personne doit être d'accord : vous l'attestez en cochant la case, et votre nom est gardé avec. Pour un enfant, c'est un parent qui donne l'accord.",
+  "Ses photos et son nom restent sur le Mac de la maison ; « Oublier ce contact » efface tout, tout de suite. Un contact ne reçoit jamais de notification.",
+];
+export const CONTACT_AGREED = "La personne a donné son accord";
+export const CONTACT_CHILD = "C'est un enfant : un parent a donné son accord";
+export const CONTACT_HOUSE = "Compter comme gens de la maison";
+export const CONTACT_HOUSE_NOTE = "Coché : un passage où il est seul ne prévient pas en Présent ou Nuit, et « quelqu'un de la maison » le compte. Ne vaut que pour les passages suivants.";
+export const CONTACT_TAG = "sans compte";
 
 // ---- l'état -------------------------------------------------------------------------------------
 
@@ -72,7 +84,7 @@ export function groupCaption(group, cameraName = () => null, now = Date.now()) {
  *  `{ person, label, enabled, note }`, triée par nom. */
 export function assignMenu(response) {
   const byName = (a, b) => a.label.localeCompare(b.label, "fr");
-  const yes = (response?.consenting ?? []).map((p) => ({ person: p.person, label: p.display_name, enabled: true, note: "" })).sort(byName);
+  const yes = (response?.consenting ?? []).map((p) => ({ person: p.person, label: p.display_name, enabled: true, note: p.contact ? CONTACT_TAG : "" })).sort(byName);
   const no = (response?.without_consent ?? []).map((p) => ({ person: p.person, label: p.display_name, enabled: false, note: NO_CONSENT })).sort(byName);
   return [...yes, ...no];
 }
@@ -85,7 +97,7 @@ export function mergeTargets(groups, id) {
 /** Le nom d'un compte (`names` : { id → nom }). */
 export const nameOf = (person, names) => names?.[person] ?? "Quelqu'un";
 
-/** { id de compte → nom affiché } à partir de la réponse de GET /api/faces/groups. */
+/** { id de compte ou de contact → nom affiché } à partir de la réponse de GET /api/faces/groups. */
 export function namesFrom(response) {
   const out = {};
   for (const list of [response?.people, response?.consenting, response?.without_consent]) {
@@ -93,6 +105,31 @@ export function namesFrom(response) {
   }
   return out;
 }
+
+// ---- les contacts sans compte -----------------------------------------------------------------------
+
+/** Les contacts, par nom. */
+export const contactsOf = (response) => [...(response?.contacts ?? [])].sort((a, b) => a.display_name.localeCompare(b.display_name, "fr"));
+
+/** « Accord attesté par Anna », « Accord attesté par Anna · enfant : accord d'un parent ». */
+export function contactLine(contact) {
+  const by = contact?.agreed_by || "?";
+  return `Accord attesté par ${by}${contact?.child ? " · enfant : accord d'un parent" : ""}`;
+}
+
+/** Le formulaire d'ajout est-il complet ? Un nom, et l'accord coché (jamais sans). */
+export function contactFormReady(form) {
+  const name = (form?.name ?? "").trim();
+  return name.length > 0 && name.length <= 40 && form?.agreed === true;
+}
+
+/** Le corps de `POST /api/faces/contacts`. */
+export const contactBody = (form) => ({
+  display_name: form.name.trim(),
+  agreed: form.agreed === true,
+  child: form.child === true,
+  counts_as_house: form.house !== false,
+});
 
 // ---- les événements -------------------------------------------------------------------------------
 
@@ -118,6 +155,38 @@ export function correctionLabels(face, names) {
   };
 }
 
+// ---- la question « Est-ce bien vous ? » -----------------------------------------------------------------
+
+/** Ce que l'écran de la question montre et propose. La notification ne porte que l'identifiant du passage :
+ *  rien n'agit sans un appui, dans une session connectée (le serveur vérifie les droits).
+ *  - `event` : le passage, ou `null` s'il n'existe plus ;
+ *  - `me` : l'identifiant du compte connecté ; `mode` : le mode de la maison **maintenant**.
+ *  `canPresent` : « Passer la maison en Présent » n'est proposé que si la maison est encore en Absent ou
+ *  Vacances (la question périmée le dit et ne propose rien). `mineSlot` : le rang de mon visage dans le
+ *  passage (`null` : il n'y est plus, par exemple déjà corrigé). */
+export function questionView(event, { me = "", mode = "present", now = Date.now() } = {}) {
+  if (!event) {
+    return { gone: true, intro: "Cet événement n'existe plus : il n'y a plus rien à décider.", warning: "", note: "", canPresent: false, mineSlot: null };
+  }
+  const faces = event.faces ?? [];
+  const mineSlot = me ? faces.findIndex((f) => f.person === me) : -1;
+  const away = mode === "absent" || mode === "vacances";
+  const where = `${event.camera_name} · ${whenText(event.start, now)}`;
+  return {
+    gone: false,
+    where,
+    intro: mineSlot >= 0
+      ? `Une caméra a reconnu votre visage : ${where}.`
+      : `Votre visage n'est plus sur ce passage (${where}).`,
+    warning: faces.some((f) => !f.person) ? "Une personne inconnue était aussi là." : "",
+    note: away
+      ? "Rien ne change tant que vous n'appuyez pas sur un bouton."
+      : `La maison est maintenant en mode ${modeLabel(mode)} : la question ne se pose plus, rien à changer.`,
+    canPresent: away,
+    mineSlot: mineSlot >= 0 ? mineSlot : null,
+  };
+}
+
 // ---- l'API ------------------------------------------------------------------------------------------
 
 /** Les routes absentes d'un serveur plus ancien : `null`. */
@@ -139,6 +208,9 @@ export const ignoreGroup = (id, ignored = true) => request("POST", `/api/faces/g
 export const correctSignature = (signature, person) => request("POST", `/api/faces/${encodeURIComponent(signature)}/assign`, { person });
 /** Un visage d'un événement : même chose, et le serveur apprend. */
 export const correctEventFace = (eventId, slot, person) => request("POST", `/api/events/${encodeURIComponent(eventId)}/faces/${slot}/assign`, { person });
+export const addContact = (form) => request("POST", "/api/faces/contacts", contactBody(form));
+export const updateContact = (id, patch) => request("PUT", `/api/faces/contacts/${encodeURIComponent(id)}`, patch);
+export const forgetContact = (id) => request("DELETE", `/api/faces/contacts/${encodeURIComponent(id)}`);
 export const setConsent = (consent) => request("POST", "/api/me/faces/consent", { consent });
 export const forgetMe = () => request("DELETE", "/api/me/faces");
 

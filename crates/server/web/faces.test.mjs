@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  ON_THE_MAC, assignMenu, correctionLabels, eventTitle, faceNames, groupCaption, mergeTargets, namesFrom,
+  ON_THE_MAC, assignMenu, contactBody, contactFormReady, contactLine, contactsOf, correctionLabels, questionView, eventTitle, faceNames, groupCaption, mergeTargets, namesFrom,
   personCaption, photosText, splitGroups, statusNote, statusValue,
 } from "./faces.js";
 
@@ -95,4 +95,61 @@ test("le titre d'un événement avec des visages", () => {
 test("les boutons de correction d'un visage", () => {
   assert.deepEqual(correctionLabels({ person: "u2" }, names), { not: "Ce n'est pas Anna", pick: "C'est…" });
   assert.deepEqual(correctionLabels({ person: null }, names), { not: null, pick: "C'est…" });
+});
+
+test("le menu « C'est… » propose les contacts, marqués « sans compte »", () => {
+  const menu = assignMenu({
+    consenting: [{ person: "u1", display_name: "Hamdi" }, { person: "c-0123456789abcdef", display_name: "Marie", contact: true }],
+  });
+  assert.deepEqual(menu.map((m) => [m.label, m.enabled, m.note]), [["Hamdi", true, ""], ["Marie", true, "sans compte"]]);
+  assert.deepEqual(namesFrom({ consenting: [{ person: "c-0123456789abcdef", display_name: "Marie", contact: true }] }), { "c-0123456789abcdef": "Marie" });
+});
+
+test("les contacts : l'accord attesté, jamais sans accord ni sans nom", () => {
+  assert.equal(contactLine({ agreed_by: "Anna", child: false }), "Accord attesté par Anna");
+  assert.equal(contactLine({ agreed_by: "Anna", child: true }), "Accord attesté par Anna · enfant : accord d'un parent");
+  assert.equal(contactFormReady({ name: "Marie", agreed: true }), true);
+  assert.equal(contactFormReady({ name: "Marie", agreed: false }), false);
+  assert.equal(contactFormReady({ name: "Marie" }), false);
+  assert.equal(contactFormReady({ name: "   ", agreed: true }), false);
+  assert.equal(contactFormReady({ name: "x".repeat(41), agreed: true }), false);
+  assert.deepEqual(contactBody({ name: " Marie ", agreed: true }), { display_name: "Marie", agreed: true, child: false, counts_as_house: true });
+  assert.deepEqual(contactBody({ name: "Léo", agreed: true, child: true, house: false }), { display_name: "Léo", agreed: true, child: true, counts_as_house: false });
+  assert.deepEqual(contactsOf({ contacts: [{ display_name: "Zoé" }, { display_name: "Marie" }] }).map((c) => c.display_name), ["Marie", "Zoé"]);
+  assert.deepEqual(contactsOf(null), []);
+});
+
+test("la question « Est-ce bien vous ? » : ce qu'elle propose, et ce qu'elle dit quand elle est périmée", () => {
+  const now = Date.UTC(2026, 11, 12, 13, 0);
+  const event = (faces) => ({ id: "1-1", camera_name: "Entrée", start: now / 1000 - 60, faces });
+  // Absent : on peut passer en Présent ; mon visage est au rang 1.
+  const live = questionView(event([{ person: null }, { person: "u2" }]), { me: "u2", mode: "absent", now });
+  assert.equal(live.canPresent, true);
+  assert.equal(live.mineSlot, 1);
+  assert.equal(live.gone, false);
+  assert.match(live.intro, /reconnu votre visage : Entrée/);
+  assert.equal(live.warning, "Une personne inconnue était aussi là.");
+  assert.match(live.note, /Rien ne change tant que vous n'appuyez pas/);
+  // Vacances aussi ; sans inconnu, pas d'avertissement.
+  const holiday = questionView(event([{ person: "u2" }]), { me: "u2", mode: "vacances", now });
+  assert.equal(holiday.canPresent, true);
+  assert.equal(holiday.warning, "");
+  // Périmée : la maison est déjà en Présent (ou en Nuit) : rien n'est proposé.
+  for (const mode of ["present", "nuit"]) {
+    const stale = questionView(event([{ person: "u2" }]), { me: "u2", mode, now });
+    assert.equal(stale.canPresent, false, mode);
+    assert.match(stale.note, /la question ne se pose plus/);
+  }
+  // L'événement a été effacé : l'écran le dit, aucun bouton.
+  const gone = questionView(null, { me: "u2", mode: "absent", now });
+  assert.equal(gone.gone, true);
+  assert.equal(gone.canPresent, false);
+  assert.equal(gone.mineSlot, null);
+  assert.match(gone.intro, /n'existe plus/);
+  // Mon visage n'y est plus (déjà corrigé) : pas de « Ce n'est pas moi ».
+  const corrected = questionView(event([{ person: null }]), { me: "u2", mode: "absent", now });
+  assert.equal(corrected.mineSlot, null);
+  assert.match(corrected.intro, /n'est plus sur ce passage/);
+  // Sans compte connu (serveur ancien) : aucun visage n'est « le mien ».
+  assert.equal(questionView(event([{ person: "u2" }]), { me: "", mode: "absent", now }).mineSlot, null);
 });

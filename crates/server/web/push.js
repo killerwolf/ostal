@@ -196,6 +196,13 @@ export function clickTarget(url, origin) {
   return new URL("/app/", origin).href;
 }
 
+/** `#question=<id>` → l'identifiant du passage dont la question « Est-ce bien vous ? » s'ouvre, sinon
+ *  `null`. L'adresse ne porte que cet identifiant : aucun jeton, aucune action. */
+export function questionFromHash(hash) {
+  const m = /^#question=([0-9a-z-]{1,64})$/.exec(hash ?? "");
+  return m ? m[1] : null;
+}
+
 /** `#evenement=<id>` → l'identifiant de l'événement à ouvrir, sinon `null`. */
 export function eventFromHash(hash) {
   const m = /^#evenement=([0-9a-z-]{1,64})$/.exec(hash ?? "");

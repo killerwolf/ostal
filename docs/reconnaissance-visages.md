@@ -2,7 +2,7 @@
 
 [← Retour au README](../README.md) · [Détection](detection.md) · [Présence](comptes-presence.md) · [Notifications](notifications.md) · [Automatisations](automatisations.md) · [Données](donnees.md)
 
-**Statut : lots 1 (moteur), 2 (serveur), 3 (app web), 4 (app de bureau et Ostal Server) et 5 (alertes et automatisations) faits ; le moteur n'a pas encore vu de vrai visage en production.** Cible : version 2.2 (après la 2.1.0). Rédigée le
+**Statut : lots 1 (moteur), 2 (serveur), 3 (app web), 4 (app de bureau et Ostal Server), 5 (alertes et automatisations) et 6 (« Est-ce bien vous ? » et contacts sans compte) faits ; le moteur n'a pas encore vu de vrai visage en production.** Cible : version 2.2 (après la 2.1.0). Rédigée le
 9/12/2026 à partir de la discussion avec Hamdi.
 
 ### Ce qui est fait (lot 2, branche `claude/visages-serveur`)
@@ -95,12 +95,80 @@
   de compte reconnaissable.
 - Pas de page Notifications dans l'app de bureau (elle n'en a pas) ; pas d'éditeur de règles dans l'app web.
 
+### Lot 6 : « Est-ce bien vous ? » et contacts sans compte
+
+**Décision d'Hamdi (12/12/2026) : la caméra ne change jamais la présence ni le mode.** L'option « une
+caméra qui reconnaît quelqu'un compte comme sa présence » est **abandonnée**. La raison : avec le code
+actuel, une présence déclarée « à la maison » fait passer **Absent ou Vacances à Présent tout de suite**
+(`presence::auto_mode`, arrivée) ; une reconnaissance fausse, ou une photo de la personne montrée à une
+caméra extérieure, éteindrait alors les caméras intérieures (Présent : « Éteinte »), arrêterait les règles
+« seulement en Absent ou Vacances » et, depuis le lot 5, ne préviendrait plus pour les gens reconnus. Une
+présence déclarée par une caméra bloquerait aussi l'armement (`others_at_home` compte toute déclaration
+« à la maison », quelle qu'en soit la source). **Aucun de ces chemins ne lit la reconnaissance** :
+`follow_presence`, `apply_wifi_rule` et `others_at_home` n'ont pas bougé, et un essai vérifie que mode et
+présence déclarée restent tels quels après une reconnaissance.
+
+À la place, **une question posée à la personne** :
+
+- **Quand** : en **Absent ou Vacances**, quand une personne **avec un compte** est reconnue par une
+  caméra (toutes les caméras), ses **propres appareils abonnés aux passages** reçoivent « **Est-ce bien
+  vous ? · Entrée** » **à la place** de l'alerte ordinaire du passage ; les autres abonnés gardent
+  l'alerte ordinaire du lot 5 (avec le nom). Sans appareil abonné (ou sans la catégorie « Détections »),
+  rien de plus : la personne ne reçoit pas de question et le délai ci-dessous ne démarre pas. Un contact sans
+  compte n'en reçoit **jamais**. Le texte reste générique (écran verrouillé : ni le mode, ni ce que la
+  réponse change) ; si le passage contient aussi un inconnu, il le dit : « Une personne inconnue était
+  aussi là. »
+- **Pas de rafale** : au plus **une question par personne toutes les 10 minutes** ; pendant ce délai, les
+  passages suivants redonnent l'alerte ordinaire (`Push::take_question`, `QUESTION_GAP`).
+- **L'écran** (app web, adresse `/app/#question=<id du passage>`, ouverte au toucher de la notification) :
+  la capture, la phrase de la question, puis **« Passer la maison en Présent »** (`PUT /api/mode`) et
+  **« Ce n'est pas moi »** (la correction existante, `POST /api/events/{id}/faces/{rang}/assign`) ;
+  « Voir le passage » ouvre la fiche. **Question périmée** (maison déjà en Présent ou en Nuit, ou
+  passage effacé) : l'écran le dit et ne propose plus de changer le mode. Les boutons d'action dans la
+  notification ne marchent pas partout (iPhone) : l'écran de l'app est la voie principale.
+- **« Éteindre cette caméra » n'existe pas** : aucune commande de session ne coupe une caméra (le réglage
+  des caméras se fait dans Ostal Server, sur le Mac ; la pause de la détection est une protection de
+  charge, pas un réglage). Le bouton est donc **laissé de côté**, sans commande inventée.
+- **Sécurité** : la notification ne porte **que l'identifiant du passage**, aucun jeton, aucune action ;
+  seul un appui, dans une session connectée, avec les droits que le serveur exige déjà (`ChangeMode` pour le
+  mode, `ControlDevices` pour corriger un visage), agit ; sans réponse, rien ne se passe. Un compte sans le
+  droit voit le refus du serveur sur l'écran.
+
+**Contacts sans compte** (famille, aide à domicile, enfants) :
+
+- Un membre de la maison (droit `ControlDevices`) ajoute un contact (nom de 40 caractères au plus,
+  20 contacts au plus) en cochant **« La personne a donné son accord »** (obligatoire : sans la case,
+  l'API refuse) ; pour un enfant, la case « C'est un enfant : un parent a donné son accord ». Le compte qui
+  atteste et la date restent écrits avec le contact (`agreed_by`, `agreed_at`).
+- Il est **reconnu comme un compte** (mêmes signatures, mêmes groupes, « C'est… » le propose, marqué
+  « sans compte »), mais **ne peut ni se connecter ni recevoir quoi que ce soit** (jamais de question, jamais
+  d'alerte à lui). Identifiant `c-` et 16 chiffres hexadécimaux : il ne se confond pas avec un compte.
+- **Oubli complet** (« Oublier ce contact », `DELETE /api/faces/contacts/{id}`, confirmé) : signatures,
+  vignettes, fichier, accord, fiche, et son nom disparaît des passages (ils repassent à « Personne »).
+  Rien ne reste sur le disque (essai qui liste le dossier). « Tout effacer » (Ostal Server) emporte aussi
+  les contacts. Un contact ne peut pas s'effacer lui-même : il n'a pas de compte, seuls les membres de la
+  maison le font.
+- Case **« Compter comme gens de la maison »** (cochée par défaut) : cochée, un passage où il est seul ne
+  prévient pas en Présent ou Nuit, et le filtre « quelqu'un de la maison » le compte. Décochée (une aide à
+  domicile qu'on veut voir signalée), le passage prévient comme celui d'un inconnu en Présent et Nuit, avec son
+  nom. Elle est posée sur chaque visage au moment de la reconnaissance (`FaceMatch.outside`) : la
+  changer ne vaut que pour les passages suivants. En Absent et Vacances, la notification part toujours.
+- Fichier `serveur/visages/contacts.json` (0600, jamais dans la sauvegarde `.ostal`). Écrans : Réglages ›
+  Visages de l'app web, et page Visages de l'app de bureau.
+
+**Plus tard, rien à coder** : les **signatures « nuit » séparées** et le **seuil par caméra** attendent de
+**vraies captures** (jour et infrarouge) passées dans `faces-essai` : aujourd'hui les seuils n'ont été mesurés
+que sur 29 photos de téléphone de jour, et on ne sait pas encore si les signatures de nuit se comparent mal à
+celles du jour. La comparaison actuelle mélange jour et nuit (`Sig.night` est déjà gardé, seul le seuil
+change). À décider avec les mesures, pas avant.
+
 ### Ce qui reste
 
 - **Essayer le moteur sur de vrais visages** et **choisir les seuils** avec `faces-essai` sur de
   vraies captures (lot 1) : la netteté et les seuils 0,40 / 0,55 ne sont pas étalonnés.
 - Voir les deux écrans du lot 4 dessinés (captures sur le Mac).
-- Présence par la caméra et signatures « nuit » séparées (lot 6), contacts sans compte.
+- Signatures « nuit » séparées et seuil par caméra : seulement après de vraies captures (voir lot 6).
+- Voir les écrans du lot 6 dans l'app de bureau (l'app web a été vue sur le serveur de test).
 
 ## Le but
 
@@ -119,7 +187,8 @@ des gens de la maison**, les rattacher à leur compte, et ne plus alerter pour e
 - **Pas d'identification d'inconnus** : un visage non nommé reste « Inconnu », jamais rapproché
   d'une base extérieure.
 - **Pas une clé** : un visage reconnu n'ouvre rien, ne désarme rien et **ne coupe jamais une alerte
-  en mode Absent ou Vacances** (une photo tenue devant la caméra pourrait tromper le modèle).
+  en mode Absent ou Vacances** (une photo tenue devant la caméra pourrait tromper le modèle). Il ne
+  change **ni le mode, ni la présence** : voir « Présence ».
 - **Pas de suivi** : pas de « où était Anna à 15 h » ni de journal de passages par personne au-delà
   des événements, qui gardent leur rétention actuelle (7 jours).
 
@@ -234,9 +303,12 @@ Nouvelle règle par défaut pour les **détections caméra** :
 
 ### Présence
 
-Option (éteinte au départ) : « Une caméra qui reconnaît quelqu'un compte comme sa présence ». Elle
-peut faire passer une personne « à la maison » (jamais « partie »). À garder séparée tant que la
-reconnaissance n'a pas fait ses preuves.
+**La caméra ne déclare jamais la présence de personne, et ne change jamais le mode** (décision du
+12/12/2026, détails au lot 6). L'idée d'une option « une caméra qui reconnaît quelqu'un compte comme sa
+présence » est abandonnée : une fausse reconnaissance, ou une photo montrée à la caméra, ferait passer la
+maison d'Absent à Présent (caméras intérieures éteintes, alertes coupées). À la place, en Absent et Vacances,
+la personne reconnue reçoit la question « Est-ce bien vous ? » et **décide elle-même**, dans l'app, de passer
+la maison en Présent ou non.
 
 ## Interface
 
@@ -248,6 +320,10 @@ reconnaissance n'a pas fait ses preuves.
   CoreML »), « Tout effacer ».
 - Droit : nommer et corriger demandent le droit **caméras** ; chacun peut toujours effacer **son**
   visage.
+- **Contacts sans compte** : dans « Les gens de la maison », une carte par contact (marquée « sans compte »,
+  accord attesté, case « Compter comme gens de la maison », « Oublier ce contact ») et « Ajouter un contact
+  sans compte » (nom, « La personne a donné son accord », enfant, case).
+- **Question « Est-ce bien vous ? »** : écran de l'app web ouvert par la notification (lot 6).
 
 ## Moteur réel (lot 1)
 
@@ -293,10 +369,12 @@ reconnaissance n'a pas fait ses preuves.
 
 | Fichier | Contenu |
 |---|---|
-| `serveur/visages/reglages.json` | interrupteur, seuils, option présence ; 0600 |
+| `serveur/visages/reglages.json` | interrupteur et seuils ; 0600 (l'ancienne « option présence » est abandonnée) |
 | `serveur/visages/personnes/<compte>.bin` | signatures de la personne (128 nombres chacune, jour / nuit), 0600 |
 | `serveur/visages/vignettes/<id>.jpg` | une petite vignette (112 × 112) par signature gardée, pour l'app ; 0600 |
 | `serveur/visages/inconnus.json` | groupes d'inconnus (centres, ids des signatures, événements d'origine) ; suit la rétention des événements |
+| `serveur/visages/consentements.json` | les comptes qui ont accepté d'être reconnus ; 0600 |
+| `serveur/visages/contacts.json` | les contacts sans compte : nom, compte qui atteste l'accord, date, enfant, case « gens de la maison » ; 0600 ; effacé avec le dernier contact |
 
 - Comme le reste de `serveur/` : **propre à ce Mac, jamais dans la sauvegarde `.ostal`**, jamais
   dans les journaux (ni signature, ni score par personne au-delà du niveau debug).
@@ -314,6 +392,14 @@ ne concernent que son propre compte et sont toujours permis. Détails dans `crat
 une signature **ne change pas** l'événement quand elle vient de la fiche d'une personne (seuls les
 groupes d'inconnus gardent le lien vers l'événement d'origine). `POST /api/me/faces/consent {consent}` :
 retirer l'accord efface aussi le visage.
+
+Contacts sans compte (lot 6) : `POST /api/faces/contacts {display_name, agreed, child, counts_as_house}`
+(`agreed` doit être vrai ; le compte de la session atteste) · `PUT /api/faces/contacts/{id}
+{display_name?, counts_as_house?}` · `DELETE /api/faces/contacts/{id}` (oubli complet), tous trois avec le
+droit `ControlDevices`. `GET /api/faces/groups` rend aussi `contacts` (et les contacts dans `consenting` et
+`people`, avec `contact: true`) ; `POST …/assign` accepte l'identifiant d'un contact ; `GET
+/api/faces/status` rend `me` (le compte qui interroge). Le champ `outside` de `faces[]` (absent = faux) dit
+qu'un contact reconnu ne compte pas parmi les gens de la maison.
 
 Esquisse d'origine :
 
@@ -342,17 +428,18 @@ quand l'interrupteur est éteint.
 4. **App de bureau** : même écran, mêmes mots (test de parité avec l'app web).
 5. **Alertes et automatisations** : règle par défaut des notifications, filtre du déclencheur,
    `{qui}`.
-6. **(Plus tard)** présence par la caméra, signatures « nuit » séparées.
+6. **« Est-ce bien vous ? » et contacts sans compte** (fait) ; la présence par la caméra est abandonnée.
+7. **(Plus tard, après de vraies captures)** signatures « nuit » séparées, seuil par caméra.
 
 ## Questions ouvertes
 
 - Faut-il **garder les vignettes**, ou seulement les signatures (plus discret, mais impossible de
   revoir ce qui a été appris) ? Proposition : les garder, effaçables.
-- **Invités réguliers** (famille, ménage) sans compte : leur créer un « contact » sans compte, ou
-  seulement « Ignorer » ? Proposition : un contact sans compte, avec le même consentement demandé
-  oralement et une case « La personne a donné son accord ».
-- **Enfants** : même règle de consentement, donné par un parent.
-- Le seuil se règle-t-il **par caméra** (une caméra loin de la porte voit des visages plus petits) ?
+- ~~**Invités réguliers** (famille, ménage) sans compte~~ : **décidé** (lot 6) : un contact sans compte, avec
+  « La personne a donné son accord » attesté par un compte de la maison.
+- ~~**Enfants**~~ : **décidé** : l'accord est celui d'un parent (case dédiée, notée sur le contact).
+- Le seuil se règle-t-il **par caméra** (une caméra loin de la porte voit des visages plus petits) ? **Plus
+  tard**, après de vraies captures de chaque caméra (`faces-essai`) : rien à coder avant.
 
 ## Essais
 

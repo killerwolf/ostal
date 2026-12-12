@@ -220,7 +220,9 @@ function seedFaces(now, scenario) {
       { person: "u2", display_name: "Anna", consent: true },
       { person: "u3", display_name: "Léa", consent: false },
     ],
-    people: { u1: sigs(0x100, 9), u2: sigs(0x200, 5), u3: [] },
+    people: { u1: sigs(0x100, 9), u2: sigs(0x200, 5), u3: [], "c-00000000000000c1": sigs(0x600, 4) },
+    // Les contacts sans compte (leurs signatures sont dans `people`, sous leur identifiant).
+    contacts: [{ person: "c-00000000000000c1", display_name: "Marie", agreed_by: "Hamdi", agreed_at: now - 86400 * 4, child: false, counts_as_house: true }],
     groups: [
       { id: hex(0xa1), sigs: sigs(0x300, 14), ignored: false, cameras: [camId(1), camId(2)], last_seen: now - 3600 * 5 },
       { id: hex(0xa2), sigs: sigs(0x400, 3), ignored: false, cameras: [camId(3)], last_seen: now - 86400 * 2 },
@@ -234,7 +236,7 @@ function seedEvents(now, scenario) {
     const start = parisClock(now * 1000, daysAgo, h, mi);
     return { id, camera_id: camId(cam), camera_name: name, classes, score: 0.9, start, end: start + 24, has_clip: false, clip_s: 0, in_progress: false, ...(niveau != null ? { niveau } : {}), ...(description ? { description } : {}) };
   };
-  const faces = scenario === "visages" ? { e1: [{ person: "u1", score: 0.71 }], e4: [{ person: null, score: 0.21 }], e5: [{ person: "u2", score: 0.58 }, { person: null, score: 0.12 }] } : {};
+  const faces = scenario === "visages" ? { e1: [{ person: "u1", score: 0.71 }], e4: [{ person: null, score: 0.21 }], e5: [{ person: "u2", score: 0.58 }, { person: null, score: 0.12 }], e8: [{ person: "u1", score: 0.66 }, { person: null, score: 0.14 }] } : {};
   const withFaces = (e) => (faces[e.id.slice(0, 2)] ? { ...e, faces: faces[e.id.slice(0, 2)] } : e);
   return [
     ev("e1-garage-personne", 2, "Garage", ["personne"], 0, 14, 5, 1, "Une personne s'approche de la porte du garage."),
@@ -244,6 +246,7 @@ function seedEvents(now, scenario) {
     ev("e5-entree-personne", 1, "Entrée", ["personne"], 1, 17, 45, 1),
     ev("e6-garage-vehicule", 2, "Garage", ["vehicule"], 1, 8, 12),
     ev("e7-jardin-animal", 3, "Jardin", ["chien"], 1, 6, 40),
+    ev("e8-entree-personne", 1, "Entrée", ["personne"], 0, 15, 2),
   ].map(withFaces);
 }
 
@@ -643,7 +646,10 @@ export function start({ port = 0, scenario = "normal", quiet = true, web = WEB }
     if (pathname.startsWith("/api/faces") || pathname.startsWith("/api/me/faces") || /^\/api\/events\/[0-9a-z-]+\/faces\//.test(pathname)) {
       const F = S.faces;
       if (!F) return apiError(res, 404, "not_found");
-      const people = () => F.accounts.filter((a) => a.consent).map((a) => ({ person: a.person, display_name: a.display_name, count: F.people[a.person].length, thumbs: F.people[a.person].slice(0, 12) }));
+      const contactPeople = () => F.contacts.map((c) => ({ person: c.person, display_name: c.display_name, count: F.people[c.person].length, thumbs: F.people[c.person].slice(0, 12), contact: true }));
+      const people = () => [...F.accounts.filter((a) => a.consent).map((a) => ({ person: a.person, display_name: a.display_name, count: F.people[a.person].length, thumbs: F.people[a.person].slice(0, 12) })), ...contactPeople()];
+      const canBeNamed = (id) => F.accounts.find((a) => a.person === id)?.consent || F.contacts.some((c) => c.person === id);
+      const outsideOf = (id) => F.contacts.some((c) => c.person === id && !c.counts_as_house);
       const changed = () => broadcast({ type: "faces_changed" });
       const done = () => { changed(); return sendJson(res, 202, { accepted: true }); };
       const move = (sig, to) => {
@@ -654,7 +660,7 @@ export function start({ port = 0, scenario = "normal", quiet = true, web = WEB }
         else F.groups.push({ id: sig, sigs: [sig], ignored: false, cameras: [camId(1)], last_seen: Math.floor(Date.now() / 1000) });
       };
       if (method === "GET" && pathname === "/api/faces/status") {
-        return sendJson(res, 200, { enabled: F.on, available: F.on, engine: F.on ? "YuNet + SFace, CoreML" : "éteinte", threshold_day: 0.4, threshold_night: 0.55, unknown_groups: F.groups.length, my_consent: F.accounts[0].consent, my_signatures: F.people.u1.length });
+        return sendJson(res, 200, { enabled: F.on, available: F.on, engine: F.on ? "YuNet + SFace, CoreML" : "éteinte", threshold_day: 0.4, threshold_night: 0.55, unknown_groups: F.groups.length, my_consent: F.accounts[0].consent, my_signatures: F.people.u1.length, me: "u1" });
       }
       if (pathname === "/api/faces/settings") return apiError(res, 403, "forbidden", "La reconnaissance des visages se règle dans Ostal Server, sur le Mac");
       if (method === "GET" && pathname === "/api/faces/groups") {
@@ -663,6 +669,7 @@ export function start({ port = 0, scenario = "normal", quiet = true, web = WEB }
           people: people(),
           consenting: people(),
           without_consent: F.accounts.filter((a) => !a.consent).map((a) => ({ person: a.person, display_name: a.display_name, count: 0, thumbs: [] })),
+          contacts: F.contacts.map((c) => ({ ...c, count: F.people[c.person].length, thumbs: F.people[c.person].slice(0, 12) })),
         });
       }
       if (method === "GET" && (m = /^\/api\/faces\/thumb\/([0-9a-f]{16})$/.exec(pathname))) {
@@ -680,16 +687,16 @@ export function start({ port = 0, scenario = "normal", quiet = true, web = WEB }
           F.groups = F.groups.filter((x) => x !== other);
           return done();
         }
-        const account = F.accounts.find((a) => a.person === body?.person);
+        const account = F.accounts.find((a) => a.person === body?.person) ?? F.contacts.find((c) => c.person === body?.person);
         if (!account) return apiError(res, 404, "not_found", "compte inconnu");
-        if (!account.consent) return apiError(res, 400, "bad_request", "ce compte n'a pas accepté d'être reconnu");
+        if (account.consent === false) return apiError(res, 400, "bad_request", "ce compte n'a pas accepté d'être reconnu");
         F.people[account.person].push(...g.sigs);
         F.groups = F.groups.filter((x) => x !== g);
         return done();
       }
       if (method === "POST" && (m = /^\/api\/faces\/([0-9a-f]{16})\/assign$/.exec(pathname))) {
         const to = body?.person ?? null;
-        if (to && !F.accounts.find((a) => a.person === to)?.consent) return apiError(res, 400, "bad_request", "ce compte n'a pas accepté d'être reconnu");
+        if (to && !canBeNamed(to)) return apiError(res, 400, "bad_request", "ce compte n'a pas accepté d'être reconnu");
         move(m[1], to);
         return done();
       }
@@ -698,10 +705,37 @@ export function start({ port = 0, scenario = "normal", quiet = true, web = WEB }
         const slot = Number(m[2]);
         if (!event?.faces?.[slot]) return apiError(res, 404, "not_found", "introuvable");
         const to = body?.person ?? null;
-        if (to && !F.accounts.find((a) => a.person === to)?.consent) return apiError(res, 400, "bad_request", "ce compte n'a pas accepté d'être reconnu");
-        event.faces[slot] = { ...event.faces[slot], person: to };
+        if (to && !canBeNamed(to)) return apiError(res, 400, "bad_request", "ce compte n'a pas accepté d'être reconnu");
+        event.faces[slot] = { score: event.faces[slot].score, person: to, ...(to && outsideOf(to) ? { outside: true } : {}) };
         broadcast({ type: "detection", event });
         return done();
+      }
+      if (method === "POST" && pathname === "/api/faces/contacts") {
+        if (body?.agreed !== true) return apiError(res, 400, "bad_request", "l'accord de la personne est requis");
+        const name = String(body?.display_name ?? "").trim();
+        if (!name || name.length > 40) return apiError(res, 400, "bad_request", "nom invalide (1 à 40 caractères)");
+        const id = `c-${(0xc2 + F.contacts.length).toString(16).padStart(16, "0")}`;
+        const contact = { person: id, display_name: name, agreed_by: "Hamdi", agreed_at: Math.floor(Date.now() / 1000), child: body?.child === true, counts_as_house: body?.counts_as_house !== false };
+        F.contacts.push(contact);
+        F.people[id] = [];
+        changed();
+        return sendJson(res, 201, { ...contact, count: 0, thumbs: [] });
+      }
+      if ((m = /^\/api\/faces\/contacts\/(c-[0-9a-f]{16})$/.exec(pathname))) {
+        const contact = F.contacts.find((c) => c.person === m[1]);
+        if (!contact) return apiError(res, 404, "not_found", "introuvable");
+        if (method === "PUT") {
+          if (typeof body?.display_name === "string") contact.display_name = body.display_name.trim() || contact.display_name;
+          if (typeof body?.counts_as_house === "boolean") contact.counts_as_house = body.counts_as_house;
+          changed();
+          return sendJson(res, 200, { ...contact, count: F.people[contact.person].length, thumbs: F.people[contact.person].slice(0, 12) });
+        }
+        if (method === "DELETE") {
+          F.contacts = F.contacts.filter((c) => c !== contact);
+          delete F.people[contact.person];
+          for (const e of S.events) if (e.faces) e.faces = e.faces.filter((f) => f.person !== contact.person);
+          return done();
+        }
       }
       if (method === "POST" && pathname === "/api/me/faces/consent") {
         F.accounts[0].consent = body?.consent === true;

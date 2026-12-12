@@ -47,6 +47,15 @@ Chaque appareil choisit ses catégories (toutes cochées au départ) :
   Entrée »). Le choix **« Ne pas me prévenir pour les gens de la maison »** (Réglages › Notifications, sous
   « Me prévenir pour ») est **par appareil**, coché par défaut. Le nom reste dans la maison : il n'est jamais
   envoyé à l'API d'Anthropic (seule l'image part, pour la description).
+- **« Est-ce bien vous ? »** (en **Absent** et **Vacances** seulement, [détails : lot 6](reconnaissance-visages.md)) :
+  quand une personne **avec un compte** est reconnue par une caméra, **ses** appareils reçoivent « Est-ce bien
+  vous ? · Entrée » **à la place** de l'alerte du passage ; les autres appareils gardent l'alerte ordinaire
+  (avec le nom). Un inconnu dans le passage est dit dans le texte. Au plus **une question par personne toutes
+  les 10 minutes** (ensuite, l'alerte ordinaire) ; sans appareil abonné aux passages : rien de plus ; un
+  contact sans compte n'en reçoit jamais. Le toucher ouvre un petit écran de l'app (capture, « Passer la
+  maison en Présent », « Ce n'est pas moi ») : **la notification ne porte aucun jeton et rien ne change sans
+  un appui** dans une session connectée, avec les droits habituels. Le texte ne dit pas le mode de la maison
+  (écran verrouillé).
 - Pour une alerte plus fine (seulement en mode Absent, seulement la porte d'entrée…), décochez
   « Détections caméra » et faites une règle « Quand une détection… seulement si le mode est Absent →
   Notifier » : elle arrive par la catégorie « Règles ».

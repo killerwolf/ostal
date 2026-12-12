@@ -82,6 +82,7 @@ les données restent sur le Mac qui le fait tourner, dans :
 | `serveur/visages/vignettes/<signature>.jpg` | une vignette 112 × 112 par signature gardée, pour l'app ; 0600 ; part avec sa signature |
 | `serveur/visages/inconnus.json` | les groupes de visages inconnus (signatures, événement d'origine, dates), 7 jours comme les événements ; 0600 |
 | `serveur/visages/consentements.json` | les comptes qui ont accepté d'être reconnus ; 0600 |
+| `serveur/visages/contacts.json` | les **contacts sans compte** (famille, aide à domicile) : nom, compte qui atteste leur accord (« La personne a donné son accord »), date, enfant, case « Compter comme gens de la maison » ; leurs signatures sont dans `personnes/c-….bin` ; 0600, jamais exportés ; effacés par « Oublier ce contact » (tout, tout de suite) ou « Tout effacer » |
 | `models/` | facultatif (utilisateurs avancés) : modèle de détection et ONNX Runtime pris quand l'application n'embarque pas les siens ; `coreml-cache/` (modèle compilé par CoreML, 0700) ; pas dans la sauvegarde |
 | `serveur/descriptions.json` | réglages des [descriptions](descriptions.md) (ticket n° 19) **et clé d'API Anthropic**, en clair, droits 0600 ; propre à ce Mac, **jamais exportée** dans la sauvegarde (la clé se ressaisit sur un autre Mac) |
 | `serveur/push-vapid.json` | clé privée VAPID des [notifications](notifications.md) (ticket n° 17), droits 0600 ; propre à ce Mac, **jamais exportée** (une nouvelle clé oublie les abonnements : les appareils se réabonnent) |

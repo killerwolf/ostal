@@ -110,6 +110,7 @@ function applyEvent(e) {
       const notice = e.mode !== state.mode ? modeChangeNotice(e.mode, e.source, modeRequested) : null;
       if (e.mode === modeRequested) modeRequested = null;
       if (isMode(e.mode)) state.mode = e.mode;
+      if (questionUi.open) renderQuestion();
       if (notice) showModeNotice(notice);
       scheduleRender(true);
       loadPresence();
@@ -1992,6 +1993,9 @@ function closeSheet() {
   connUi.open = false;
   facesUi.open = false;
   facesUi.menu = null;
+  facesUi.adding = false;
+  facesUi.form = null;
+  questionUi.open = false;
   eventSheet = null;
   extUi.open = false;
   energyUi.open = false;
@@ -2672,7 +2676,7 @@ function renderAccount() {
 // Réglages › Visages (les gens de la maison, les groupes à nommer, les ignorés), les corrections sur un
 // événement et, dans Compte, l'accord de chacun et « Oublier mon visage ». **L'interrupteur ne se règle
 // que sur le Mac** : l'app ne fait que le dire. Aucune empreinte ne passe ici, seulement des vignettes.
-const facesUi = { open: false, status: null, groups: null, loaded: false, error: "", busy: false, menu: null };
+const facesUi = { open: false, status: null, groups: null, loaded: false, error: "", busy: false, menu: null, adding: false, form: null };
 const faceThumbs = faces.createFaceThumbs();
 let faceNames = {};
 let facesTimer = null;
@@ -2788,9 +2792,12 @@ function renderFaces() {
   const cards = make("div", "list");
   for (const p of [...known.values()].filter((x) => consenting.has(x.person)).sort((a, b) => a.display_name.localeCompare(b.display_name, "fr"))) {
     const mine = (facesUi.groups?.people ?? []).find((x) => x.person === p.person) ?? p;
+    const contact = faces.contactsOf(facesUi.groups).find((c) => c.person === p.person);
     const card = make("div", "face-card");
     const head = make("div", "face-head");
-    head.append(make("strong", "", p.display_name), make("span", "row-value", faces.personCaption(mine)));
+    const who = make("strong", "", p.display_name);
+    if (contact) who.append(" ", make("span", "face-tag", faces.CONTACT_TAG));
+    head.append(who, make("span", "row-value", faces.personCaption(mine)));
     card.appendChild(head);
     if (mine.thumbs?.length) {
       const strip = make("div", "face-thumbs");
@@ -2807,10 +2814,12 @@ function renderFaces() {
     } else {
       card.appendChild(make("p", "face-hint", "Aucune photo pour l'instant : nommez un groupe ci-dessous."));
     }
+    if (contact) card.appendChild(contactControls(contact));
     cards.appendChild(card);
   }
   if (!cards.children.length) cards.appendChild(make("p", "group-note", "Personne n'a encore donné son accord. Chacun le fait dans Réglages › Compte."));
   people.appendChild(cards);
+  people.appendChild(contactAdder());
 
   // À nommer : les groupes d'inconnus.
   const { pending, ignored } = faces.splitGroups(facesUi.groups?.groups);
@@ -2888,6 +2897,180 @@ function faceGroupRow(g, pending) {
     row.appendChild(menu);
   }
   return row;
+}
+
+/** Sous la carte d'un contact sans compte : qui a attesté son accord, la case « gens de la maison », l'oubli. */
+function contactControls(contact) {
+  const box = make("div", "face-contact");
+  box.appendChild(make("p", "face-hint", faces.contactLine(contact)));
+  box.appendChild(switchRow(faces.CONTACT_HOUSE, contact.counts_as_house, (checked) => {
+    faceAction(() => faces.updateContact(contact.person, { counts_as_house: checked }));
+  }, { disabled: facesUi.busy }));
+  box.appendChild(make("p", "face-hint", faces.CONTACT_HOUSE_NOTE));
+  const forget = make("button", "row danger");
+  forget.type = "button";
+  forget.disabled = facesUi.busy;
+  forget.appendChild(make("span", "row-text", "Oublier ce contact"));
+  forget.addEventListener("click", async () => {
+    const n = contact.count;
+    const text = `${n === 1 ? "1 photo gardée sur le Mac de la maison est effacée" : `${faces.photosText(n)} gardées sur le Mac de la maison sont effacées`} tout de suite, avec son nom, et ses anciens passages repassent à « Personne ». Cela ne peut pas être annulé.`;
+    if (!await askConfirm({ title: `Oublier ${contact.display_name} ?`, text, action: "Oublier ce contact" })) return;
+    faceAction(() => faces.forgetContact(contact.person));
+  });
+  box.appendChild(forget);
+  return box;
+}
+
+/** « Ajouter un contact sans compte » : le bouton, puis le formulaire (nom, accord attesté, enfant, case). */
+function contactAdder() {
+  const host = make("div", "face-contact-add");
+  if (!facesUi.adding) {
+    const open = make("button", "btn");
+    open.type = "button";
+    open.textContent = "Ajouter un contact sans compte";
+    open.disabled = facesUi.busy;
+    open.addEventListener("click", () => {
+      facesUi.adding = true;
+      facesUi.form = { name: "", agreed: false, child: false, house: true };
+      renderFaces();
+    });
+    host.appendChild(open);
+    return host;
+  }
+  const form = facesUi.form;
+  const box = make("form", "face-contact-form");
+  box.addEventListener("submit", (e) => e.preventDefault());
+  const label = make("label", "face-field");
+  label.appendChild(make("span", "face-hint", "Nom (40 caractères au plus)"));
+  const name = make("input");
+  name.type = "text";
+  name.maxLength = 40;
+  name.autocomplete = "off";
+  name.value = form.name;
+  label.appendChild(name);
+  const add = make("button", "btn face-accent", "Ajouter");
+  add.type = "submit";
+  const sync = () => { add.disabled = facesUi.busy || !faces.contactFormReady(form); };
+  name.addEventListener("input", () => { form.name = name.value; sync(); });
+  const rows = make("div", "list");
+  rows.append(
+    checkRow(faces.CONTACT_AGREED, form.agreed, (checked) => { form.agreed = checked; sync(); }),
+    checkRow(faces.CONTACT_CHILD, form.child, (checked) => { form.child = checked; }),
+    switchRow(faces.CONTACT_HOUSE, form.house, (checked) => { form.house = checked; }),
+  );
+  const cancel = make("button", "btn", "Annuler");
+  cancel.type = "button";
+  cancel.addEventListener("click", () => { facesUi.adding = false; facesUi.form = null; renderFaces(); });
+  add.addEventListener("click", () => {
+    if (!faces.contactFormReady(form)) return;
+    facesUi.adding = false;
+    facesUi.form = null;
+    faceAction(() => faces.addContact(form));
+  });
+  sync();
+  const actions = make("div", "face-actions");
+  actions.append(add, cancel);
+  box.append(label, rows);
+  for (const line of faces.CONTACT_TEXT) box.appendChild(make("p", "face-hint", line));
+  box.appendChild(actions);
+  host.appendChild(box);
+  return host;
+}
+
+// ---- La question « Est-ce bien vous ? » (notification `#question=<id>`) -------------------------------------
+// Envoyée à la personne reconnue par une caméra quand la maison est en Absent ou Vacances. L'écran montre la
+// capture et propose « Passer la maison en Présent » et « Ce n'est pas moi » ; **rien ne change sans un appui**,
+// dans cette session, avec les droits que le serveur exige déjà pour changer le mode ou corriger un visage. Il
+// n'y a pas de bouton « Éteindre cette caméra » : aucune commande de session n'existe pour cela (les caméras
+// se règlent dans Ostal Server, sur le Mac).
+const questionUi = { open: false, id: "", event: null, busy: false, error: "", done: "" };
+
+async function openQuestion(id) {
+  closeSheet();
+  Object.assign(questionUi, { open: true, id, event: null, busy: false, error: "", done: "" });
+  const body = $("#sheet-body");
+  body.dataset.id = "question";
+  $("#sheet-title").textContent = "Est-ce bien vous ?";
+  body.replaceChildren(make("p", "group-note", "Chargement…"));
+  showSheet();
+  try {
+    if (!facesUi.loaded) await loadFaces();
+    questionUi.event = await api.request("GET", `/api/events/${encodeURIComponent(id)}`);
+  } catch (error) {
+    // 404 : le passage a été effacé ; toute autre erreur est dite telle quelle.
+    if (error?.status === 404) questionUi.event = null;
+    else questionUi.error = reasonOf(error, "Le passage n'a pas pu être lu.");
+  }
+  if (questionUi.open && questionUi.id === id) renderQuestion();
+}
+
+function renderQuestion() {
+  const body = $("#sheet-body");
+  if (!questionUi.open || body.dataset.id !== "question") return;
+  const view = faces.questionView(questionUi.event, { me: facesUi.status?.me ?? "", mode: state.mode });
+  const stack = make("div", "stack");
+  if (!view.gone) {
+    const shot = document.createElement("canvas");
+    shot.className = "ev-shot";
+    stack.appendChild(shot);
+    thumbs.draw(questionUi.event.id, shot).then((ok) => { if (!ok) shot.hidden = true; });
+  }
+  stack.appendChild(make("p", "ev-note", view.intro));
+  if (view.warning) stack.appendChild(make("p", "ev-note question-warning", view.warning));
+  const note = questionUi.done || (view.gone ? "" : view.note);
+  if (note) stack.appendChild(make("p", "ev-note", note));
+  if (questionUi.error) stack.appendChild(make("p", "ev-note question-warning", questionUi.error)).setAttribute("role", "alert");
+  const actions = make("div", "face-actions question-actions");
+  const button = (text, onClick, cls = "btn") => {
+    const b = make("button", cls, text);
+    b.type = "button";
+    b.disabled = questionUi.busy;
+    b.addEventListener("click", onClick);
+    actions.appendChild(b);
+  };
+  if (view.canPresent && !questionUi.done) button("Passer la maison en Présent", questionPresent, "btn face-accent");
+  if (view.mineSlot !== null && !questionUi.done) button("Ce n'est pas moi", () => questionNotMe(view.mineSlot));
+  if (!view.gone) button("Voir le passage", () => openEvent(questionUi.event));
+  if (actions.children.length) stack.appendChild(actions);
+  body.replaceChildren(stack);
+}
+
+async function questionPresent() {
+  if (questionUi.busy) return;
+  questionUi.busy = true;
+  questionUi.error = "";
+  renderQuestion();
+  try {
+    modeRequested = "present";
+    const result = await api.request("PUT", "/api/mode", { mode: "present", source: { kind: "web" } });
+    if (isMode(result?.mode)) state.mode = result.mode;
+    questionUi.done = "La maison est en mode Présent.";
+    scheduleRender(true);
+  } catch (error) {
+    modeRequested = null;
+    questionUi.error = error?.status === 0 ? "Mode non changé : plus de connexion à la maison." : reasonOf(error, "Le mode n'a pas pu être changé.");
+  } finally {
+    questionUi.busy = false;
+  }
+  renderQuestion();
+}
+
+async function questionNotMe(slot) {
+  if (questionUi.busy) return;
+  questionUi.busy = true;
+  questionUi.error = "";
+  renderQuestion();
+  try {
+    await faces.correctEventFace(questionUi.id, slot, null);
+    questionUi.event = await api.request("GET", `/api/events/${encodeURIComponent(questionUi.id)}`);
+    questionUi.done = "C'est noté : ce visage n'est plus le vôtre. La maison reste comme elle est.";
+  } catch (error) {
+    questionUi.error = faces.errorText(error);
+  } finally {
+    questionUi.busy = false;
+  }
+  renderQuestion();
+  loadFaces();
 }
 
 // Sur un événement : « Ce n'est pas Anna » et « C'est… » : c'est ici que le serveur apprend.
@@ -3284,9 +3467,18 @@ function renderWidgets(manualText = "") {
   body.replaceChildren(stack);
 }
 
-/** Le toucher d'une notification :`#evenement=<id>` ouvre la fiche de l'événement. */
+/** Le toucher d'une notification : `#evenement=<id>` ouvre la fiche de l'événement, `#question=<id>` l'écran
+ *  « Est-ce bien vous ? ». */
 async function openFromUrl(url) {
-  const id = push.eventFromHash(new URL(url, location.href).hash);
+  const hash = new URL(url, location.href).hash;
+  const question = push.questionFromHash(hash);
+  if (question) {
+    history.replaceState(null, "", location.pathname);
+    selectTab("cameras");
+    openQuestion(question);
+    return;
+  }
+  const id = push.eventFromHash(hash);
   if (!id) return;
   history.replaceState(null, "", location.pathname);
   selectTab("cameras");
