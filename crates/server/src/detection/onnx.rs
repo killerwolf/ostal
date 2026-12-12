@@ -109,7 +109,7 @@ fn file_name(path: &Path) -> String {
 
 /// ONNX Runtime ne se charge qu'une fois par processus ; seul un **succès** est retenu : un
 /// échec (bibliothèque absente) est réessayé au prochain chargement du détecteur.
-fn init_runtime(models: &Path) -> Result<(), String> {
+pub fn init_runtime(models: &Path) -> Result<(), String> {
     static LOADED: Mutex<bool> = Mutex::new(false);
     let mut loaded = LOADED.lock().unwrap_or_else(|e| e.into_inner());
     if *loaded {

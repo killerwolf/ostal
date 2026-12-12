@@ -239,6 +239,8 @@ pub struct Model {
     pub pairing_busy: bool,
     /// Numéro du dernier événement pris en compte.
     pub seq: u64,
+    /// Avance à chaque `faces_changed` : l'écran des visages et les noms des événements se relisent.
+    pub faces_epoch: u64,
 }
 
 impl Model {
@@ -400,6 +402,10 @@ impl Model {
                 Change::ModeChanged(mode, source)
             }
             // Un événement d'un serveur plus récent : ignoré (son `seq` a déjà été compté).
+            WireEvent::FacesChanged {} => {
+                self.faces_epoch += 1;
+                Change::Nothing
+            }
             WireEvent::Unknown => Change::Nothing,
         }
     }
@@ -777,5 +783,15 @@ mod tests {
         m.cameras = vec![camera_view(first, "x")];
         m.clear();
         assert!(m.cameras.is_empty());
+    }
+
+    #[test]
+    fn faces_changed_advances_the_epoch_so_the_screens_reload() {
+        let mut model = Model::default();
+        assert_eq!(model.faces_epoch, 0);
+        let change = model.apply_event(WireEvent::FacesChanged {});
+        assert!(matches!(change, Change::Nothing));
+        model.apply_event(WireEvent::FacesChanged {});
+        assert_eq!(model.faces_epoch, 2);
     }
 }

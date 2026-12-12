@@ -196,6 +196,13 @@ export function clickTarget(url, origin) {
   return new URL("/app/", origin).href;
 }
 
+/** `#question=<id>` → l'identifiant du passage dont la question « Est-ce bien vous ? » s'ouvre, sinon
+ *  `null`. L'adresse ne porte que cet identifiant : aucun jeton, aucune action. */
+export function questionFromHash(hash) {
+  const m = /^#question=([0-9a-z-]{1,64})$/.exec(hash ?? "");
+  return m ? m[1] : null;
+}
+
 /** `#evenement=<id>` → l'identifiant de l'événement à ouvrir, sinon `null`. */
 export function eventFromHash(hash) {
   const m = /^#evenement=([0-9a-z-]{1,64})$/.exec(hash ?? "");
@@ -213,3 +220,14 @@ export const CATEGORIES = [
   { id: "agent_requests", label: "Demande d'un agent" },
   { id: "rules", label: "Automatismes « Notifier »" },
 ];
+
+/** « Ne pas me prévenir pour les gens de la maison » (reconnaissance des visages) : coché par défaut ;
+ *  il ne vaut qu'en Présent et Nuit, pour un passage où tous les visages vus sont reconnus. */
+export const HOUSE_SKIP = {
+  id: "skip_house",
+  label: "Ne pas me prévenir pour les gens de la maison",
+  note: "Seulement en Présent et Nuit, quand au moins une personne de la maison est reconnue (même avec un invité). En Absent et Vacances, la maison vous prévient toujours, avec le nom.",
+};
+
+/** Le choix est-il actif pour cet appareil ? (absent d'un ancien serveur ou d'un ancien abonnement : oui) */
+export const houseSkipOn = (categories) => categories?.skip_house !== false;

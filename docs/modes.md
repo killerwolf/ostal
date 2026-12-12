@@ -45,6 +45,10 @@ Choisir l'emplacement **pré-remplit** le tableau, qui reste modifiable ligne pa
   diffusion. » ; Absent et Vacances « Toutes les caméras en surveillance. » ; Nuit « Caméras
   intérieures éteintes, extérieures en surveillance. ». C'est la ligne **par défaut** : une caméra
   dont le tableau a été modifié à la main s'en écarte.
+- **Le mode ne suit jamais la reconnaissance des visages** : un visage reconnu par une caméra ne change pas le
+  mode (une photo montrée à la caméra éteindrait les caméras intérieures en passant en Présent). La personne
+  reconnue reçoit à la place la question « Est-ce bien vous ? » ([détails : lot 6](reconnaissance-visages.md))
+  et peut, d'un appui dans l'app, passer la maison en Présent.
 - **Où le régler** : fenêtre « Caméras… » de l'application du serveur (le seul endroit où les
   caméras se modifient : aucune route de l'API ne les écrit). Les clients, eux, voient
   l'emplacement et le tableau (`CameraView`, sans adresse ni mot de passe) et n'ouvrent rien pour une

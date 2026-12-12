@@ -11,6 +11,7 @@ mod backend;
 pub mod discovery;
 pub mod error;
 pub mod events;
+pub mod faces;
 pub mod files;
 pub mod http;
 pub mod installation;

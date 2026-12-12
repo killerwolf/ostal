@@ -10,6 +10,7 @@ mod camera_snapshot;
 mod camera_stream;
 mod events;
 mod extensions;
+mod faces;
 mod install;
 mod mcp;
 mod push;
@@ -241,6 +242,24 @@ pub fn start(
             .hub
             .push()
             .set_owner_filter(Arc::new(move |user| auth.accounts.is_active(user)));
+    }
+    // Le nom d'un compte, pour les notifications de visages (« Personne · Anna »).
+    {
+        let auth = state.auth.clone();
+        state.hub.set_account_names(Arc::new(move |id| {
+            auth.accounts
+                .is_active(id)
+                .then(|| auth.accounts.display_name(id))
+                .flatten()
+        }));
+    }
+    // Un compte désactivé existe encore ; un compte disparu n'existe plus (son visage est effacé).
+    {
+        let auth = state.auth.clone();
+        state.hub.set_account_known(Arc::new(move |id| {
+            // Sans aucun compte (liste illisible ou vide), rien n'est jugé disparu.
+            !auth.accounts.exists() || auth.accounts.display_name(id).is_some()
+        }));
     }
     // Les lectures des agents, regroupées par tranches de 10 minutes : écrites à l'échéance même
     // quand l'agent se tait, et à l'arrêt.

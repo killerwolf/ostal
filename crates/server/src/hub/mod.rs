@@ -141,6 +141,12 @@ pub struct Subscription {
     pub rx: broadcast::Receiver<Arc<str>>,
 }
 
+/// Donne le nom d'affichage d'un compte actif.
+pub type AccountNames = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+/// Dit si un compte existe encore (actif ou désactivé).
+pub type AccountKnown = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 pub struct Hub {
     state: Mutex<HubState>,
     /// Les jetons de chaque personne (mode : raccourcis ; lecture : widget) : voir
@@ -182,6 +188,10 @@ pub struct Hub {
     scrubber: Scrubber,
     /// Les notifications web push de l'app web (ticket n° 17, `push/`).
     push: Arc<crate::push::Push>,
+    /// Le nom d'affichage d'un compte (donné par le réseau, qui tient les comptes) : titres des
+    /// notifications de visages (« Personne · Anna »).
+    account_names: Mutex<Option<AccountNames>>,
+    account_known: Mutex<Option<AccountKnown>>,
     data_dir: PathBuf,
     history_dir: PathBuf,
     demo: bool,
@@ -368,6 +378,8 @@ impl Hub {
             camera_locks: Mutex::new(std::collections::HashMap::new()),
             scrubber: Scrubber::new(&config.data_dir),
             push: Arc::new(crate::push::Push::new(&config.data_dir, config.demo)),
+            account_names: Mutex::new(None),
+            account_known: Mutex::new(None),
             data_dir: config.data_dir,
             history_dir: config.history_dir,
             demo: config.demo,
@@ -455,11 +467,81 @@ impl Hub {
 
     /// Un passage détecté vient de se terminer (après `Descriptions::on_close`) : son message part
     /// maintenant, ou à l'arrivée de sa description si elle est attendue.
+    ///
+    /// Avec la reconnaissance des visages, il attend aussi ses résultats (au plus quelques secondes :
+    /// [`crate::faces::Faces::is_awaiting`]), pour ne pas prévenir d'une personne de la maison en
+    /// Présent et Nuit, et nommer qui c'est en Absent et Vacances.
     pub fn push_detection_closed(&self, event: &protocol::wire::DetectionEventView) {
         let clean = self.push_cleaner();
         let descriptions = self.detection.descriptions();
-        self.push
-            .detection_closed(event, || descriptions.is_awaiting(&event.id), &clean);
+        let faces = self.detection.faces();
+        let store = self.detection.store();
+        let name_of = |id: &str| self.account_name(id);
+        let is_account = |id: &str| self.is_account(id);
+        self.push.detection_closed_with(
+            event,
+            || store.get(&event.id),
+            || descriptions.is_awaiting(&event.id),
+            || faces.is_awaiting(&event.id),
+            &clean,
+            &crate::push::DetectionCtx {
+                mode: self.mode(),
+                name_of: &name_of,
+                is_account: &is_account,
+            },
+        );
+    }
+
+    /// Branche le nom d'affichage des comptes (fait par le réseau au démarrage).
+    pub fn set_account_names(&self, names: AccountNames) {
+        *self.account_names.lock().unwrap_or_else(|e| e.into_inner()) = Some(names);
+    }
+
+    /// Le nom d'affichage d'un compte actif, ou d'un contact sans compte (« Quelqu'un » s'il est
+    /// inconnu ou effacé).
+    pub fn account_name(&self, id: &str) -> String {
+        self.account_names
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(|f| f(id))
+            .or_else(|| self.detection().faces().contact_name(id))
+            .unwrap_or_else(|| "Quelqu'un".to_string())
+    }
+
+    /// Ce compte est-il actif ? Sans lien avec les comptes (essais, démonstration) : oui. Un compte
+    /// désactivé n'est plus reconnu (voir `Faces::ingest_locked`).
+    pub fn account_active(&self, id: &str) -> bool {
+        self.account_names
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_none_or(|f| f(id).is_some())
+    }
+
+    /// Ce compte existe-t-il encore (actif ou désactivé) ? Sans lien avec les comptes : oui (rien ne
+    /// s'efface).
+    pub fn account_known(&self, id: &str) -> bool {
+        self.account_known
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_none_or(|f| f(id))
+    }
+
+    /// Branche « ce compte existe-t-il (même désactivé) ? » (fait par le réseau au démarrage).
+    pub fn set_account_known(&self, known: AccountKnown) {
+        *self.account_known.lock().unwrap_or_else(|e| e.into_inner()) = Some(known);
+    }
+
+    /// Cette personne a-t-elle un **compte** actif ? Seuls les comptes reçoivent la question « Est-ce
+    /// bien vous ? » : un contact sans compte n'en reçoit jamais.
+    pub fn is_account(&self, id: &str) -> bool {
+        self.account_names
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|f| f(id).is_some())
     }
 
     // -----------------------------------------------------------------------
@@ -1444,7 +1526,15 @@ impl Hub {
     }
 
     pub fn set_rules(&self, rules: RuleSet) -> ApiResult<()> {
-        validate::rules(&rules)?;
+        {
+            // Une lumière est un appareil que son propriétaire a rangé comme tel (icône « Lumière »).
+            let st = self.lock();
+            validate::rules_with(&rules, &|node| {
+                st.devices
+                    .get(&node)
+                    .is_some_and(|d| d.info.icon == Some(protocol::home::Symbol::Light))
+            })?;
+        }
         let list: Vec<Rule> = rules.rules.clone();
         self.replace_document(Document::Rules, move |st| st.rules = rules)?;
         self.send(Command::SetRules(list))

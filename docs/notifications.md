@@ -38,6 +38,26 @@ Chaque appareil choisit ses catégories (toutes cochées au départ) :
 | **Appareil injoignable** | un appareil ne répond plus depuis **10 minutes** ; un message par panne | « Prise du four ne répond plus depuis 10 minutes. » |
 | **Demandes d'un agent d'IA à valider** | un [agent d'IA](agents-ia.md#les-confirmations-e3) demande une action sensible (changer le mode, commander un appareil sensible…) ; **seulement les appareils de la personne à qui appartient l'agent**, jamais ceux des autres ; urgence haute, valable 5 minutes (la durée de la demande) | « Demande à valider : « Claude Code » attend votre accord dans l'app Ostal. » **Rien de plus** : ni le mode demandé, ni l'appareil, car le texte s'affiche sur l'écran verrouillé et « Vacances » dit que la maison est vide. Le toucher ouvre l'accueil, où la carte « Demandes à valider » attend |
 
+- **Reconnaissance des visages** ([détails](reconnaissance-visages.md#alertes-et-notifications)) : quand elle
+  est allumée sur le Mac, le message d'un passage attend ses résultats, **5 secondes au plus** après la fin du
+  passage (rien ne change, aucun retard, si elle est éteinte ou sans moteur). Puis : en **Présent** et **Nuit**,
+  si **au moins une personne de la maison** est reconnue (compte actif, ou contact dont la case « Compter
+  comme gens de la maison » est cochée), l'appareil **ne reçoit pas** le message, **même si des inconnus,
+  des visages illisibles ou des contacts à la case décochée l'accompagnent** (« si je suis avec un invité, je
+  suis avec un invité ») ; aucune personne de la maison reconnue, ou un délai dépassé : il part comme avant
+  (sans nom si les visages n'étaient pas prêts). En **Absent** et **Vacances**, il part **toujours**, avec le nom dans le titre (« Personne · Anna ·
+  Entrée »). Le choix **« Ne pas me prévenir pour les gens de la maison »** (Réglages › Notifications, sous
+  « Me prévenir pour ») est **par appareil**, coché par défaut. Le nom reste dans la maison : il n'est jamais
+  envoyé à l'API d'Anthropic (seule l'image part, pour la description).
+- **« Est-ce bien vous ? »** (en **Absent** et **Vacances** seulement, [détails : lot 6](reconnaissance-visages.md)) :
+  quand une personne **avec un compte** est reconnue par une caméra, **ses** appareils reçoivent « Est-ce bien
+  vous ? · Entrée » **à la place** de l'alerte du passage ; les autres appareils gardent l'alerte ordinaire
+  (avec le nom). Un inconnu dans le passage est dit dans le texte. Au plus **une question par personne toutes
+  les 10 minutes** (ensuite, l'alerte ordinaire) ; sans appareil abonné aux passages : rien de plus ; un
+  contact sans compte n'en reçoit jamais. Le toucher ouvre un petit écran de l'app (capture, « Passer la
+  maison en Présent », « Ce n'est pas moi ») : **la notification ne porte aucun jeton et rien ne change sans
+  un appui** dans une session connectée, avec les droits habituels. Le texte ne dit pas le mode de la maison
+  (écran verrouillé).
 - Pour une alerte plus fine (seulement en mode Absent, seulement la porte d'entrée…), décochez
   « Détections caméra » et faites une règle « Quand une détection… seulement si le mode est Absent →
   Notifier » : elle arrive par la catégorie « Règles ».

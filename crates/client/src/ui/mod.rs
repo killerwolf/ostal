@@ -12,6 +12,7 @@ mod connections;
 mod customize;
 mod devices;
 mod events;
+mod faces;
 mod maison;
 mod native_menu;
 mod notify;
@@ -269,6 +270,8 @@ pub struct MatterApp {
     rules: rules::RulesView,
     /// Événements de détection (ticket n° 18), à côté de la mosaïque des caméras.
     events_view: events::EventsView,
+    /// Reconnaissance des visages (page Visages, noms des événements, accord dans Mes connexions).
+    faces_view: faces::FacesView,
     /// Appareil dont l'effacement d'historique attend confirmation.
     confirm_clear: Option<u64>,
     /// Appareil dont l'oubli attend une confirmation.
@@ -379,6 +382,7 @@ impl MatterApp {
             plan,
             rules: rules::RulesView::new(),
             events_view: events::EventsView::new(),
+            faces_view: faces::FacesView::new(),
             confirm_clear: None,
             confirm_forget: None,
             device_edit: None,
@@ -1289,6 +1293,7 @@ impl MatterApp {
     fn clear_data(&mut self, keep_drafts: bool, wipe_texts: bool) {
         self.model.clear();
         self.events_view.clear();
+        self.faces_view.clear();
         self.series.clear();
         self.temp_series.clear();
         self.pending.clear();
@@ -1833,11 +1838,19 @@ impl MatterApp {
                 .collect(),
             via_remote: self.backend.route().map(|(_, remote)| remote),
         };
-        match self.connections.show(ui, now, offset, &route) {
-            connections::Action::None => {}
-            connections::Action::Reload => self.load_connections(),
-            connections::Action::Cut { id, name } => self.cut_connection(&id, name),
-        }
+        // Défilement : avec la carte des visages, la page dépasse la fenêtre (texte de consentement).
+        egui::ScrollArea::vertical()
+            .id_salt("connections-page")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                match self.connections.show(ui, now, offset, &route) {
+                    connections::Action::None => {}
+                    connections::Action::Reload => self.load_connections(),
+                    connections::Action::Cut { id, name } => self.cut_connection(&id, name),
+                }
+                self.faces_view.sync(ui.ctx(), self.model.faces_epoch);
+                self.faces_view.account_card(ui);
+            });
     }
 
     // -----------------------------------------------------------------------
@@ -3167,12 +3180,28 @@ impl eframe::App for MatterApp {
                 View::Temperatures => self.temperatures_page(ui),
                 View::Connections => self.connections_page(ui),
                 View::Cameras => {
-                    // Les événements à droite, la mosaïque (ou la caméra ouverte) à gauche.
+                    self.faces_view.sync(ui.ctx(), self.model.faces_epoch);
+                    // Les événements à droite, la mosaïque (ou la caméra ouverte, ou la page
+                    // Visages) à gauche.
                     egui::Panel::right("events-panel")
                         .resizable(false)
                         .exact_size(360.0)
-                        .show(ui, |ui| self.events_view.show(ui, &self.model));
-                    cameras::show(ui, &self.model, self.plan.plan());
+                        .show(ui, |ui| {
+                            self.events_view.show(ui, &self.model, &mut self.faces_view);
+                        });
+                    if self.faces_view.open {
+                        let (now, offset) = connections::clock();
+                        let cameras = &self.model.cameras;
+                        let name = |id: &str| {
+                            cameras
+                                .iter()
+                                .find(|c| c.id.to_string() == id)
+                                .map(|c| c.name.clone())
+                        };
+                        self.faces_view.page(ui, now, offset, &name);
+                    } else {
+                        cameras::show(ui, &self.model, self.plan.plan());
+                    }
                 }
                 View::Rules => {
                     self.rules.cameras = self
@@ -3181,6 +3210,8 @@ impl eframe::App for MatterApp {
                         .iter()
                         .map(|c| (c.id, c.name.clone()))
                         .collect();
+                    self.faces_view.sync(ui.ctx(), self.model.faces_epoch);
+                    self.rules.people = self.faces_view.people();
                     if let rules::RulesAction::Test(id) =
                         self.rules
                             .show(ui, &self.model.devices, &self.model.rule_runs)

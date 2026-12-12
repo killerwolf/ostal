@@ -102,6 +102,8 @@ pub struct CamerasUi {
     /// Refus de l'enregistrement (texte du serveur, sans adresse ni mot de passe).
     error: Option<String>,
     test: Test,
+    /// La section « Reconnaissance des visages » (réglages, état du moteur, « Tout effacer »).
+    faces: crate::faces_ui::FacesUi,
 }
 
 /// Ce que la page demande à la fenêtre.
@@ -307,6 +309,7 @@ impl CamerasUi {
                 ask = Some(Ask::Descriptions);
             }
         });
+        self.faces.section(ui, hub);
         if let Some(camera) = open {
             let form = Form::edit(&camera);
             let saved = form.draft();

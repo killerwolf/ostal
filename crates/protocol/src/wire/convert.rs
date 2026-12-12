@@ -263,6 +263,7 @@ impl WireEvent {
             | WireEvent::RulesChanged { .. }
             | WireEvent::CamerasChanged { .. }
             | WireEvent::Detection { .. }
+            | WireEvent::FacesChanged {}
             | WireEvent::Unknown => return None,
         })
     }

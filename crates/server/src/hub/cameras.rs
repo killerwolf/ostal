@@ -202,12 +202,15 @@ impl Hub {
     /// classes nouvelles apparaissent en cours de passage, `None` à la fin.
     ///
     /// `awaiting` (ticket n° 19) : une description va arriver ; les règles qui l'emploient
-    /// attendent [`Hub::detection_described`].
+    /// attendent [`Hub::detection_described`]. `awaiting_faces` : la reconnaissance des visages va
+    /// analyser ce passage ; les règles qui filtrent sur les visages ou emploient `{qui}` attendent
+    /// [`Hub::detection_faces_ready`].
     pub fn publish_detection(
         &self,
         event: &DetectionEventView,
         rules: Option<(bool, Vec<protocol::wire::DetectedClass>)>,
         awaiting: bool,
+        awaiting_faces: bool,
     ) {
         {
             let mut st = self.lock();
@@ -227,8 +230,15 @@ impl Hub {
                 event: Box::new(for_rules),
                 opening,
                 awaiting,
+                awaiting_faces,
             });
         }
+    }
+
+    /// Les visages appris ou les groupes d'inconnus ont changé : les écrans ouverts se rafraîchissent.
+    pub fn publish_faces_changed(&self) {
+        let mut st = self.lock();
+        self.publish(&mut st, WireEvent::FacesChanged {});
     }
 
     /// La description d'un passage est arrivée (déjà enregistrée et diffusée), ou ne viendra pas :
@@ -239,7 +249,48 @@ impl Hub {
         });
         // Le message web push du passage, s'il attendait sa description (ticket n° 17).
         let clean = self.push_cleaner();
-        self.push().detection_described(event, &clean);
+        let name_of = |id: &str| self.account_name(id);
+        let is_account = |id: &str| self.is_account(id);
+        self.push().detection_described_with(
+            event,
+            &clean,
+            &crate::push::DetectionCtx {
+                mode: self.mode(),
+                name_of: &name_of,
+                is_account: &is_account,
+            },
+        );
+    }
+
+    /// Les visages d'un passage sont reconnus (ou ne le seront pas : délai, moteur absent) : les
+    /// règles et le message web push qui les attendaient partent. `event` : la fiche enregistrée,
+    /// avec `faces` si la reconnaissance a trouvé quelque chose. Les noms ne vont qu'au moteur
+    /// d'automatisations et aux notifications de la maison : jamais à l'API Anthropic.
+    pub fn detection_faces_ready(&self, event: &DetectionEventView) {
+        let who: Vec<String> = event
+            .faces
+            .iter()
+            .map(|f| match &f.person {
+                Some(person) => self.account_name(person),
+                None => "Inconnu".to_string(),
+            })
+            .collect();
+        let _ = self.send(protocol::events::Command::DetectionFaces {
+            event: Box::new(event.clone()),
+            who,
+        });
+        let clean = self.push_cleaner();
+        let name_of = |id: &str| self.account_name(id);
+        let is_account = |id: &str| self.is_account(id);
+        self.push().detection_faces_ready(
+            event,
+            &clean,
+            &crate::push::DetectionCtx {
+                mode: self.mode(),
+                name_of: &name_of,
+                is_account: &is_account,
+            },
+        );
     }
 
     /// Où est la caméra (`None` : inconnue).

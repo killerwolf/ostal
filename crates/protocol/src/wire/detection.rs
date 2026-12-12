@@ -219,6 +219,38 @@ pub struct DetectionEventView {
     /// la description est « indisponible » (refus du modèle).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub niveau: Option<u8>,
+    /// Les visages vus pendant le passage (reconnaissance des visages, voir
+    /// `docs/reconnaissance-visages.md`), ajoutés **après** la fin du passage, comme la description
+    /// (même `id`, nouvel envoi). Vide : pas de visage exploitable, ou reconnaissance éteinte
+    /// (absent d'un ancien serveur, lu comme vide). Jamais de signature ici.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub faces: Vec<FaceMatch>,
+}
+
+/// Un visage vu pendant un passage.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FaceMatch {
+    /// L'identifiant du compte reconnu ; `None` : inconnu.
+    #[serde(default)]
+    pub person: Option<String>,
+    /// Similarité avec la meilleure signature connue (0 à 1).
+    pub score: f32,
+    /// Reconnu, mais **pas compté parmi les gens de la maison** : un contact sans compte dont la case
+    /// « Compter comme gens de la maison » est décochée. Fixé quand le visage est reconnu (ou corrigé) ;
+    /// décocher la case plus tard ne change pas les passages déjà enregistrés.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub outside: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+impl FaceMatch {
+    /// Ce visage est-il celui d'une personne de la maison (reconnue, et comptée comme telle) ?
+    pub fn is_house(&self) -> bool {
+        self.person.is_some() && !self.outside
+    }
 }
 
 /// Les mots des niveaux de menace (`{niveau}` dans les textes des règles, affichage).
@@ -231,6 +263,41 @@ pub fn niveau_label(niveau: u8) -> &'static str {
 }
 
 impl DetectionEventView {
+    /// « Personne · Anna », « Personnes · Hamdi, Inconnu » ; `None` sans visage. `name_of` : le nom
+    /// d'un compte. Un même nom n'est écrit qu'une fois.
+    pub fn faces_title(&self, name_of: &dyn Fn(&str) -> String) -> Option<String> {
+        let mut names: Vec<String> = Vec::new();
+        for face in &self.faces {
+            let name = match &face.person {
+                Some(person) => name_of(person),
+                None => "Inconnu".to_string(),
+            };
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        if names.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "{} · {}",
+            if names.len() > 1 {
+                "Personnes"
+            } else {
+                "Personne"
+            },
+            names.join(", ")
+        ))
+    }
+
+    /// Au moins une personne **de la maison** est reconnue dans le passage (compte actif, ou contact dont
+    /// la case « Compter comme gens de la maison » est cochée), même accompagnée d'inconnus, de visages
+    /// illisibles ou de contacts à la case décochée : « si je suis avec un invité, je suis avec un
+    /// invité ». C'est ce qui fait taire l'alerte en Présent et Nuit.
+    pub fn has_house_member(&self) -> bool {
+        self.faces.iter().any(FaceMatch::is_house)
+    }
+
     /// La classe principale (la plus sûre).
     pub fn class(&self) -> DetectedClass {
         self.classes

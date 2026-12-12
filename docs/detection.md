@@ -192,4 +192,4 @@ Ces réglages sont relus à chaud (sans redémarrer la surveillance).
   n'a aucune connexion, et une caméra en Diffusion n'est pas analysée.
 - Les clips et captures sont lisibles par les clients connectés au compte du serveur, comme le
   direct. Ils disparaissent au bout de 7 jours.
-- Pas de reconnaissance de visages ni de plaques.
+- Pas de reconnaissance de plaques. Les visages : voir [Reconnaissance des visages](reconnaissance-visages.md) (éteinte par défaut, en cours de construction).

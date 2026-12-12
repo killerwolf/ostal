@@ -181,17 +181,25 @@ pub fn payload(
 }
 
 /// Un passage détecté : « Personne · Entrée », et la description si elle est venue.
-pub fn detection(clean: &dyn Fn(&str) -> String, event: &DetectionEventView) -> PushPayload {
+pub fn detection(
+    clean: &dyn Fn(&str) -> String,
+    event: &DetectionEventView,
+    name_of: &dyn Fn(&str) -> String,
+) -> PushPayload {
     let classes: Vec<String> = event
         .classes
         .iter()
         .map(|c| c.label().to_string())
         .collect();
-    let what = if classes.is_empty() {
-        "Mouvement".to_string()
-    } else {
-        classes.join(", ")
-    };
+    // Avec des visages reconnus : « Personne · Anna » (le nom reste dans la maison : jamais dans
+    // ce qui part vers l'API Anthropic).
+    let what = event.faces_title(name_of).unwrap_or_else(|| {
+        if classes.is_empty() {
+            "Mouvement".to_string()
+        } else {
+            classes.join(", ")
+        }
+    });
     let title = format!("{what} · {}", event.camera_name);
     let at = chrono::DateTime::from_timestamp(event.start as i64, 0)
         .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string())
@@ -212,6 +220,47 @@ pub fn detection(clean: &dyn Fn(&str) -> String, event: &DetectionEventView) -> 
         Some(format!(
             "evenement-{}",
             event_url(&event.id).trim_start_matches("/app/#evenement=")
+        )),
+    )
+}
+
+/// La page de la question « Est-ce bien vous ? » (l'app web ouvre un petit écran). **Aucun jeton** :
+/// seul l'identifiant de l'événement y figure, l'écran n'agit que dans une session connectée.
+pub fn question_url(id: &str) -> String {
+    let safe: String = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    format!("/app/#question={safe}")
+}
+
+/// « Est-ce bien vous ? » : envoyée à la personne reconnue par une caméra, en Absent ou Vacances.
+/// Le texte reste **générique** (écran verrouillé) : ni le mode, ni ce que la réponse change. Un
+/// inconnu dans le passage est dit clairement.
+pub fn question(clean: &dyn Fn(&str) -> String, event: &DetectionEventView) -> PushPayload {
+    let at = chrono::DateTime::from_timestamp(event.start as i64, 0)
+        .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string())
+        .unwrap_or_default();
+    let mut body = if at.is_empty() {
+        format!("La caméra {} a reconnu votre visage.", event.camera_name)
+    } else {
+        format!(
+            "La caméra {} a reconnu votre visage à {at}.",
+            event.camera_name
+        )
+    };
+    if event.faces.iter().any(|f| f.person.is_none()) {
+        body.push_str(" Une personne inconnue était aussi là.");
+    }
+    let id = question_url(&event.id);
+    payload(
+        clean,
+        &format!("Est-ce bien vous ? · {}", event.camera_name),
+        &body,
+        id.clone(),
+        Some(format!(
+            "question-{}",
+            id.trim_start_matches("/app/#question=")
         )),
     )
 }

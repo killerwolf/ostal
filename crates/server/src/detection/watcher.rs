@@ -81,7 +81,10 @@ fn unix_now() -> f64 {
 /// qu'une caméra ou le mode change (un modèle déposé entre-temps est pris).
 pub async fn supervise(hub: Arc<Hub>, mut shutdown: watch::Receiver<bool>) {
     let detection = hub.detection().clone();
-    tokio::spawn(prune_loop(detection.clone(), shutdown.clone()));
+    tokio::spawn(prune_loop(hub.clone(), detection.clone(), shutdown.clone()));
+    // Le moteur de reconnaissance des visages se charge ici, dans un fil à part (jamais dans le fil
+    // d'écriture des événements).
+    detection.faces().preload(&hub);
     let mut last_reason = String::new();
     let detector = loop {
         let models = detection.models_dir().to_path_buf();
@@ -122,10 +125,20 @@ pub async fn supervise(hub: Arc<Hub>, mut shutdown: watch::Receiver<bool>) {
 }
 
 /// Rétention des événements : au démarrage puis toutes les heures.
-async fn prune_loop(detection: Arc<super::Detection>, mut shutdown: watch::Receiver<bool>) {
+async fn prune_loop(
+    hub: Arc<Hub>,
+    detection: Arc<super::Detection>,
+    mut shutdown: watch::Receiver<bool>,
+) {
     loop {
-        let d = detection.clone();
-        let report = tokio::task::spawn_blocking(move || d.store().prune(unix_now())).await;
+        let (d, h) = (detection.clone(), hub.clone());
+        let report = tokio::task::spawn_blocking(move || {
+            // Les signatures d'inconnus de plus de 7 jours (et les comptes disparus) partent aussi, même
+            // sans passage : la purge des visages tourne avec celle des événements.
+            d.faces().purge(&h);
+            d.store().prune(unix_now())
+        })
+        .await;
         if let Ok(report) = report {
             if report.removed > 0 {
                 log::info!(
@@ -247,6 +260,7 @@ pub(crate) async fn run(
     detection.set_watched(&BTreeSet::new());
     drain(running, writer, writer_thread).await;
     detection.descriptions().shutdown(&hub);
+    detection.faces().shutdown(&hub);
 }
 
 /// Attente (bornée, [`SHUTDOWN_WAIT`] au total) de la fin des veilles, de la clôture de leurs
@@ -296,6 +310,8 @@ enum WriteJob {
         event: DetectionEventView,
         jpeg: Vec<u8>,
         clip: Option<Clip>,
+        /// Le plus de personnes vues en même temps pendant le passage.
+        people: usize,
     },
 }
 
@@ -325,25 +341,30 @@ impl Writer {
 }
 
 fn write_job(hub: &Arc<Hub>, job: WriteJob) {
-    let (event, jpeg, clip, rules) = match job {
-        WriteJob::Open { event, jpeg } => (event, jpeg, None, Some((true, Vec::new()))),
+    let (event, jpeg, clip, rules, people) = match job {
+        WriteJob::Open { event, jpeg } => (event, jpeg, None, Some((true, Vec::new())), 0),
         WriteJob::Update {
             event,
             jpeg,
             new_classes,
-        } => (event, jpeg, None, Some((false, new_classes))),
-        WriteJob::Close { event, jpeg, clip } => (event, jpeg, clip, None),
+        } => (event, jpeg, None, Some((false, new_classes)), 0),
+        WriteJob::Close {
+            event,
+            jpeg,
+            clip,
+            people,
+        } => (event, jpeg, clip, None, people),
     };
     let opening = rules.is_some();
     let mut event = event;
     let camera = event.camera_id;
-    let id = event.id.clone();
     let mp4 = clip.as_ref().and_then(clip_to_mp4);
     if !opening {
         event.has_clip = mp4.is_some();
         event.clip_s = mp4.as_ref().map_or(0.0, |(_, s)| *s);
     }
     let jpeg = Some(jpeg.as_slice()).filter(|j| !j.is_empty());
+    let unsaved = event.clone();
     let saved =
         match hub
             .detection()
@@ -353,8 +374,7 @@ fn write_job(hub: &Arc<Hub>, job: WriteJob) {
             Ok(saved) => saved,
             Err(e) => {
                 log::error!("événement de {camera:#x} non enregistré : {e}");
-                // Les règles qui attendaient sa description ne l'attendront pas pour rien.
-                hub.detection().descriptions().resolve(hub, &id);
+                on_save_failed(hub, &unsaved, opening);
                 return;
             }
         };
@@ -386,22 +406,36 @@ fn write_job(hub: &Arc<Hub>, job: WriteJob) {
     match &rules {
         Some((true, _)) => {
             let awaiting = descriptions.on_open(hub, &saved, jpeg);
-            hub.publish_detection(&saved, rules, awaiting);
+            let faces = hub.detection().faces().will_analyse(&saved.classes);
+            hub.publish_detection(&saved, rules, awaiting, faces);
             descriptions.describe_opening(hub, &saved, jpeg);
         }
         // Une classe nouvelle en cours de passage : les règles qui emploient la description
         // attendent aussi (elles partent à l'arrivée de la description, une seule fois).
         Some((false, _)) => {
             let awaiting = descriptions.on_update(hub, &saved, jpeg);
-            hub.publish_detection(&saved, rules, awaiting);
+            let faces = hub.detection().faces().will_analyse(&saved.classes);
+            hub.publish_detection(&saved, rules, awaiting, faces);
         }
         None => {
-            hub.publish_detection(&saved, None, false);
+            hub.publish_detection(&saved, None, false, false);
             descriptions.on_close(hub, &saved, jpeg);
+            // Reconnaissance des visages : après la fin du passage, hors de ce fil (file bornée).
+            hub.detection().faces().on_close(hub, &saved, jpeg, people);
             // Notification web push (ticket n° 17) : un message par passage, maintenant ou avec
             // sa description si elle est attendue.
             hub.push_detection_closed(&saved);
         }
+    }
+}
+
+/// L'événement n'a pas pu être enregistré (disque plein…). Les règles qui attendaient sa description
+/// ne l'attendront pas pour rien, et **l'alerte d'un passage fini part quand même**, sans nom ni
+/// capture enregistrée : ne pas pouvoir écrire ne doit jamais couper une alerte.
+pub(crate) fn on_save_failed(hub: &Arc<Hub>, event: &DetectionEventView, opening: bool) {
+    hub.detection().descriptions().resolve(hub, &event.id);
+    if !opening {
+        hub.push_detection_closed(event);
     }
 }
 
@@ -425,6 +459,7 @@ fn event_of<T>(hub: &Hub, id: u64, passage: &Passage<T>, in_progress: bool) -> D
         in_progress,
         description: None,
         niveau: None,
+        faces: Vec::new(),
     }
 }
 
@@ -737,6 +772,7 @@ fn analyse_loop(
         let clip = lock(recorder).finish_clip();
         writer.send(WriteJob::Close {
             event: event_of(hub, id, &passage, false),
+            people: passage.max_people,
             jpeg: passage.best.map(|(_, j)| j).unwrap_or_default(),
             clip,
         });

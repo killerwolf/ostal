@@ -256,6 +256,10 @@ pub enum WireEvent {
     CamerasChanged {
         cameras: Vec<CameraView>,
     },
+    /// Les visages appris ou les groupes d'inconnus ont changé (reconnaissance des visages) : les
+    /// écrans ouverts relisent `GET /api/faces/groups`. Sans donnée. Ajouté sans relever le
+    /// protocole : un ancien client l'ignore (`Unknown`).
+    FacesChanged {},
     /// Détection terminée sur une caméra en Surveillance (ticket n° 18) : un passage complet, avec
     /// sa capture et son clip. Ajouté dans le protocole 3 : un client qui ne le connaît pas
     /// l'ignore (`Unknown`).

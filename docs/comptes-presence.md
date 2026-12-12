@@ -96,6 +96,12 @@ ne vaut que pour la source Wi-Fi. Chaque arrivée ou départ vu sur le Wi-Fi, ch
 et chaque changement du délai de départ sont écrits au journal. Box reliée mais injoignable : un « Je
 pars » n'arme pas la maison (le raccourci le dit).
 
+**Ce qui ne change jamais le mode ni la présence** : la **reconnaissance des visages**. Une caméra qui
+reconnaît quelqu'un ne le déclare pas « à la maison » et ne change pas le mode (`follow_presence`,
+`apply_wifi_rule` et `others_at_home` ne la lisent pas) : une photo montrée à une caméra ferait passer la
+maison d'Absent à Présent. À la place, en Absent et Vacances, la personne reconnue reçoit la question
+« Est-ce bien vous ? » et décide elle-même dans l'app ([détails : lot 6](reconnaissance-visages.md)).
+
 Dans tous les cas, la réponse du raccourci dit ce que la maison est devenue (« Maison en mode Absent »,
 « Léa est encore à la maison : la maison reste en Présent », « Mode Nuit : la maison ne change pas »…).
 

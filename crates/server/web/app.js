@@ -26,6 +26,7 @@ import { countValue, lastSeenShort, sortConnections, viaShort } from "./connecti
 import * as presence from "./presence.js";
 import * as agents from "./agents.js";
 import * as ext from "./extensions.js";
+import * as faces from "./faces.js";
 import * as en from "./energie.js";
 import { comboChart, lineChart } from "./charts.js";
 import { ANDROID_NOTE, SHORTCUT_NAMES, copyLater, installedValue, isAndroid, myTokens, originInfo, prepareShortcuts, prepareWidget, sinceText, tokenHere, widgetsValue } from "./widgets.js";
@@ -109,11 +110,13 @@ function applyEvent(e) {
       const notice = e.mode !== state.mode ? modeChangeNotice(e.mode, e.source, modeRequested) : null;
       if (e.mode === modeRequested) modeRequested = null;
       if (isMode(e.mode)) state.mode = e.mode;
+      if (questionUi.open) renderQuestion();
       if (notice) showModeNotice(notice);
       scheduleRender(true);
       loadPresence();
       return;
     }
+    case "faces_changed": reloadFacesSoon(); return;
     case "detection": {
       // Un passage commence (« en cours »), se met à jour, se termine, ou reçoit sa description
       // (même `id` à chaque fois) : en tête de liste, sans relancer les vidéos de l'onglet. La
@@ -125,6 +128,7 @@ function applyEvent(e) {
       if (!before || before.in_progress !== e.event.in_progress || before.end !== e.event.end) thumbs.forget(e.event.id);
       detections.list = [e.event, ...detections.list.filter((x) => x.id !== e.event.id)].slice(0, 60);
       if (tab === "cameras" && camPage === "events") renderEvents();
+      if (eventSheet?.id === e.event.id) renderEventFaces();
       return;
     }
     default: return;
@@ -1620,10 +1624,10 @@ function eventRow(ev) {
   const b = make("button", "ev");
   b.type = "button";
   b.dataset.event = ev.id;
-  const title = `${classesText(ev)} · ${ev.camera_name}`;
+  const title = `${faces.eventTitle(ev, faceNames) ?? classesText(ev)} · ${ev.camera_name}`;
   const level = visibleLevel(ev);
   const when = `${whenText(ev.start)}${ev.in_progress ? " · en cours" : ""}`;
-  b.setAttribute("aria-label", [classesText(ev), ev.camera_name, when, level].filter(Boolean).join(", "));
+  b.setAttribute("aria-label", [faces.eventTitle(ev, faceNames) ?? classesText(ev), ev.camera_name, when, level].filter(Boolean).join(", "));
   // La capture, ou à défaut le pictogramme de la classe, sur un fond sombre.
   const thumb = make("span", "thumb");
   thumb.setAttribute("aria-hidden", "true");
@@ -1654,6 +1658,8 @@ function renderEvents() {
   stopPlayers();
   view.replaceChildren();
   maybeRefreshDetections();
+  // Les noms des visages reconnus viennent de /api/faces/groups : lus une fois, puis tenus à jour par `faces_changed`.
+  if (!facesUi.loaded && detections.list.some((x) => x.faces?.length)) loadFaces();
   if (detections.error && detections.error !== "absent") view.appendChild(make("p", "group-note error", detections.error));
   if (detections.status?.paused) view.appendChild(make("p", "group-note", "Détection suspendue : le serveur est surchargé."));
   if (!detections.list.length) {
@@ -1681,7 +1687,7 @@ let releaseClip = null;
 
 function openEvent(ev) {
   closeSheet();
-  $("#sheet-title").textContent = `${classesText(ev)} · ${ev.camera_name}`;
+  $("#sheet-title").textContent = `${faces.eventTitle(ev, faceNames) ?? classesText(ev)} · ${ev.camera_name}`;
   const body = $("#sheet-body");
   body.replaceChildren();
   const when = document.createElement("p");
@@ -1700,6 +1706,14 @@ function openEvent(ev) {
     body.append(desc);
   }
   thumbs.draw(ev.id, shot).then((ok) => { if (!ok) shot.hidden = true; });
+  // Les visages : « Ce n'est pas Anna », « C'est… ». Les noms viennent de /api/faces/groups.
+  const faceHost = make("div", "group ev-faces");
+  faceHost.id = "ev-faces";
+  faceHost.hidden = true;
+  body.appendChild(faceHost);
+  eventSheet = { id: ev.id, event: ev, menu: null };
+  renderEventFaces();
+  if (ev.faces?.length && !facesUi.loaded) loadFaces();
   if (ev.has_clip) {
     const video = document.createElement("video");
     video.className = "ev-clip";
@@ -1977,6 +1991,12 @@ function closeSheet() {
   pushUi.open = false;
   modeUi.open = false;
   connUi.open = false;
+  facesUi.open = false;
+  facesUi.menu = null;
+  facesUi.adding = false;
+  facesUi.form = null;
+  questionUi.open = false;
+  eventSheet = null;
   extUi.open = false;
   energyUi.open = false;
   affUi.open = false;
@@ -2207,7 +2227,7 @@ function groupTitle(id) {
 // page ne repeint jamais la page d'à côté.
 // ---------------------------------------------------------------------------
 const settingsUi = { open: false, page: "root", rows: null };
-const PAGE_TITLES = { notifications: "Notifications", widgets: "Raccourcis et widget", extensions: "Extensions", account: "Compte" };
+const PAGE_TITLES = { notifications: "Notifications", widgets: "Raccourcis et widget", extensions: "Extensions", faces: "Visages", account: "Compte" };
 
 /** Une rangée de liste groupée (44 pt) : le texte, la valeur à droite, le chevron. Un `<button>` : elle
  *  ouvre une page ou agit. */
@@ -2267,6 +2287,7 @@ function loadSettingsValues() {
   loadConnections();
   loadExtensions();
   refreshTokens();
+  loadFaces();
 }
 
 function renderSettings() {
@@ -2278,6 +2299,7 @@ function renderSettings() {
   else if (page === "widgets") renderWidgets();
   else if (page === "extensions") renderExtensions();
   else if (page === "account") renderAccount();
+  else if (page === "faces") renderFaces();
   else renderSettingsRoot();
 }
 
@@ -2288,6 +2310,8 @@ function goPage(page) {
   widgetsUi.open = page === "widgets";
   extUi.open = page === "extensions";
   connUi.open = page === "account";
+  facesUi.open = page === "faces";
+  facesUi.menu = null;
   extUi.page = null;
   extUi.error = "";
   widgetsUi.message = "";
@@ -2298,7 +2322,8 @@ function goPage(page) {
   if (page === "notifications") { pushUi.message = ""; pushUi.error = ""; loadPushState(); }
   else if (page === "widgets") refreshTokens();
   else if (page === "extensions") loadExtensions();
-  else if (page === "account") loadConnections();
+  else if (page === "account") { loadConnections(); loadFaces(); }
+  else if (page === "faces") loadFaces();
 }
 
 /** « ‹ Retour » : d'une page d'extension vers la liste, sinon vers Réglages. */
@@ -2324,6 +2349,7 @@ function renderSettingsRoot() {
   add(first, "phone", "Mon téléphone", () => { closeSheet(); loadPhones().then(() => openPhonePick(false)); });
   add(first, "widgets", "Raccourcis et widget", () => goPage("widgets"));
   add(first, "extensions", "Extensions", () => goPage("extensions"));
+  add(first, "faces", "Visages", () => goPage("faces"));
   const second = make("div", "list");
   add(second, "account", "Compte", () => goPage("account"));
   second.appendChild(listRow({ id: "row-logout", label: "Se déconnecter", danger: true, chevron: false, onClick: confirmLogout }));
@@ -2342,6 +2368,8 @@ function refreshSettingsRoot() {
   set("phone", presence.phoneValue(state.phones));
   set("widgets", widgetsValue(state.tokens));
   set("extensions", ext.activeValue(extUi.list));
+  rows.faces.hidden = facesUi.loaded && !facesUi.status; // un serveur sans visages : rien à montrer
+  set("faces", faces.statusValue(facesUi.status));
   rows.account.querySelector(".row-text").textContent = api.account() || "Compte";
   set("account", countValue(connUi.list));
 }
@@ -2510,7 +2538,12 @@ function renderPush() {
     for (const c of push.CATEGORIES) {
       list.appendChild(checkRow(c.label, mine.categories[c.id] !== false, (on) => pushAction(() => api.request("PUT", `/api/push/subscriptions/${mine.id}`, { categories: { ...mine.categories, [c.id]: on } })), { disabled: pushUi.busy }));
     }
+    // Visages : seulement quand les détections sont voulues (sinon rien à éviter).
+    if (mine.categories.detections !== false) {
+      list.appendChild(checkRow(push.HOUSE_SKIP.label, push.houseSkipOn(mine.categories), (on) => pushAction(() => api.request("PUT", `/api/push/subscriptions/${mine.id}`, { categories: { ...mine.categories, skip_house: on } })), { disabled: pushUi.busy }));
+    }
     what.appendChild(list);
+    if (mine.categories.detections !== false) note(what, push.HOUSE_SKIP.note);
     stack.appendChild(what);
     const test = make("button", "secondary", "Envoyer un essai");
     test.type = "button";
@@ -2634,7 +2667,530 @@ function renderAccount() {
   }
   group.appendChild(list);
   stack.appendChild(group);
+  const faceGroup = faceAccountGroup();
+  if (faceGroup) stack.appendChild(faceGroup);
   body.replaceChildren(stack);
+}
+
+// ---- Visages : reconnaissance des visages de la maison (GET /api/faces/*) ---------------------------
+// Réglages › Visages (les gens de la maison, les groupes à nommer, les ignorés), les corrections sur un
+// événement et, dans Compte, l'accord de chacun et « Oublier mon visage ». **L'interrupteur ne se règle
+// que sur le Mac** : l'app ne fait que le dire. Aucune empreinte ne passe ici, seulement des vignettes.
+const facesUi = { open: false, status: null, groups: null, loaded: false, error: "", busy: false, menu: null, adding: false, form: null };
+const faceThumbs = faces.createFaceThumbs();
+let faceNames = {};
+let facesTimer = null;
+
+/** Relit l'état et les groupes ; un serveur sans visages (404) cache la rangée. */
+async function loadFaces() {
+  if (!api.hasToken()) return;
+  try {
+    const [status, groups] = await Promise.all([faces.loadStatus(), faces.loadGroups()]);
+    facesUi.status = status;
+    facesUi.groups = groups;
+    faceNames = faces.namesFrom(groups);
+    facesUi.error = "";
+  } catch (error) {
+    facesUi.error = reasonOf(error, "Visages indisponibles pour l'instant.");
+  }
+  facesUi.loaded = true;
+  renderFacesEverywhere();
+}
+
+/** Tout ce qui montre des visages se redessine (page ouverte, événements, fiche d'événement, Compte). */
+function renderFacesEverywhere() {
+  if (facesUi.open) renderFaces();
+  if (connUi.open) renderAccount();
+  if (tab === "cameras" && camPage === "events") renderEvents();
+  if (eventSheet) renderEventFaces();
+  refreshSettingsRoot();
+}
+
+/** `faces_changed` : plusieurs d'un coup (un passage, puis ses corrections) ne font qu'une lecture. */
+function reloadFacesSoon() {
+  clearTimeout(facesTimer);
+  facesTimer = setTimeout(loadFaces, 300);
+}
+
+async function faceAction(work) {
+  if (facesUi.busy) return;
+  facesUi.busy = true;
+  facesUi.error = "";
+  facesUi.menu = null;
+  renderFacesEverywhere();
+  try {
+    await work();
+  } catch (error) {
+    facesUi.error = faces.errorText(error);
+  } finally {
+    facesUi.busy = false;
+  }
+  await loadFaces();
+}
+
+const cameraName = (id) => state.cameras.find((c) => String(c.id) === String(id))?.name ?? null;
+
+/** Une vignette (112 × 112, dessinée dans un canvas) ; un bouton si `onClick`. */
+function faceThumb(id, { label = "", onClick = null } = {}) {
+  const node = make(onClick ? "button" : "span", "face-thumb");
+  if (onClick) { node.type = "button"; node.addEventListener("click", onClick); }
+  if (label) node.setAttribute("aria-label", label); else node.setAttribute("aria-hidden", "true");
+  const canvas = document.createElement("canvas");
+  canvas.width = 112; canvas.height = 112;
+  node.appendChild(canvas);
+  faceThumbs.draw(id, canvas).then((ok) => { if (!ok) node.classList.add("missing"); });
+  return node;
+}
+
+/** Le menu « C'est… » : les comptes qui ont accepté, puis les autres grisés. `pick(person)` agit. */
+function accountMenu(pick, { label = "C'est…" } = {}) {
+  const menu = make("div", "list face-menu");
+  menu.setAttribute("role", "menu");
+  menu.setAttribute("aria-label", label);
+  const entries = faces.assignMenu(facesUi.groups);
+  if (!entries.length) menu.appendChild(make("p", "group-note", "Aucun compte."));
+  for (const entry of entries) {
+    const row = make("button", "row");
+    row.type = "button";
+    row.setAttribute("role", "menuitem");
+    row.disabled = !entry.enabled || facesUi.busy;
+    const text = make("span", "row-text");
+    text.appendChild(make("span", "", entry.label));
+    if (entry.note) text.appendChild(make("span", "row-sub", entry.note));
+    row.appendChild(text);
+    row.addEventListener("click", () => pick(entry.person, entry.label));
+    menu.appendChild(row);
+  }
+  return menu;
+}
+
+function renderFaces() {
+  const body = $("#sheet-body");
+  body.dataset.id = "faces";
+  const stack = make("div", "stack");
+  if (facesUi.error) stack.appendChild(make("p", "group-note error", facesUi.error)).setAttribute("role", "alert");
+  if (!facesUi.loaded) {
+    if (!facesUi.error) stack.appendChild(make("p", "group-note", "Chargement…"));
+    body.replaceChildren(stack);
+    return;
+  }
+  if (!facesUi.status) {
+    stack.appendChild(make("p", "group-note", "Ce serveur ne gère pas encore la reconnaissance des visages : mettez-le à jour."));
+    body.replaceChildren(stack);
+    return;
+  }
+  const callout = make("div", "callout");
+  callout.appendChild(make("p", "", faces.statusNote(facesUi.status)));
+  stack.appendChild(callout);
+
+  // Les gens de la maison : un compte qui a donné son accord, une carte.
+  const people = make("div", "group");
+  people.appendChild(make("h3", "group-title", "Les gens de la maison"));
+  const known = new Map();
+  for (const p of [...(facesUi.groups?.consenting ?? []), ...(facesUi.groups?.people ?? [])]) known.set(p.person, p);
+  const consenting = new Set((facesUi.groups?.consenting ?? []).map((p) => p.person));
+  const cards = make("div", "list");
+  for (const p of [...known.values()].filter((x) => consenting.has(x.person)).sort((a, b) => a.display_name.localeCompare(b.display_name, "fr"))) {
+    const mine = (facesUi.groups?.people ?? []).find((x) => x.person === p.person) ?? p;
+    const contact = faces.contactsOf(facesUi.groups).find((c) => c.person === p.person);
+    const card = make("div", "face-card");
+    const head = make("div", "face-head");
+    const who = make("strong", "", p.display_name);
+    if (contact) who.append(" ", make("span", "face-tag", faces.CONTACT_TAG));
+    head.append(who, make("span", "row-value", faces.personCaption(mine)));
+    card.appendChild(head);
+    if (mine.thumbs?.length) {
+      const strip = make("div", "face-thumbs");
+      for (const id of mine.thumbs) {
+        strip.appendChild(faceThumb(id, {
+          label: `Ce n'est pas ${p.display_name} : retirer cette photo`,
+          onClick: async () => {
+            if (!await askConfirm({ title: `Ce n'est pas ${p.display_name} ?`, text: "Cette photo est retirée de sa fiche et rangée parmi les inconnus.", action: `Ce n'est pas ${p.display_name}` })) return;
+            faceAction(() => faces.correctSignature(id, null));
+          },
+        }));
+      }
+      card.append(strip, make("p", "face-hint", "Touchez une photo qui n'est pas la bonne."));
+    } else {
+      card.appendChild(make("p", "face-hint", "Aucune photo pour l'instant : nommez un groupe ci-dessous."));
+    }
+    if (contact) card.appendChild(contactControls(contact));
+    cards.appendChild(card);
+  }
+  if (!cards.children.length) cards.appendChild(make("p", "group-note", "Personne n'a encore donné son accord. Chacun le fait dans Réglages › Compte."));
+  people.appendChild(cards);
+  people.appendChild(contactAdder());
+
+  // Comptes désactivés : plus reconnus ; un membre oublie leur visage à leur place.
+  const disabledAccounts = faces.disabledOf(facesUi.groups);
+  if (disabledAccounts.length) {
+    const off = make("div", "group");
+    off.appendChild(make("h3", "group-title", "Comptes désactivés"));
+    const list = make("div", "list");
+    for (const a of disabledAccounts) {
+      const row = make("div", "face-card");
+      const head = make("div", "face-head");
+      head.append(make("strong", "", a.display_name), make("span", "row-value", faces.personCaption(a)));
+      row.appendChild(head);
+      const forget = make("button", "row danger");
+      forget.type = "button";
+      forget.disabled = facesUi.busy;
+      forget.appendChild(make("span", "row-text", "Oublier son visage"));
+      forget.addEventListener("click", async () => {
+        const text = `${faces.photosText(a.count)} gardées sur le Mac de la maison sont effacées tout de suite, avec son accord et son nom sur les anciens passages. Cela ne peut pas être annulé.`;
+        if (!await askConfirm({ title: `Oublier le visage de ${a.display_name} ?`, text, action: "Oublier son visage" })) return;
+        faceAction(() => faces.forgetAccount(a.person));
+      });
+      row.appendChild(forget);
+      list.appendChild(row);
+    }
+    off.append(list, make("p", "group-note", faces.DISABLED_NOTE));
+    people.appendChild(off);
+  }
+
+  // À nommer : les groupes d'inconnus.
+  const { pending, ignored } = faces.splitGroups(facesUi.groups?.groups);
+  const todo = make("div", "group");
+  todo.appendChild(make("h3", "group-title", "À nommer"));
+  const rows = make("div", "list");
+  for (const g of pending) rows.appendChild(faceGroupRow(g, pending));
+  if (!pending.length) rows.appendChild(make("p", "group-note", "Aucun visage à nommer."));
+  todo.appendChild(rows);
+
+  stack.append(people, todo);
+  if (ignored.length) {
+    const details = make("details", "face-ignored");
+    details.appendChild(make("summary", "", `Ignorés (${ignored.length})`));
+    const list = make("div", "list");
+    for (const g of ignored) {
+      const row = make("div", "face-group");
+      const strip = make("div", "face-thumbs");
+      for (const id of g.thumbs.slice(0, 4)) strip.appendChild(faceThumb(id));
+      const actions = make("div", "face-actions");
+      const back = make("button", "btn", "Proposer de nouveau");
+      back.type = "button";
+      back.disabled = facesUi.busy;
+      back.addEventListener("click", () => faceAction(() => faces.ignoreGroup(g.id, false)));
+      actions.appendChild(back);
+      row.append(strip, make("p", "face-caption", faces.groupCaption(g, cameraName)), actions);
+      list.appendChild(row);
+    }
+    details.appendChild(list);
+    details.open = facesUi.ignoredOpen === true;
+    details.addEventListener("toggle", () => { facesUi.ignoredOpen = details.open; });
+    stack.appendChild(details);
+  }
+  stack.appendChild(make("p", "group-note center", `${faces.ON_THE_MAC}.`));
+  body.replaceChildren(stack);
+}
+
+/** Un groupe d'inconnus : 4 vignettes, « 14 photos · Entrée · vu hier 09:12 », puis les trois actions. */
+function faceGroupRow(g, pending) {
+  const row = make("div", "face-group");
+  const strip = make("div", "face-thumbs");
+  for (const id of g.thumbs.slice(0, 4)) strip.appendChild(faceThumb(id));
+  row.append(strip, make("p", "face-caption", faces.groupCaption(g, cameraName)));
+  const actions = make("div", "face-actions");
+  const button = (text, kind, onClick, cls = "btn") => {
+    const b = make("button", cls, text);
+    b.type = "button";
+    b.disabled = facesUi.busy;
+    b.setAttribute("aria-expanded", String(facesUi.menu?.id === g.id && facesUi.menu.kind === kind));
+    b.addEventListener("click", onClick);
+    return b;
+  };
+  const toggle = (kind) => { facesUi.menu = facesUi.menu?.id === g.id && facesUi.menu.kind === kind ? null : { id: g.id, kind }; renderFaces(); };
+  actions.append(
+    button("C'est…", "assign", () => toggle("assign"), "btn face-accent"),
+    button("Fusionner avec…", "merge", () => toggle("merge")),
+    button("Ne pas me le proposer", "ignore", () => faceAction(() => faces.ignoreGroup(g.id, true))),
+  );
+  row.appendChild(actions);
+  if (facesUi.menu?.id === g.id && facesUi.menu.kind === "assign") {
+    row.appendChild(accountMenu((person) => faceAction(() => faces.assignGroup(g.id, person)), { label: "C'est…" }));
+  }
+  if (facesUi.menu?.id === g.id && facesUi.menu.kind === "merge") {
+    const menu = make("div", "list face-menu");
+    const targets = faces.mergeTargets(pending, g.id);
+    if (!targets.length) menu.appendChild(make("p", "group-note", "Aucun autre groupe."));
+    for (const other of targets) {
+      const item = make("button", "row");
+      item.type = "button";
+      item.disabled = facesUi.busy;
+      item.append(faceThumb(other.thumbs[0] ?? ""), make("span", "row-text", faces.groupCaption(other, cameraName)));
+      item.addEventListener("click", () => faceAction(() => faces.mergeGroups(g.id, other.id)));
+      menu.appendChild(item);
+    }
+    row.appendChild(menu);
+  }
+  return row;
+}
+
+/** Sous la carte d'un contact sans compte : qui a attesté son accord, la case « gens de la maison », l'oubli. */
+function contactControls(contact) {
+  const box = make("div", "face-contact");
+  box.appendChild(make("p", "face-hint", faces.contactLine(contact)));
+  box.appendChild(switchRow(faces.CONTACT_HOUSE, contact.counts_as_house, (checked) => {
+    faceAction(() => faces.updateContact(contact.person, { counts_as_house: checked }));
+  }, { disabled: facesUi.busy }));
+  box.appendChild(make("p", "face-hint", faces.CONTACT_HOUSE_NOTE));
+  const forget = make("button", "row danger");
+  forget.type = "button";
+  forget.disabled = facesUi.busy;
+  forget.appendChild(make("span", "row-text", "Oublier ce contact"));
+  forget.addEventListener("click", async () => {
+    const n = contact.count;
+    const text = `${n === 1 ? "1 photo gardée sur le Mac de la maison est effacée" : `${faces.photosText(n)} gardées sur le Mac de la maison sont effacées`} tout de suite, avec son nom, et ses anciens passages repassent à « Personne ». Cela ne peut pas être annulé.`;
+    if (!await askConfirm({ title: `Oublier ${contact.display_name} ?`, text, action: "Oublier ce contact" })) return;
+    faceAction(() => faces.forgetContact(contact.person));
+  });
+  box.appendChild(forget);
+  return box;
+}
+
+/** « Ajouter un contact sans compte » : le bouton, puis le formulaire (nom, accord attesté, enfant, case). */
+function contactAdder() {
+  const host = make("div", "face-contact-add");
+  if (!facesUi.adding) {
+    const open = make("button", "btn");
+    open.type = "button";
+    open.textContent = "Ajouter un contact sans compte";
+    open.disabled = facesUi.busy;
+    open.addEventListener("click", () => {
+      facesUi.adding = true;
+      facesUi.form = { name: "", agreed: false, child: false, house: true };
+      renderFaces();
+    });
+    host.appendChild(open);
+    return host;
+  }
+  const form = facesUi.form;
+  const box = make("form", "face-contact-form");
+  box.addEventListener("submit", (e) => e.preventDefault());
+  const label = make("label", "face-field");
+  label.appendChild(make("span", "face-hint", "Nom (40 caractères au plus)"));
+  const name = make("input");
+  name.type = "text";
+  name.maxLength = 40;
+  name.autocomplete = "off";
+  name.value = form.name;
+  label.appendChild(name);
+  const add = make("button", "btn face-accent", "Ajouter");
+  add.type = "submit";
+  const sync = () => { add.disabled = facesUi.busy || !faces.contactFormReady(form); };
+  name.addEventListener("input", () => { form.name = name.value; sync(); });
+  const rows = make("div", "list");
+  rows.append(
+    checkRow(faces.CONTACT_AGREED, form.agreed, (checked) => { form.agreed = checked; sync(); }),
+    checkRow(faces.CONTACT_CHILD, form.child, (checked) => { form.child = checked; }),
+    switchRow(faces.CONTACT_HOUSE, form.house, (checked) => { form.house = checked; }),
+  );
+  const cancel = make("button", "btn", "Annuler");
+  cancel.type = "button";
+  cancel.addEventListener("click", () => { facesUi.adding = false; facesUi.form = null; renderFaces(); });
+  add.addEventListener("click", () => {
+    if (!faces.contactFormReady(form)) return;
+    facesUi.adding = false;
+    facesUi.form = null;
+    faceAction(() => faces.addContact(form));
+  });
+  sync();
+  const actions = make("div", "face-actions");
+  actions.append(add, cancel);
+  box.append(label, rows);
+  for (const line of faces.CONTACT_TEXT) box.appendChild(make("p", "face-hint", line));
+  box.appendChild(actions);
+  host.appendChild(box);
+  return host;
+}
+
+// ---- La question « Est-ce bien vous ? » (notification `#question=<id>`) -------------------------------------
+// Envoyée à la personne reconnue par une caméra quand la maison est en Absent ou Vacances. L'écran montre la
+// capture et propose « Passer la maison en Présent » et « Ce n'est pas moi » ; **rien ne change sans un appui**,
+// dans cette session, avec les droits que le serveur exige déjà pour changer le mode ou corriger un visage. Il
+// n'y a pas de bouton « Éteindre cette caméra » : aucune commande de session n'existe pour cela (les caméras
+// se règlent dans Ostal Server, sur le Mac).
+const questionUi = { open: false, id: "", event: null, busy: false, error: "", done: "" };
+
+async function openQuestion(id) {
+  closeSheet();
+  Object.assign(questionUi, { open: true, id, event: null, busy: false, error: "", done: "" });
+  const body = $("#sheet-body");
+  body.dataset.id = "question";
+  $("#sheet-title").textContent = "Est-ce bien vous ?";
+  body.replaceChildren(make("p", "group-note", "Chargement…"));
+  showSheet();
+  try {
+    if (!facesUi.loaded) await loadFaces();
+    questionUi.event = await api.request("GET", `/api/events/${encodeURIComponent(id)}`);
+  } catch (error) {
+    // 404 : le passage a été effacé ; toute autre erreur est dite telle quelle.
+    if (error?.status === 404) questionUi.event = null;
+    else questionUi.error = reasonOf(error, "Le passage n'a pas pu être lu.");
+  }
+  if (questionUi.open && questionUi.id === id) renderQuestion();
+}
+
+function renderQuestion() {
+  const body = $("#sheet-body");
+  if (!questionUi.open || body.dataset.id !== "question") return;
+  const view = faces.questionView(questionUi.event, { me: facesUi.status?.me ?? "", mode: state.mode });
+  const stack = make("div", "stack");
+  if (!view.gone) {
+    const shot = document.createElement("canvas");
+    shot.className = "ev-shot";
+    stack.appendChild(shot);
+    thumbs.draw(questionUi.event.id, shot).then((ok) => { if (!ok) shot.hidden = true; });
+  }
+  stack.appendChild(make("p", "ev-note", view.intro));
+  if (view.warning) stack.appendChild(make("p", "ev-note question-warning", view.warning));
+  const note = questionUi.done || (view.gone ? "" : view.note);
+  if (note) stack.appendChild(make("p", "ev-note", note));
+  if (questionUi.error) stack.appendChild(make("p", "ev-note question-warning", questionUi.error)).setAttribute("role", "alert");
+  const actions = make("div", "face-actions question-actions");
+  const button = (text, onClick, cls = "btn") => {
+    const b = make("button", cls, text);
+    b.type = "button";
+    b.disabled = questionUi.busy;
+    b.addEventListener("click", onClick);
+    actions.appendChild(b);
+  };
+  if (view.canPresent && !questionUi.done) button("Passer la maison en Présent", questionPresent, "btn face-accent");
+  if (view.mineSlot !== null && !questionUi.done) button("Ce n'est pas moi", () => questionNotMe(view.mineSlot));
+  if (!view.gone) button("Voir le passage", () => openEvent(questionUi.event));
+  if (actions.children.length) stack.appendChild(actions);
+  body.replaceChildren(stack);
+}
+
+async function questionPresent() {
+  if (questionUi.busy) return;
+  questionUi.busy = true;
+  questionUi.error = "";
+  renderQuestion();
+  try {
+    modeRequested = "present";
+    const result = await api.request("PUT", "/api/mode", { mode: "present", source: { kind: "web" } });
+    if (isMode(result?.mode)) state.mode = result.mode;
+    questionUi.done = "La maison est en mode Présent.";
+    scheduleRender(true);
+  } catch (error) {
+    modeRequested = null;
+    questionUi.error = error?.status === 0 ? "Mode non changé : plus de connexion à la maison." : reasonOf(error, "Le mode n'a pas pu être changé.");
+  } finally {
+    questionUi.busy = false;
+  }
+  renderQuestion();
+}
+
+async function questionNotMe(slot) {
+  if (questionUi.busy) return;
+  questionUi.busy = true;
+  questionUi.error = "";
+  renderQuestion();
+  try {
+    await faces.correctEventFace(questionUi.id, slot, null);
+    questionUi.event = await api.request("GET", `/api/events/${encodeURIComponent(questionUi.id)}`);
+    questionUi.done = "C'est noté : ce visage n'est plus le vôtre. La maison reste comme elle est.";
+  } catch (error) {
+    questionUi.error = faces.errorText(error);
+  } finally {
+    questionUi.busy = false;
+  }
+  renderQuestion();
+  loadFaces();
+}
+
+// Sur un événement : « Ce n'est pas Anna » et « C'est… » : c'est ici que le serveur apprend.
+let eventSheet = null; // { id, menu: rang du visage dont le menu est ouvert | null }
+
+function currentEvent() {
+  return eventSheet ? detections.list.find((x) => x.id === eventSheet.id) ?? eventSheet.event : null;
+}
+
+function renderEventFaces() {
+  const host = $("#ev-faces");
+  const ev = currentEvent();
+  if (!host || !ev) return;
+  host.replaceChildren();
+  if (sheetId === null || $("#sheet-body").contains(host)) $("#sheet-title").textContent = `${faces.eventTitle(ev, faceNames) ?? classesText(ev)} · ${ev.camera_name}`;
+  if (!ev.faces?.length) { host.hidden = true; return; }
+  host.hidden = false;
+  host.appendChild(make("h3", "group-title", ev.faces.length > 1 ? "Visages" : "Visage"));
+  const list = make("div", "list");
+  ev.faces.forEach((face, slot) => {
+    const labels = faces.correctionLabels(face, faceNames);
+    const row = make("div", "row has-action ev-face");
+    const text = make("span", "row-text");
+    text.appendChild(make("span", "", face.person ? faces.nameOf(face.person, faceNames) : faces.UNKNOWN));
+    text.appendChild(make("span", "row-sub", face.person ? `Reconnu à ${Math.round((face.score ?? 0) * 100)} %` : "Pas reconnu"));
+    row.appendChild(text);
+    const act = (text_, onClick, cls) => {
+      const b = make("button", `row-action${cls ? ` ${cls}` : ""}`, text_);
+      b.type = "button";
+      b.disabled = facesUi.busy;
+      b.addEventListener("click", onClick);
+      row.appendChild(b);
+    };
+    if (labels.not) act(labels.not, () => correctEventFace(ev, slot, null));
+    act(labels.pick, () => { eventSheet.menu = eventSheet.menu === slot ? null : slot; renderEventFaces(); }, "accent");
+    list.appendChild(row);
+    if (eventSheet.menu === slot) list.appendChild(accountMenu((person) => correctEventFace(ev, slot, person)));
+  });
+  host.appendChild(list);
+  if (facesUi.error) host.appendChild(make("p", "group-note error", facesUi.error)).setAttribute("role", "alert");
+}
+
+async function correctEventFace(ev, slot, person) {
+  if (facesUi.busy) return;
+  facesUi.busy = true;
+  facesUi.error = "";
+  eventSheet.menu = null;
+  renderEventFaces();
+  try {
+    await faces.correctEventFace(ev.id, slot, person);
+    // Le serveur rediffuse l'événement ; on le relit aussi, au cas où la diffusion tarde.
+    const fresh = await api.request("GET", `/api/events/${encodeURIComponent(ev.id)}`);
+    detections.list = detections.list.map((x) => (x.id === fresh.id ? fresh : x));
+    if (eventSheet) eventSheet.event = fresh;
+  } catch (error) {
+    facesUi.error = faces.errorText(error);
+  } finally {
+    facesUi.busy = false;
+  }
+  await loadFaces();
+}
+
+/** Compte : l'accord de cette personne et « Oublier mon visage ». */
+function faceAccountGroup() {
+  const status = facesUi.status;
+  if (!status) return null;
+  const group = make("div", "group");
+  group.appendChild(make("h3", "group-title", "Reconnaissance des visages"));
+  const list = make("div", "list");
+  list.appendChild(switchRow("M'enregistrer pour la reconnaissance", status.my_consent, async (checked, input) => {
+    if (!checked && status.my_signatures > 0) {
+      const ok = await askConfirm({ title: "Retirer votre accord ?", text: "Votre visage est effacé en même temps : empreinte, vignettes et nom sur les anciens événements.", action: "Retirer et effacer" });
+      if (!ok) { input.checked = true; return; }
+    }
+    faceAction(() => faces.setConsent(checked));
+  }, { disabled: facesUi.busy }));
+  if (status.my_consent || status.my_signatures > 0) {
+    const forget = make("button", "row danger");
+    forget.type = "button";
+    forget.disabled = facesUi.busy;
+    forget.appendChild(make("span", "row-text", "Oublier mon visage"));
+    forget.addEventListener("click", async () => {
+      const n = status.my_signatures;
+      const text = `${n === 1 ? "1 photo gardée sur le Mac de la maison est effacée" : `${faces.photosText(n)} gardées sur le Mac de la maison sont effacées`} tout de suite, et vos anciens événements repassent à « Personne ». Votre accord reste donné.`;
+      if (!await askConfirm({ title: "Oublier mon visage ?", text, action: "Oublier mon visage" })) return;
+      faceAction(() => faces.forgetMe());
+    });
+    list.appendChild(forget);
+  }
+  group.appendChild(list);
+  for (const line of faces.CONSENT_TEXT) group.appendChild(make("p", "group-note", line));
+  if (facesUi.error) group.appendChild(make("p", "group-note error", facesUi.error)).setAttribute("role", "alert");
+  return group;
 }
 
 // ---- Extensions : fonctions facultatives du serveur (GET /api/extensions) ------------------------------
@@ -2938,9 +3494,18 @@ function renderWidgets(manualText = "") {
   body.replaceChildren(stack);
 }
 
-/** Le toucher d'une notification :`#evenement=<id>` ouvre la fiche de l'événement. */
+/** Le toucher d'une notification : `#evenement=<id>` ouvre la fiche de l'événement, `#question=<id>` l'écran
+ *  « Est-ce bien vous ? ». */
 async function openFromUrl(url) {
-  const id = push.eventFromHash(new URL(url, location.href).hash);
+  const hash = new URL(url, location.href).hash;
+  const question = push.questionFromHash(hash);
+  if (question) {
+    history.replaceState(null, "", location.pathname);
+    selectTab("cameras");
+    openQuestion(question);
+    return;
+  }
+  const id = push.eventFromHash(hash);
   if (!id) return;
   history.replaceState(null, "", location.pathname);
   selectTab("cameras");

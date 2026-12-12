@@ -529,7 +529,7 @@ impl Descriptions {
             }
         };
         if let Some(event) = saved {
-            hub.publish_detection(&event, None, false);
+            hub.publish_detection(&event, None, false, false);
         }
         self.resolve(hub, id);
     }
