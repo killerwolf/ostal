@@ -2679,6 +2679,13 @@ fn the_faces_screens_draw_and_name_the_events() {
             people: vec![person("u1", "Hamdi", 9), marie_person()],
             consenting: vec![person("u1", "Hamdi", 9), marie_person()],
             without_consent: vec![person("u3", "Léa", 0)],
+            disabled: vec![FacePersonView {
+                person: "u9".into(),
+                display_name: "Léo".into(),
+                count: 3,
+                thumbs: Vec::new(),
+                contact: false,
+            }],
             contacts: vec![FaceContactView {
                 person: "c-0123456789abcdef".into(),
                 display_name: "Marie".into(),

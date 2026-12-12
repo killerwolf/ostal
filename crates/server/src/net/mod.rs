@@ -253,6 +253,14 @@ pub fn start(
                 .flatten()
         }));
     }
+    // Un compte désactivé existe encore ; un compte disparu n'existe plus (son visage est effacé).
+    {
+        let auth = state.auth.clone();
+        state.hub.set_account_known(Arc::new(move |id| {
+            // Sans aucun compte (liste illisible ou vide), rien n'est jugé disparu.
+            !auth.accounts.exists() || auth.accounts.display_name(id).is_some()
+        }));
+    }
     // Les lectures des agents, regroupées par tranches de 10 minutes : écrites à l'échéance même
     // quand l'agent se tait, et à l'arrêt.
     let reads = runtime.spawn(sweep_agent_reads(

@@ -41,6 +41,12 @@ enum Confirm {
     },
     Forget,
     WithdrawConsent,
+    /// « Oublier son visage » d'un compte désactivé ou disparu (identifiant, nom, nombre de photos).
+    ForgetAccount {
+        person: String,
+        name: String,
+        photos: usize,
+    },
     /// « Oublier ce contact » (identifiant, nom, nombre de photos).
     ForgetContact {
         person: String,
@@ -373,6 +379,37 @@ impl FacesView {
                 }
                 ui.add_space(8.0);
                 self.contact_adder(ui, st);
+                if !groups.disabled.is_empty() {
+                    ui.add_space(12.0);
+                    ui.label(RichText::new("Comptes désactivés").strong());
+                    ui.label(
+                        RichText::new(
+                            "Ces comptes ne sont plus reconnus (ni comptés parmi les gens de la maison). Leur personne ne peut plus se connecter : vous pouvez oublier son visage à sa place.",
+                        )
+                        .small()
+                        .color(p.text_secondary),
+                    );
+                    for account in &groups.disabled {
+                        ui.horizontal(|ui| {
+                            ui.label(&account.display_name);
+                            ui.label(
+                                RichText::new(words::photos_text(account.count))
+                                    .small()
+                                    .color(p.text_secondary),
+                            );
+                            if ui
+                                .add_enabled(!st.busy, egui::Button::new("Oublier son visage"))
+                                .clicked()
+                            {
+                                self.confirm = Some(Confirm::ForgetAccount {
+                                    person: account.person.clone(),
+                                    name: account.display_name.clone(),
+                                    photos: account.count,
+                                });
+                            }
+                        });
+                    }
+                }
             });
     }
 
@@ -666,6 +703,13 @@ impl FacesView {
                 "Retirer votre accord ? Votre visage est effacé en même temps : empreinte, vignettes et nom sur les anciens événements.".to_string(),
                 "Retirer et effacer".to_string(),
             ),
+            Confirm::ForgetAccount { name, photos, .. } => (
+                format!(
+                    "Oublier le visage de {name} ? {} gardées sur le Mac de la maison sont effacées tout de suite, avec son accord et son nom sur les anciens passages. Cela ne peut pas être annulé.",
+                    words::photos_text(*photos)
+                ),
+                "Oublier son visage".to_string(),
+            ),
             Confirm::ForgetContact { name, photos, .. } => (
                 format!(
                     "Oublier {name} ? {} gardées sur le Mac de la maison sont effacées tout de suite, avec son nom, et ses anciens passages repassent à « Personne ». Cela ne peut pas être annulé.",
@@ -690,6 +734,10 @@ impl FacesView {
                         "POST",
                         "/api/me/faces/consent",
                         &FaceConsentRequest { consent: false },
+                    )),
+                    Confirm::ForgetAccount { person, .. } => self.send(Request::new(
+                        "DELETE",
+                        format!("/api/faces/accounts/{person}"),
                     )),
                     Confirm::ForgetContact { person, .. } => self.send(Request::new(
                         "DELETE",

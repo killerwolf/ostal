@@ -79,6 +79,10 @@ pub struct Passage<T> {
     pub best: Option<(f32, T)>,
     /// Fermé parce qu'il durait trop (et non faute d'objet actif).
     pub cut: bool,
+    /// Le plus de **personnes** vues en même temps sur une image du passage : la reconnaissance des
+    /// visages s'en sert pour ne pas croire que tout le monde est reconnu quand l'image n'en montre
+    /// qu'une partie.
+    pub max_people: usize,
 }
 
 impl<T> Passage<T> {
@@ -208,8 +212,14 @@ impl<T> Tracker<T> {
             classes: BTreeMap::new(),
             best: None,
             cut: false,
+            max_people: 0,
         });
         passage.last = now;
+        let people = active
+            .iter()
+            .filter(|d| d.class == DetectedClass::Personne)
+            .count();
+        passage.max_people = passage.max_people.max(people);
         for d in &active {
             if !opened
                 && !passage.classes.contains_key(&d.class)

@@ -175,6 +175,9 @@ pub struct Library {
     /// en mémoire seulement ; `consentements.json` ne garde que les comptes).
     consent: BTreeSet<String>,
     contacts: BTreeMap<String, Contact>,
+    /// Avance à chaque effacement (oubli, retrait d'accord, contact oublié, « Tout effacer ») : une
+    /// analyse qui a commencé avant ne doit rien réécrire (voir `Faces::analyse_job`).
+    epoch: u64,
 }
 
 // ---------------------------------------------------------------------------
@@ -291,6 +294,7 @@ impl Library {
             groups: Vec::new(),
             consent: BTreeSet::new(),
             contacts: BTreeMap::new(),
+            epoch: 0,
         };
         let Some(root) = lib.root() else { return lib };
         match crate::persistence::load_json::<GroupsFile>(&root.join(GROUPS_FILE)) {
@@ -484,6 +488,11 @@ impl Library {
 
     // --- Consentement ---------------------------------------------------------------------------
 
+    /// Le numéro d'effacement (voir `epoch`).
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
     pub fn has_consent(&self, person: &str) -> bool {
         self.consent.contains(person)
     }
@@ -502,6 +511,7 @@ impl Library {
         let changed = if on {
             self.consent.insert(person.to_string())
         } else {
+            self.epoch += 1;
             self.consent.remove(person)
         };
         if changed {
@@ -631,10 +641,19 @@ impl Library {
 
     /// La personne la plus proche (parmi celles qui ont donné leur accord) et sa similarité,
     /// même sous le seuil (c'est à l'appelant de comparer).
-    pub fn best_person(&self, sig: &Signature) -> Option<(String, f32)> {
+    ///
+    /// `eligible` : la personne peut-elle être reconnue maintenant ? Un compte désactivé ne l'est pas
+    /// (ses signatures restent gardées, et le deviennent de nouveau à la réactivation).
+    pub fn best_person(
+        &self,
+        sig: &Signature,
+        eligible: &dyn Fn(&str) -> bool,
+    ) -> Option<(String, f32)> {
         self.people
             .iter()
-            .filter(|(p, sigs)| self.consent.contains(*p) && !sigs.is_empty())
+            .filter(|(p, sigs)| {
+                self.consent.contains(*p) && !sigs.is_empty() && eligible(p.as_str())
+            })
             .map(|(p, sigs)| {
                 let best = sigs
                     .iter()
@@ -687,6 +706,7 @@ impl Library {
         if !valid_account(person) {
             return Err(FacesError::Invalid("compte invalide"));
         }
+        self.epoch += 1;
         let sigs = self.people.remove(person).unwrap_or_default();
         for s in &sigs {
             self.remove_thumb(&s.id);
@@ -706,6 +726,7 @@ impl Library {
     pub fn erase_all(&mut self) -> Result<usize, FacesError> {
         let count = self.people.values().map(Vec::len).sum::<usize>()
             + self.groups.iter().map(|g| g.members.len()).sum::<usize>();
+        self.epoch += 1;
         self.people.clear();
         self.groups.clear();
         self.consent.clear();
@@ -774,22 +795,31 @@ impl Library {
         Ok(group_id)
     }
 
-    /// Les groupes plus vieux que `retention` secondes disparaissent avec leurs vignettes (comme
-    /// les événements). Rend le nombre de groupes retirés.
+    /// Aucune signature d'inconnu ne dépasse `retention` secondes (comme les événements) : chaque
+    /// signature a son âge, une signature trop vieille part avec sa vignette, et un groupe qui se vide
+    /// disparaît. Rend le nombre de signatures retirées.
     pub fn prune(&mut self, now: f64, retention: f64) -> usize {
-        let (old, kept): (Vec<Group>, Vec<Group>) = std::mem::take(&mut self.groups)
-            .into_iter()
-            .partition(|g| g.last_seen < now - retention);
-        self.groups = kept;
-        for g in &old {
-            g.members.iter().for_each(|m| self.remove_thumb(&m.sig.id));
+        let limit = now - retention;
+        let mut dropped: Vec<String> = Vec::new();
+        for g in &mut self.groups {
+            let (old, kept): (Vec<Member>, Vec<Member>) = std::mem::take(&mut g.members)
+                .into_iter()
+                .partition(|m| m.sig.at < limit);
+            g.members = kept;
+            dropped.extend(old.into_iter().map(|m| m.sig.id));
         }
-        if !old.is_empty() {
+        // Un groupe sans signature ne sert plus ; un groupe vu récemment mais dont toutes les
+        // signatures sont vieilles non plus.
+        self.groups.retain(|g| !g.members.is_empty());
+        for id in &dropped {
+            self.remove_thumb(id);
+        }
+        if !dropped.is_empty() {
             if let Err(e) = self.persist_groups() {
                 log::warn!("visages : groupes non enregistrés : {e:#}");
             }
         }
-        old.len()
+        dropped.len()
     }
 
     /// Un groupe est rattaché à une personne : ses signatures passent chez elle. Rend les

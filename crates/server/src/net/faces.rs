@@ -15,6 +15,7 @@
 //! | `POST /api/faces/contacts {display_name, agreed, child, counts_as_house}` | ajoute un contact sans compte ; `agreed` doit être vrai (« La personne a donné son accord ») et le compte de la session l'atteste (droit « commandes ») |
 //! | `PUT /api/faces/contacts/{id} {display_name?, counts_as_house?}` | renomme, ou change la case « Compter comme gens de la maison » (droit « commandes ») |
 //! | `DELETE /api/faces/contacts/{id}` | oubli complet du contact : visage, fichiers, accord, fiche et nom des passages (droit « commandes ») |
+//! | `DELETE /api/faces/accounts/{id}` | oublie le visage d'un compte **désactivé ou disparu** (refusé pour un compte actif : il s'oublie seul) (droit « commandes ») |
 //! | `POST /api/me/faces/consent {consent}` | accepte (ou retire, ce qui efface aussi son visage) : **son** compte seulement |
 //! | `DELETE /api/me/faces` | « Oublier mon visage » : **son** compte seulement, toujours possible |
 //!
@@ -57,6 +58,7 @@ pub fn router() -> Router<AppState> {
         .route(wire::FACES_THUMB_PATH, get(thumb))
         .route("/api/faces/{signature}/assign", post(assign_signature))
         .route(wire::FACES_EVENT_ASSIGN_PATH, post(assign_event_face))
+        .route(wire::FACES_ACCOUNT_PATH, delete(forget_account))
         .route(wire::FACES_CONTACTS_PATH, post(add_contact))
         .route(
             wire::FACES_CONTACT_PATH,
@@ -138,6 +140,14 @@ async fn groups(State(state): State<AppState>) -> Result<Json<FaceGroupsResponse
                 .flatten()
         };
         let mut view = hub.detection().faces().groups(&names);
+        // Les comptes désactivés gardent leur nom ; un compte disparu s'appelle « Compte supprimé ».
+        let users = auth.accounts.users();
+        for person in &mut view.disabled {
+            person.display_name = users
+                .iter()
+                .find(|u| u.id == person.person)
+                .map_or_else(|| "Compte supprimé".to_string(), |u| u.display_name.clone());
+        }
         view.without_consent = auth
             .accounts
             .users()
@@ -300,6 +310,32 @@ fn account_names(state: &AppState) -> impl Fn(&str) -> Option<String> + '_ {
             .then(|| state.auth.accounts.display_name(id))
             .flatten()
     }
+}
+
+/// `DELETE /api/faces/accounts/{id}` : la personne d'un compte désactivé ou disparu ne peut plus se
+/// connecter pour effacer son visage : un membre qui a le droit le fait pour elle.
+async fn forget_account(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionInfo>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiErr> {
+    require(&state, &session.user_id, Capability::ControlDevices)?;
+    if !valid_account(&id) || is_contact_id(&id) {
+        return Err(bad("compte invalide").into());
+    }
+    if state.auth.accounts.is_active(&id) {
+        return Err(bad("ce compte est actif : la personne efface son visage elle-même").into());
+    }
+    let hub = state.hub.clone();
+    blocking(move || {
+        hub.detection()
+            .faces()
+            .forget_account(&hub, &id)
+            .map(|_| ())
+            .map_err(failed)
+    })
+    .await?;
+    Ok(accepted())
 }
 
 /// `POST /api/faces/contacts` : un contact sans compte. Le compte de la session atteste son accord.

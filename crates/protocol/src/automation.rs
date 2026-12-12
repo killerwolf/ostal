@@ -230,6 +230,33 @@ impl FaceFilter {
     }
 }
 
+/// Ce qu'une règle déclenchée par un visage reconnu (« quelqu'un de la maison » ou « une personne
+/// précise ») n'a pas le droit de faire, ou `None` si l'action est permise. **Un visage n'est pas une
+/// clé** : une photo montrée à la caméra ne doit ni changer le mode, ni rien ouvrir ni déverrouiller
+/// (volet, porte, serrure, garage, vanne…), ni appeler une adresse qui le ferait. Restent permis : les
+/// notifications, l'attente, **allumer ou éteindre une lumière** (`is_light` : l'appareil est une
+/// lumière) et **fermer** un volet. Le filtre « inconnu » et les règles sans filtre ne sont pas
+/// concernés.
+pub fn face_rule_refusal(action: &Action, is_light: &dyn Fn(u64) -> bool) -> Option<&'static str> {
+    match action {
+        Action::Notify { .. } | Action::Delay { .. } => None,
+        Action::SetOnOff { node_id, .. } if is_light(*node_id) => None,
+        Action::SetOnOff { .. } => Some(
+            "piloter une prise ou un appareil qui n'est pas une lumière (il pourrait ouvrir une porte, un garage ou une vanne)",
+        ),
+        Action::SetCover {
+            command: CoverCommand::Close,
+            ..
+        } => None,
+        Action::SetCover { .. } => Some("ouvrir ou déplacer un volet (seule la fermeture est permise)"),
+        Action::Webhook { .. } => Some(
+            "appeler une adresse web (elle pourrait tout ouvrir ou déverrouiller)",
+        ),
+        Action::SetMode { .. } => Some("changer le mode de la maison"),
+        Action::Unknown => Some("exécuter une action inconnue de ce serveur"),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum Action {
@@ -320,6 +347,18 @@ impl Rule {
                 Action::Webhook { url, body } => has(url) || has(body),
                 _ => false,
             })
+    }
+
+    /// Le déclencheur est une détection filtrée sur « quelqu'un de la maison » ou « une personne
+    /// précise » : voir [`face_rule_refusal`] pour ce que la règle n'a pas le droit de faire.
+    pub fn is_face_restricted(&self) -> bool {
+        matches!(
+            &self.trigger,
+            Trigger::Detection {
+                faces: Some(FaceFilter::House | FaceFilter::Person { .. }),
+                ..
+            }
+        )
     }
 
     pub fn new(id: u64) -> Self {

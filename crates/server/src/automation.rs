@@ -8,7 +8,7 @@
 //!   déclencheurs et lance les actions dans des tâches séparées (un délai ne bloque rien).
 //! - Les règles s'exécutent tant que le serveur tourne.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -89,6 +89,9 @@ impl Clock {
 #[derive(Default)]
 struct NodeState {
     name: String,
+    /// Rangé comme une lumière (icône « Lumière ») : seule sorte d'appareil qu'une règle déclenchée par
+    /// un visage a le droit d'allumer ou d'éteindre.
+    light: bool,
     values: HashMap<MeasureKind, f64>,
     open: Option<bool>,
     on: Option<bool>,
@@ -448,7 +451,9 @@ impl Engine {
         let mut out = Vec::new();
         match event {
             Event::Node(info) => {
-                self.nodes.entry(info.node_id).or_default().name = info.name.clone();
+                let n = self.nodes.entry(info.node_id).or_default();
+                n.name = info.name.clone();
+                n.light = info.icon == Some(protocol::home::Symbol::Light);
             }
             Event::NodeRemoved(id) => {
                 self.nodes.remove(id);
@@ -772,10 +777,25 @@ async fn run(
     actuator: Arc<dyn Actuator>,
     ui: EventSink,
     device_names: HashMap<u64, String>,
+    lights: HashSet<u64>,
 ) {
     let mut lines = Vec::new();
     let mut ok = true;
+    // Garde-fou : même si la validation a laissé passer une règle (ancien fichier, appareil rangé
+    // autrement depuis), une règle déclenchée par un visage n'ouvre rien et ne change pas le mode.
+    let face_restricted = firing.rule.is_face_restricted();
     for action in &firing.rule.actions {
+        if face_restricted {
+            if let Some(why) =
+                protocol::automation::face_rule_refusal(action, &|n| lights.contains(&n))
+            {
+                ok = false;
+                lines.push(format!(
+                    "refusé : une règle déclenchée par un visage ne peut pas {why}"
+                ));
+                continue;
+            }
+        }
         let result: Result<String> = match action {
             // Pas de notification du système : le serveur n'a pas d'écran. Elle part vers les
             // clients connectés, et en web push vers les appareils abonnés (ticket n° 17 : le
@@ -932,7 +952,13 @@ pub fn spawn(
                     .iter()
                     .map(|(id, n)| (*id, n.name.clone()))
                     .collect();
-                tokio::spawn(run(f, actuator.clone(), ui.clone(), names));
+                let lights = engine
+                    .nodes
+                    .iter()
+                    .filter(|(_, n)| n.light)
+                    .map(|(id, _)| *id)
+                    .collect();
+                tokio::spawn(run(f, actuator.clone(), ui.clone(), names, lights));
             }
         }
     });
@@ -1654,6 +1680,7 @@ mod tests {
             Arc::new(NoActuator),
             EventSink::new(tx),
             HashMap::new(),
+            HashSet::new(),
         )
         .await;
         let events: Vec<Event> = rx.try_iter().collect();
@@ -1891,5 +1918,81 @@ mod tests {
                 "Une personne. Anna"
             );
         }
+    }
+
+    /// Garde-fou à l'exécution : même si une règle déclenchée par un visage a passé la validation (ancien
+    /// fichier), ses actions interdites ne partent pas ; une notification et une lumière, si.
+    #[tokio::test]
+    async fn a_face_rule_never_changes_the_mode_or_opens_at_run_time() {
+        use protocol::automation::{FaceFilter, Trigger};
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut rule = Rule::new(1);
+        rule.name = "visage".into();
+        rule.trigger = Trigger::Detection {
+            camera_id: None,
+            classes: Vec::new(),
+            faces: Some(FaceFilter::House),
+        };
+        rule.actions = vec![
+            Action::SetMode {
+                mode: HomeMode::Present,
+            },
+            Action::Webhook {
+                url: "https://example.org/ouvre".into(),
+                body: String::new(),
+            },
+            Action::SetCover {
+                node_id: 3,
+                command: CoverCommand::Open,
+            },
+            Action::SetOnOff {
+                node_id: 9,
+                command: OnOffCommand::On,
+            },
+            Action::Notify {
+                title: "ok".into(),
+                message: "ok".into(),
+            },
+        ];
+        let firing = Firing {
+            rule,
+            device: String::new(),
+            value: String::new(),
+            time: "12:00".into(),
+            description: String::new(),
+            niveau: String::new(),
+            who: String::new(),
+            source: String::new(),
+        };
+        run(
+            firing,
+            Arc::new(NoActuator),
+            EventSink::new(tx),
+            HashMap::new(),
+            HashSet::new(),
+        )
+        .await;
+        let events: Vec<Event> = rx.try_iter().collect();
+        assert!(!events.iter().any(|e| matches!(
+            e,
+            Event::HomeModeRequested { .. } | Event::CoverRequested { .. }
+        )));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::Notification { .. })),
+            "la notification part"
+        );
+        let detail = events
+            .iter()
+            .find_map(|e| match e {
+                Event::RuleRun { ok, detail, .. } => Some((*ok, detail.clone())),
+                _ => None,
+            })
+            .expect("compte rendu");
+        assert!(
+            !detail.0 && detail.1.matches("refusé").count() == 4,
+            "{detail:?}"
+        );
     }
 }

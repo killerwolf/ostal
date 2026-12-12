@@ -141,7 +141,7 @@ fn faces_end_to_end_with_the_fake_engine() {
             .store()
             .save(ev.clone(), Some(&jpeg), None)
             .unwrap();
-        faces.on_close(&rig.hub, &ev, &jpeg);
+        faces.on_close(&rig.hub, &ev, &jpeg, 0);
         common::wait_event(&mut ws, "faces_changed", Duration::from_secs(10), |_| true).await;
         let one = client
             .get(&format!("/api/events/{}", ev.id), &token)
@@ -443,7 +443,7 @@ fn contacts_without_an_account_end_to_end_and_the_question_screen_only_uses_guar
             .store()
             .save(ev.clone(), Some(&jpeg), None)
             .unwrap();
-        faces.on_close(&rig.hub, &ev, &jpeg);
+        faces.on_close(&rig.hub, &ev, &jpeg, 0);
         common::wait_event(&mut ws, "faces_changed", Duration::from_secs(10), |_| true).await;
         let groups = client.get("/api/faces/groups", &token).await.json();
         let group = groups["groups"][0]["id"].as_str().unwrap().to_string();
@@ -478,7 +478,7 @@ fn contacts_without_an_account_end_to_end_and_the_question_screen_only_uses_guar
         assert_eq!(r.json()["counts_as_house"], true);
         for (method, bad, status) in [
             ("PUT", "/api/faces/contacts/zz", 400),
-            ("DELETE", "/api/faces/contacts/aude0123", 400),
+            ("DELETE", "/api/faces/contacts/anna0123", 400),
             ("PUT", "/api/faces/contacts/c-ffffffffffffffff", 404),
             ("DELETE", "/api/faces/contacts/c-ffffffffffffffff", 404),
         ] {
@@ -515,5 +515,137 @@ fn contacts_without_an_account_end_to_end_and_the_question_screen_only_uses_guar
         assert_eq!((r.status, r.code().as_str()), (403, "forbidden"));
         assert_eq!(rig.hub.mode(), mode_before);
         rig.hub.rights().allow_all();
+    });
+}
+
+#[test]
+fn the_api_refuses_face_rules_that_open_or_change_the_mode_and_active_accounts_are_not_forgotten_for_them(
+) {
+    let dir = common::temp_dir("faces-rules");
+    let rig = in_process::start(in_process::Setup {
+        data_dir: &dir,
+        listen: "127.0.0.1:0",
+        password: PASSWORD,
+        camera_addr: "127.0.0.1:0",
+        camera: Default::default(),
+        client_write_timeout: Duration::from_secs(10),
+    });
+    let client = Client::new(rig.server.addr, &rig.fingerprint);
+    common::runtime().block_on(async {
+        let resp = client
+            .login_as(in_process::USER, PASSWORD, PROTOCOL_VERSION)
+            .await;
+        let token = resp.json()["token"].as_str().unwrap().to_string();
+        use protocol::automation::{
+            Action, CoverCommand, FaceFilter, OnOffCommand, Rule, RuleSet, Trigger,
+        };
+        let rule = |filter: FaceFilter, action: Action| {
+            let mut r = Rule::new(1);
+            r.name = "Retour d'Anna".into();
+            r.trigger = Trigger::Detection {
+                camera_id: None,
+                classes: Vec::new(),
+                faces: Some(filter),
+            };
+            r.actions = vec![action];
+            serde_json::to_value(protocol::wire::TextIds(RuleSet {
+                version: 1,
+                rules: vec![r],
+            }))
+            .unwrap()
+        };
+        let house = FaceFilter::House;
+        let person = FaceFilter::Person {
+            person: "anna0123".into(),
+        };
+        for filter in [house.clone(), person] {
+            for action in [
+                Action::SetMode {
+                    mode: protocol::mode::HomeMode::Present,
+                },
+                Action::Webhook {
+                    url: "https://example.org/ouvre".into(),
+                    body: String::new(),
+                },
+                Action::SetCover {
+                    node_id: 5,
+                    command: CoverCommand::Open,
+                },
+                Action::SetOnOff {
+                    node_id: 5,
+                    command: OnOffCommand::On,
+                },
+            ] {
+                let r = client
+                    .send_json(
+                        "PUT",
+                        "/api/rules",
+                        &token,
+                        &rule(filter.clone(), action.clone()),
+                    )
+                    .await;
+                assert_eq!(r.status, 400, "{action:?}: {}", r.text());
+                assert!(r.text().contains("visage"), "{}", r.text());
+            }
+        }
+        // Une notification et la fermeture d'un volet passent ; le filtre « inconnu » ne change rien.
+        let ok = client
+            .send_json(
+                "PUT",
+                "/api/rules",
+                &token,
+                &rule(
+                    house,
+                    Action::Notify {
+                        title: "{qui}".into(),
+                        message: "x".into(),
+                    },
+                ),
+            )
+            .await;
+        // 503 : le banc d'essai n'a pas de moteur d'automatisations ; ce qui compte, c'est que la validation passe.
+        assert_ne!(ok.status, 400, "{}", ok.text());
+        let mut free = Rule::new(1);
+        free.trigger = Trigger::Detection {
+            camera_id: None,
+            classes: Vec::new(),
+            faces: Some(FaceFilter::Unknown),
+        };
+        free.actions = vec![Action::SetMode {
+            mode: protocol::mode::HomeMode::Present,
+        }];
+        let unknown = client
+            .send_json(
+                "PUT",
+                "/api/rules",
+                &token,
+                &serde_json::to_value(protocol::wire::TextIds(RuleSet {
+                    version: 1,
+                    rules: vec![free],
+                }))
+                .unwrap(),
+            )
+            .await;
+        assert_ne!(unknown.status, 400, "{}", unknown.text());
+        // Oublier le visage d'un compte ACTIF par un autre : refusé (il s'oublie lui-même).
+        let me = rig.user_id.clone();
+        let r = client
+            .request(
+                "DELETE",
+                &format!("/api/faces/accounts/{me}"),
+                Some(&token),
+                None,
+            )
+            .await;
+        assert_eq!(r.status, 400, "{}", r.text());
+        let r = client
+            .request(
+                "DELETE",
+                "/api/faces/accounts/c-0123456789abcdef",
+                Some(&token),
+                None,
+            )
+            .await;
+        assert_eq!(r.status, 400);
     });
 }

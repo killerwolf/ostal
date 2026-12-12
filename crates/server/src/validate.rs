@@ -31,7 +31,72 @@ fn check_len(text: &str, max: usize, what: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// Les règles, sans connaître les appareils : toute prise ou appareil est supposé être une lumière
+/// (l'import d'une sauvegarde, les essais). `Hub::set_rules` connaît les appareils et appelle
+/// [`rules_with`].
 pub fn rules(set: &RuleSet) -> Result<(), ApiError> {
+    rules_with(set, &|_| true)
+}
+
+/// Comme [`rules`], et une règle déclenchée par un visage reconnu (voir
+/// [`protocol::automation::face_rule_refusal`]) ne peut ni changer le mode, ni ouvrir ou déverrouiller
+/// quoi que ce soit. L'effet indirect compte : une lumière que cette règle allume ne doit pas
+/// déclencher, de proche en proche, une règle qui ouvre ou change le mode (`is_light` : cet appareil est
+/// une lumière).
+pub fn rules_with(set: &RuleSet, is_light: &dyn Fn(u64) -> bool) -> Result<(), ApiError> {
+    check_rules(set)?;
+    face_rules(set, is_light)
+}
+
+fn face_rules(set: &RuleSet, is_light: &dyn Fn(u64) -> bool) -> Result<(), ApiError> {
+    use std::collections::HashSet;
+    // Les règles « sous visage » : celles du filtre, puis celles qu'une lumière allumée par elles
+    // déclenche, de proche en proche.
+    let mut tainted: HashSet<u64> = set
+        .rules
+        .iter()
+        .filter(|r| r.is_face_restricted())
+        .map(|r| r.id)
+        .collect();
+    let mut lights: HashSet<u64> = HashSet::new();
+    loop {
+        let before = (tainted.len(), lights.len());
+        for rule in set.rules.iter().filter(|r| tainted.contains(&r.id)) {
+            for action in &rule.actions {
+                if let Action::SetOnOff { node_id, .. } = action {
+                    lights.insert(*node_id);
+                }
+            }
+        }
+        for rule in &set.rules {
+            if matches!(rule.trigger, Trigger::Switch { node_id, .. } if lights.contains(&node_id))
+            {
+                tainted.insert(rule.id);
+            }
+        }
+        if (tainted.len(), lights.len()) == before {
+            break;
+        }
+    }
+    for rule in set.rules.iter().filter(|r| tainted.contains(&r.id)) {
+        for action in &rule.actions {
+            if let Some(why) = protocol::automation::face_rule_refusal(action, is_light) {
+                let cause = if rule.is_face_restricted() {
+                    "est déclenchée par un visage reconnu".to_string()
+                } else {
+                    "est déclenchée par une lumière qu'une règle de reconnaissance des visages allume".to_string()
+                };
+                return Err(bad(&format!(
+                    "la règle « {} » {cause} : elle ne peut pas {why}. Un visage n'est pas une clé (une photo suffirait à le tromper) : seules les notifications, les lumières et la fermeture d'un volet sont permises.",
+                    rule.name
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_rules(set: &RuleSet) -> Result<(), ApiError> {
     if set.version != 1 {
         return Err(bad("version des règles non prise en charge"));
     }
@@ -462,5 +527,178 @@ mod tests {
             rotation: 0.0,
         });
         assert!(plan(&p).is_ok());
+    }
+
+    use protocol::automation::{CoverCommand, FaceFilter, OnOffCommand};
+
+    fn face_rule(id: u64, filter: Option<FaceFilter>, actions: Vec<Action>) -> Rule {
+        let mut r = Rule::new(id);
+        r.name = format!("règle {id}");
+        r.trigger = Trigger::Detection {
+            camera_id: None,
+            classes: Vec::new(),
+            faces: filter,
+        };
+        r.actions = actions;
+        r
+    }
+
+    fn set_of(rules: Vec<Rule>) -> RuleSet {
+        RuleSet { version: 1, rules }
+    }
+
+    #[test]
+    fn a_rule_triggered_by_a_face_cannot_change_the_mode_or_open_anything() {
+        let lamp = |n: u64| n == 7;
+        let house = || Some(FaceFilter::House);
+        let person = || {
+            Some(FaceFilter::Person {
+                person: "anna".into(),
+            })
+        };
+        for filter in [house, person] {
+            // Interdit : mode, adresse web, ouvrir / positionner / arrêter un volet, prise qui n'est pas une lumière.
+            for action in [
+                Action::SetMode {
+                    mode: protocol::mode::HomeMode::Present,
+                },
+                Action::Webhook {
+                    url: "https://example.org/ouvre".into(),
+                    body: String::new(),
+                },
+                Action::SetCover {
+                    node_id: 3,
+                    command: CoverCommand::Open,
+                },
+                Action::SetCover {
+                    node_id: 3,
+                    command: CoverCommand::Position(50),
+                },
+                Action::SetCover {
+                    node_id: 3,
+                    command: CoverCommand::Stop,
+                },
+                Action::SetOnOff {
+                    node_id: 9,
+                    command: OnOffCommand::On,
+                },
+            ] {
+                let err = rules_with(
+                    &set_of(vec![face_rule(1, filter(), vec![action.clone()])]),
+                    &lamp,
+                )
+                .expect_err(&format!("{action:?}"));
+                let detail = format!("{err:?}");
+                assert!(
+                    detail.contains("visage") && detail.contains("règle 1"),
+                    "{detail}"
+                );
+            }
+            // Permis : notification, attente, lumière (toutes commandes), fermeture d'un volet.
+            let ok = vec![
+                Action::Notify {
+                    title: "{qui}".into(),
+                    message: "x".into(),
+                },
+                Action::Delay { seconds: 5 },
+                Action::SetOnOff {
+                    node_id: 7,
+                    command: OnOffCommand::Toggle,
+                },
+                Action::SetCover {
+                    node_id: 3,
+                    command: CoverCommand::Close,
+                },
+            ];
+            assert!(rules_with(&set_of(vec![face_rule(1, filter(), ok)]), &lamp).is_ok());
+        }
+        // Inchangés : filtre « inconnu » et règle sans filtre font ce qu'ils veulent.
+        let anything = vec![
+            Action::SetMode {
+                mode: protocol::mode::HomeMode::Absent,
+            },
+            Action::SetCover {
+                node_id: 3,
+                command: CoverCommand::Open,
+            },
+            Action::SetOnOff {
+                node_id: 9,
+                command: OnOffCommand::On,
+            },
+        ];
+        for filter in [Some(FaceFilter::Unknown), None] {
+            assert!(
+                rules_with(&set_of(vec![face_rule(1, filter, anything.clone())]), &lamp).is_ok()
+            );
+        }
+        // Sans connaître les appareils (`rules`) : les actions interdites le restent.
+        assert!(rules(&set_of(vec![face_rule(
+            1,
+            Some(FaceFilter::House),
+            vec![Action::SetMode {
+                mode: protocol::mode::HomeMode::Present
+            }]
+        )]))
+        .is_err());
+    }
+
+    #[test]
+    fn a_light_turned_on_by_a_face_rule_cannot_open_something_indirectly() {
+        let lamp = |n: u64| n == 7;
+        // Règle A (visage) allume la lampe 7 ; règle B (« la lampe 7 s'allume ») ouvre un volet.
+        let a = face_rule(
+            1,
+            Some(FaceFilter::House),
+            vec![Action::SetOnOff {
+                node_id: 7,
+                command: OnOffCommand::On,
+            }],
+        );
+        let mut b = Rule::new(2);
+        b.name = "ouvre le volet".into();
+        b.trigger = Trigger::Switch {
+            node_id: 7,
+            on: true,
+        };
+        b.actions = vec![Action::SetCover {
+            node_id: 3,
+            command: CoverCommand::Open,
+        }];
+        let err = rules_with(&set_of(vec![a.clone(), b.clone()]), &lamp).unwrap_err();
+        let detail = format!("{err:?}");
+        assert!(
+            detail.contains("ouvre le volet") && detail.contains("lumière"),
+            "{detail}"
+        );
+        // De proche en proche : B allume la lampe 8, qui déclenche C (change le mode).
+        let mut b2 = Rule::new(2);
+        b2.name = "relais".into();
+        b2.trigger = Trigger::Switch {
+            node_id: 7,
+            on: true,
+        };
+        b2.actions = vec![Action::SetOnOff {
+            node_id: 8,
+            command: OnOffCommand::On,
+        }];
+        let mut c = Rule::new(3);
+        c.name = "change le mode".into();
+        c.trigger = Trigger::Switch {
+            node_id: 8,
+            on: true,
+        };
+        c.actions = vec![Action::SetMode {
+            mode: protocol::mode::HomeMode::Present,
+        }];
+        let lamps = |n: u64| n == 7 || n == 8;
+        assert!(rules_with(&set_of(vec![a.clone(), b2, c]), &lamps).is_err());
+        // Sans règle de visage, la même chaîne est permise.
+        let mut plain = a;
+        plain.trigger = Trigger::Time {
+            hour: 7,
+            minute: 0,
+            days: [true; 7],
+        };
+        assert!(rules_with(&set_of(vec![plain, b]), &lamp).is_ok());
     }
 }

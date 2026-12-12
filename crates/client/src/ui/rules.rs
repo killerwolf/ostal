@@ -61,6 +61,20 @@ fn rules_problem(set: &RuleSet) -> Option<String> {
     if let Some(why) = set.rules.iter().find_map(unknown_part_problem) {
         return Some(why);
     }
+    // Un visage reconnu n'est pas une clé : le serveur refuse ces actions, on le dit avant d'envoyer
+    // (les lumières, que le client ne distingue pas ici, sont jugées par le serveur).
+    if let Some(why) = set.rules.iter().filter(|r| r.is_face_restricted()).find_map(|rule| {
+        rule.actions.iter().find_map(|a| {
+            protocol::automation::face_rule_refusal(a, &|_| true).map(|why| {
+                format!(
+                    "la règle « {} » est déclenchée par un visage reconnu : elle ne peut pas {why}. Un visage n'est pas une clé : seules les notifications, les lumières et la fermeture d'un volet sont permises",
+                    rule.name
+                )
+            })
+        })
+    }) {
+        return Some(why);
+    }
     set.rules
         .iter()
         .filter(|rule| rule.enabled)
@@ -86,6 +100,9 @@ fn rules_problem(set: &RuleSet) -> Option<String> {
             })
         })
 }
+
+/// Pourquoi certaines actions sont grisées quand le déclencheur est un visage reconnu.
+const FACE_RULE_NOTE: &str = "Un visage reconnu n'ouvre rien et ne change pas le mode (une photo suffirait à le tromper) : seules les notifications, les lumières et la fermeture d'un volet sont permises.";
 
 /// La règle contient un déclencheur, une condition ou une action `Unknown` : on dit lequel.
 fn unknown_part_problem(rule: &Rule) -> Option<String> {
@@ -1483,7 +1500,12 @@ impl RulesView {
                 changed = true;
                 ui.close();
             }
-            if ui.button("Appeler une adresse web").clicked() {
+            let restricted = rule.is_face_restricted();
+            if ui
+                .add_enabled(!restricted, egui::Button::new("Appeler une adresse web"))
+                .on_disabled_hover_text(FACE_RULE_NOTE)
+                .clicked()
+            {
                 rule.actions.push(Action::Webhook {
                     url: String::new(),
                     body: String::new(),
@@ -1491,7 +1513,14 @@ impl RulesView {
                 changed = true;
                 ui.close();
             }
-            if ui.button("Changer le mode de la maison").clicked() {
+            if ui
+                .add_enabled(
+                    !restricted,
+                    egui::Button::new("Changer le mode de la maison"),
+                )
+                .on_disabled_hover_text(FACE_RULE_NOTE)
+                .clicked()
+            {
                 rule.actions.push(Action::SetMode {
                     mode: HomeMode::Nuit,
                 });

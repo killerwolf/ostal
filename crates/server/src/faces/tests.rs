@@ -11,7 +11,7 @@ use super::library::{decode, encode, Library, Member, Sig, MAX_PER_PERSON};
 use super::settings::Settings;
 use super::*;
 
-const ANNA: &str = "aude0123";
+const ANNA: &str = "anna0123";
 const HAMDI: &str = "hamdi456";
 
 struct Fixture {
@@ -79,6 +79,11 @@ impl Fixture {
 
     /// Un événement enregistré, analysé tout de suite (sans passer par le fil).
     fn seen(&self, n: u64, spec: &str) -> DetectionEventView {
+        self.seen_with(n, spec, 0)
+    }
+
+    /// Comme `seen`, le passage ayant vu `people` personnes en même temps.
+    fn seen_with(&self, n: u64, spec: &str, people: usize) -> DetectionEventView {
         let event = self.event(n);
         let jpeg = image(spec);
         self.hub
@@ -90,6 +95,7 @@ impl Fixture {
         let job = Job {
             event_id: event.id.clone(),
             jpeg,
+            people,
         };
         faces.process(&self.hub, &job);
         self.hub.detection().store().get(&event.id).unwrap()
@@ -138,7 +144,7 @@ fn it_is_off_by_default_and_writes_nothing() {
         .store()
         .save(event.clone(), Some(&image("7")), None)
         .unwrap();
-    f.faces().on_close(&f.hub, &event, &image("7"));
+    f.faces().on_close(&f.hub, &event, &image("7"), 0);
     assert!(lock(&f.faces().shared.queue).jobs.is_empty());
     assert!(!*lock(&f.faces().worker_started), "aucun fil lancé");
     assert!(
@@ -165,7 +171,7 @@ fn switched_on_without_a_real_engine_says_so_and_does_nothing() {
         .store()
         .save(event.clone(), Some(&image("7")), None)
         .unwrap();
-    f.faces().on_close(&f.hub, &event, &image("7"));
+    f.faces().on_close(&f.hub, &event, &image("7"), 0);
     assert!(lock(&f.faces().shared.queue).jobs.is_empty());
     assert!(!f.visages().join("inconnus.json").exists());
     assert!(!f.visages().join("personnes").exists());
@@ -200,7 +206,7 @@ fn a_passage_is_analysed_by_the_worker_and_the_event_gets_its_faces() {
         .store()
         .save(event.clone(), Some(&jpeg), None)
         .unwrap();
-    f.faces().on_close(&f.hub, &event, &jpeg);
+    f.faces().on_close(&f.hub, &event, &jpeg, 0);
     wait("les visages de l'événement", || {
         f.hub
             .detection()
@@ -217,7 +223,7 @@ fn a_passage_is_analysed_by_the_worker_and_the_event_gets_its_faces() {
     // Pas une personne (chien seul) : rien.
     let mut dog = f.event(2);
     dog.classes = vec![DetectedClass::Chien];
-    f.faces().on_close(&f.hub, &dog, &image("9"));
+    f.faces().on_close(&f.hub, &dog, &image("9"), 0);
     assert!(lock(&f.faces().shared.queue).jobs.is_empty());
 }
 
@@ -315,15 +321,76 @@ fn thresholds_differ_by_day_and_night() {
 }
 
 #[test]
-fn unusable_faces_do_not_count() {
+fn unusable_faces_count_as_unknown_but_leave_nothing_behind() {
     let f = fixture("quality");
     f.enable();
+    // Un seul visage, trop flou : il figure comme inconnu, sans signature, vignette ni groupe.
     let event = f.seen(1, "7@0.3");
-    assert!(event.faces.is_empty(), "trop flou : « Personne »");
+    assert_eq!(event.faces.len(), 1);
+    assert_eq!(event.faces[0].person, None);
     assert_eq!(f.faces().status(None).unknown_groups, 0);
     assert!(!f.visages().join("vignettes").exists() || f.files_in("vignettes") == 0);
+    assert!(f.faces().library().all_sig_ids().is_empty());
+    // Un flou et un net : les deux comptent, seul le net est rangé (rang 1).
     let two = f.seen(2, "7@0.3;8");
-    assert_eq!(two.faces.len(), 1, "seul le visage net compte");
+    assert_eq!(two.faces.len(), 2, "le flou compte aussi");
+    assert!(two.faces.iter().all(|m| m.person.is_none()));
+    assert_eq!(
+        f.faces().library().all_sig_ids().len(),
+        1,
+        "une seule signature"
+    );
+}
+
+#[test]
+fn an_unusable_face_next_to_a_recognised_one_keeps_the_alert_and_cannot_be_named() {
+    let f = fixture("unusable-mixed");
+    f.enable();
+    named_anna(&f);
+    f.consent(HAMDI);
+    // Anna (7) nette, un inconnu (8) de profil (qualité 0,3) : le passage n'est pas « tout reconnu ».
+    let event = f.seen(1, "7~1;8@0.3");
+    assert_eq!(event.faces.len(), 2);
+    assert_eq!(event.faces[0].person.as_deref(), Some(ANNA));
+    assert_eq!(event.faces[1].person, None);
+    assert!(!event.all_faces_known(), "l'alerte ne doit pas être coupée");
+    assert!(protocol::automation::FaceFilter::Unknown.matches(&event.faces));
+    assert!(!protocol::automation::FaceFilter::House.matches(&event.faces));
+    // « C'est… » sur ce visage sans signature : une erreur claire, et rien n'est modifié.
+    let before = f.faces().library().all_sig_ids();
+    let err = f
+        .faces()
+        .correct_event_face(&f.hub, &event.id, 1, Some(HAMDI))
+        .unwrap_err();
+    assert!(
+        matches!(&err, FacesError::Invalid(why) if why.contains("inexploitable")),
+        "{err:?}"
+    );
+    assert_eq!(f.faces().library().all_sig_ids(), before);
+    // Le rang 0 (Anna, avec signature) se corrige toujours.
+    f.faces()
+        .correct_event_face(&f.hub, &event.id, 0, None)
+        .unwrap();
+}
+
+#[test]
+fn more_people_seen_than_faces_found_adds_unknowns() {
+    let f = fixture("people-count");
+    f.enable();
+    named_anna(&f);
+    // Le passage a vu deux personnes à la fois, l'image ne montre qu'Anna : l'autre est un inconnu.
+    let event = f.seen_with(1, "7~1", 2);
+    assert_eq!(event.faces.len(), 2);
+    assert_eq!(event.faces[0].person.as_deref(), Some(ANNA));
+    assert_eq!(event.faces[1].person, None);
+    assert!(!event.all_faces_known());
+    // Autant de personnes que de visages : rien de plus.
+    let one = f.seen_with(2, "7~1", 1);
+    assert_eq!(one.faces.len(), 1);
+    assert!(one.all_faces_known());
+    // Personne de reconnu : on ne rajoute rien (aucune alerte n'était coupée).
+    let nobody = f.seen_with(3, "", 2);
+    assert!(nobody.faces.is_empty());
 }
 
 #[test]
@@ -498,7 +565,7 @@ fn an_unknown_group_can_be_merged_ignored_and_expires_with_its_thumbnails() {
     assert_eq!(f.files_in("vignettes"), 2);
     // 7 jours plus tard : le groupe et ses vignettes ont disparu.
     let week = crate::detection::store::RETENTION.as_secs_f64();
-    assert_eq!(f.faces().library().prune(now() + week + 10.0, week), 1);
+    assert_eq!(f.faces().library().prune(now() + week + 10.0, week), 2);
     assert_eq!(f.files_in("vignettes"), 0);
     assert!(!f.visages().join("inconnus.json").exists());
 }
@@ -642,7 +709,7 @@ fn bad_files_are_ignored_not_fatal() {
     let root = f.visages();
     std::fs::create_dir_all(root.join("personnes")).unwrap();
     std::fs::write(root.join("inconnus.json"), "{pas du json").unwrap();
-    std::fs::write(root.join("personnes").join("aude0123.bin"), b"abc").unwrap();
+    std::fs::write(root.join("personnes").join("anna0123.bin"), b"abc").unwrap();
     std::fs::write(root.join("personnes").join("../evil.bin"), b"abc").ok();
     let lib = Library::open(Some(&f.dir));
     assert!(lib.groups().is_empty() && lib.person_sigs(ANNA).is_empty());
@@ -728,7 +795,9 @@ fn a_recognised_face_can_be_unnamed_after_a_restart_and_groups_list_their_camera
 
     // Les caméras d'un groupe viennent des identifiants de ses événements (`<ms>-<caméra>`).
     let c = f.seen(3, "9");
-    let view = f.faces().groups(&|_| None);
+    let view = f
+        .faces()
+        .groups(&|id| (id == ANNA).then(|| "Anna".to_string()));
     let group = view.groups.iter().find(|g| g.id == f.group_of(&c)).unwrap();
     assert_eq!(group.cameras, vec!["7".to_string()]);
     assert_eq!(view.people[0].count, 2);
@@ -907,7 +976,7 @@ fn passage_ends(f: &Fixture, n: u64, spec: &str) -> DetectionEventView {
         .store()
         .save(event, Some(&jpeg), None)
         .unwrap();
-    f.faces().on_close(&f.hub, &saved, &jpeg);
+    f.faces().on_close(&f.hub, &saved, &jpeg, 0);
     f.hub.push_detection_closed(&saved);
     saved
 }
@@ -1024,7 +1093,7 @@ fn recognition_off_means_no_delay_at_all() {
         .store()
         .save(saved, Some(&image("7")), None)
         .unwrap();
-    f.faces().on_close(&f.hub, &saved, &image("7"));
+    f.faces().on_close(&f.hub, &saved, &image("7"), 0);
     assert!(!f.faces().is_awaiting(&saved.id));
     f.hub.push_detection_closed(&saved);
     settle("la notification", || service.count() == 1);
@@ -1047,7 +1116,7 @@ fn recognition_off_means_no_delay_at_all() {
         .store()
         .save(again, Some(&image("7")), None)
         .unwrap();
-    f.faces().on_close(&f.hub, &again, &image("7"));
+    f.faces().on_close(&f.hub, &again, &image("7"), 0);
     assert!(!f.faces().is_awaiting(&again.id));
     f.hub.push_detection_closed(&again);
     settle("la seconde notification", || service.count() == 2);
@@ -1386,4 +1455,334 @@ fn a_contact_file_with_bad_ids_is_ignored() {
     std::fs::write(&path, text.replace(&id, "../../dehors")).unwrap();
     let reopened = Library::open(Some(&f.dir));
     assert!(reopened.contacts().is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Revue de la PR : compte désactivé, course oubli / analyse, moteur, conservation, attentes
+// ---------------------------------------------------------------------------
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[test]
+fn a_disabled_account_is_not_recognised_until_it_is_reactivated_and_its_face_can_be_forgotten() {
+    let f = fixture("disabled");
+    f.enable();
+    named_anna(&f);
+    let active = Arc::new(AtomicBool::new(true));
+    let flag = active.clone();
+    f.hub.set_account_names(Arc::new(move |id| {
+        (id == ANNA && flag.load(Ordering::SeqCst)).then(|| "Anna".to_string())
+    }));
+    let known = f.seen(1, "7~1");
+    assert_eq!(known.faces[0].person.as_deref(), Some(ANNA));
+    let signatures = f.faces().library().person_sigs(ANNA).len();
+    // Désactivée : inconnue, pas comptée comme la maison, et rien n'est ajouté à sa fiche.
+    active.store(false, Ordering::SeqCst);
+    let unknown = f.seen(2, "7~1");
+    assert_eq!(unknown.faces[0].person, None);
+    assert!(!unknown.all_faces_known());
+    assert_eq!(f.faces().library().person_sigs(ANNA).len(), signatures);
+    // Elle sort des gens de la maison et du menu « C'est… », et apparaît parmi les comptes désactivés.
+    let names =
+        |id: &str| (id == ANNA && active.load(Ordering::SeqCst)).then(|| "Anna".to_string());
+    let view = f.faces().groups(&names);
+    assert!(view.people.iter().all(|p| p.person != ANNA));
+    assert!(view.consenting.iter().all(|p| p.person != ANNA));
+    assert_eq!(view.disabled.len(), 1);
+    assert_eq!(view.disabled[0].person, ANNA);
+    // Réactivée : reconnue de nouveau (ses signatures étaient gardées).
+    active.store(true, Ordering::SeqCst);
+    let back = f.seen(3, "7~1");
+    assert_eq!(back.faces[0].person.as_deref(), Some(ANNA));
+    // Désactivée de nouveau : un membre efface son visage à sa place.
+    active.store(false, Ordering::SeqCst);
+    let erased = f.faces().forget_account(&f.hub, ANNA).unwrap();
+    assert!(erased >= 1);
+    assert_eq!(f.files_in("personnes"), 0);
+    // Il ne reste que la vignette du passage où elle était inconnue (désactivée), pas la sienne.
+    assert_eq!(f.files_in("vignettes"), 1);
+    assert!(!f.faces().library().has_consent(ANNA));
+    assert!(f
+        .hub
+        .detection()
+        .store()
+        .get(&known.id)
+        .unwrap()
+        .faces
+        .is_empty());
+    assert!(f.faces().groups(&names).disabled.is_empty());
+    // Un contact a son propre oubli.
+    let contact = f
+        .faces()
+        .add_contact(&f.hub, "Marie", HAMDI, false, true)
+        .unwrap();
+    assert!(matches!(
+        f.faces().forget_account(&f.hub, &contact),
+        Err(FacesError::Invalid(_))
+    ));
+}
+
+#[test]
+fn a_vanished_account_is_erased_by_the_periodic_purge() {
+    let f = fixture("vanished");
+    f.enable();
+    named_anna(&f);
+    // Sans lien avec les comptes : rien ne s'efface.
+    f.faces().purge(&f.hub);
+    assert_eq!(f.files_in("personnes"), 1);
+    // Le compte n'existe plus : son visage et son accord s'en vont.
+    f.hub.set_account_known(Arc::new(|id| id != ANNA));
+    f.faces().purge(&f.hub);
+    assert_eq!(f.files_in("personnes"), 0);
+    assert!(!f.faces().library().has_consent(ANNA));
+}
+
+/// Un moteur qui attend le feu vert pendant l'analyse (pour effacer au milieu).
+struct GateEngine {
+    started: Mutex<std::sync::mpsc::Sender<()>>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl FaceEngine for GateEngine {
+    fn name(&self) -> String {
+        "moteur à barrière (essais)".into()
+    }
+
+    fn analyse(&self, jpeg: &[u8]) -> Result<Vec<FoundFace>, String> {
+        let _ = self.started.lock().unwrap().send(());
+        let _ = self
+            .release
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(10));
+        fake::FakeEngine.analyse(jpeg)
+    }
+}
+
+/// Lance l'analyse d'un passage, fait `action` **pendant** `engine.analyse`, laisse finir, rend la fiche.
+fn erase_during_analysis(
+    f: &Fixture,
+    spec: &str,
+    action: impl FnOnce(&Fixture),
+) -> DetectionEventView {
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    f.faces().set_engine(Some(Arc::new(GateEngine {
+        started: Mutex::new(started_tx),
+        release: Mutex::new(release_rx),
+    })));
+    let event = f.event(50);
+    let jpeg = image(spec);
+    f.hub
+        .detection()
+        .store()
+        .save(event.clone(), Some(&jpeg), None)
+        .unwrap();
+    let hub = f.hub.clone();
+    let id = event.id.clone();
+    let worker = std::thread::spawn(move || {
+        let job = Job {
+            event_id: id,
+            jpeg,
+            people: 0,
+        };
+        hub.detection().faces().process(&hub, &job);
+    });
+    started_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("l'analyse a commencé");
+    action(f);
+    release_tx.send(()).unwrap();
+    worker.join().unwrap();
+    f.hub.detection().store().get(&event.id).unwrap()
+}
+
+#[test]
+fn nothing_is_written_back_when_a_person_is_forgotten_during_the_analysis() {
+    // Oubli de son visage.
+    let f = fixture("race-forget");
+    f.enable();
+    named_anna(&f);
+    let event = erase_during_analysis(&f, "7~1", |f| {
+        f.faces().forget(&f.hub, ANNA).unwrap();
+    });
+    assert!(event.faces.is_empty(), "{:?}", event.faces);
+    assert_eq!(f.faces().library().signature_count(ANNA), 0);
+    assert_eq!(f.files_in("personnes"), 0);
+    assert_eq!(f.files_in("vignettes"), 0);
+    assert!(f.faces().library().all_sig_ids().is_empty());
+
+    // Retrait de l'accord.
+    let f = fixture("race-consent");
+    f.enable();
+    named_anna(&f);
+    let event = erase_during_analysis(&f, "7~1", |f| {
+        f.faces().set_consent(&f.hub, ANNA, false).unwrap();
+    });
+    assert!(event.faces.is_empty());
+    assert_eq!(f.files_in("personnes"), 0);
+    assert!(f.faces().library().all_sig_ids().is_empty());
+
+    // Oubli d'un contact.
+    let f = fixture("race-contact");
+    f.enable();
+    let id = f
+        .faces()
+        .add_contact(&f.hub, "Marie", ANNA, false, true)
+        .unwrap();
+    let first = f.seen(1, "9");
+    f.faces()
+        .assign_group(&f.hub, &f.group_of(&first), &id)
+        .unwrap();
+    let event = erase_during_analysis(&f, "9~1", |f| {
+        f.faces().forget_contact(&f.hub, &id).unwrap();
+    });
+    assert!(event.faces.is_empty());
+    assert_eq!(f.files_in("personnes"), 0);
+    assert!(f.faces().library().all_sig_ids().is_empty());
+
+    // « Tout effacer ».
+    let f = fixture("race-erase");
+    f.enable();
+    named_anna(&f);
+    let event = erase_during_analysis(&f, "7~1;8", |f| {
+        f.faces().erase_all(&f.hub).unwrap();
+    });
+    assert!(event.faces.is_empty());
+    assert!(f.faces().library().all_sig_ids().is_empty());
+    assert_eq!(f.files_in("vignettes"), 0);
+    assert!(!f.visages().join("inconnus.json").exists());
+
+    // Interrupteur éteint.
+    let f = fixture("race-off");
+    f.enable();
+    named_anna(&f);
+    let before = f.faces().library().all_sig_ids();
+    let event = erase_during_analysis(&f, "7~1;8", |f| {
+        f.faces().update(Settings::default()).unwrap();
+    });
+    assert!(event.faces.is_empty());
+    assert_eq!(
+        f.faces().library().all_sig_ids(),
+        before,
+        "rien n'a été gardé"
+    );
+}
+
+#[test]
+fn the_engine_loads_in_its_own_thread_and_alerts_do_not_wait_for_it() {
+    let (f, service) = house("preload");
+    f.faces()
+        .update(Settings {
+            enabled: true,
+            ..Settings::default()
+        })
+        .unwrap();
+    f.faces().set_loader(|| {
+        std::thread::sleep(Duration::from_millis(1200));
+        Some(Arc::new(fake::FakeEngine) as Arc<dyn FaceEngine>)
+    });
+    f.faces().set_wait(Duration::from_secs(3));
+    // Le moteur n'est pas chargé : le fil d'écriture ne l'attend pas, l'alerte part tout de suite.
+    let started = std::time::Instant::now();
+    let saved = passage_ends(&f, 1, "7");
+    assert!(
+        started.elapsed() < Duration::from_millis(600),
+        "le fil d'écriture a attendu le moteur : {:?}",
+        started.elapsed()
+    );
+    assert!(!f.faces().is_awaiting(&saved.id));
+    settle("l'alerte sans attente", || service.count() == 1);
+    assert!(
+        started.elapsed() < Duration::from_millis(1100),
+        "l'alerte a attendu le moteur : {:?}",
+        started.elapsed()
+    );
+    // Le moteur se charge à part ; une fois prêt, les passages sont reconnus.
+    settle("le moteur", || {
+        matches!(f.faces().engine_state(), EngineState::Ready(_))
+    });
+    assert!(f.faces().will_analyse(&[DetectedClass::Personne]));
+}
+
+#[test]
+fn an_unknown_signature_never_outlives_seven_days_each_by_its_own_age() {
+    let f = fixture("retention");
+    f.enable();
+    let week = crate::detection::store::RETENTION.as_secs_f64();
+    let at = now();
+    {
+        let mut lib = f.faces().library();
+        let member = |age_days: f64, variant: u64| Member {
+            sig: Sig {
+                id: library::new_id(),
+                night: false,
+                vec: signature(8, variant),
+                at: at - age_days * 86_400.0,
+                link: None,
+            },
+            event_id: String::new(),
+            slot: 0,
+        };
+        // Un même groupe : une signature de 8 jours, une de 2 jours (le groupe a été revu aujourd'hui).
+        lib.add_unknown(member(8.0, 0), Some(b"vignette".as_slice()), 0.4, at)
+            .unwrap();
+        lib.add_unknown(member(2.0, 1), Some(b"vignette".as_slice()), 0.4, at)
+            .unwrap();
+        assert_eq!(lib.groups().len(), 1);
+        assert_eq!(lib.groups()[0].members.len(), 2);
+    }
+    assert_eq!(f.files_in("vignettes"), 2);
+    // La purge périodique (sans aucun passage) retire la vieille signature et sa vignette.
+    assert_eq!(f.faces().purge(&f.hub), 1);
+    assert_eq!(f.files_in("vignettes"), 1);
+    {
+        let lib = f.faces().library();
+        assert_eq!(lib.groups().len(), 1);
+        assert!(lib.groups()[0]
+            .members
+            .iter()
+            .all(|m| m.sig.at >= at - week));
+    }
+    // Plus tard : la dernière part aussi, le groupe et le fichier avec.
+    assert_eq!(f.faces().library().prune(at + week + 60.0, week), 1);
+    assert_eq!(f.files_in("vignettes"), 0);
+    assert!(!f.visages().join("inconnus.json").exists());
+}
+
+#[test]
+fn an_event_erased_while_waiting_still_sends_its_alert_without_a_name() {
+    let (f, service) = house("erased-wait");
+    f.enable();
+    named_anna(&f);
+    f.faces()
+        .set_engine(Some(Arc::new(SlowEngine(Duration::from_millis(1200)))));
+    f.faces().set_wait(Duration::from_millis(200));
+    let before = service.count();
+    let saved = passage_ends(&f, 1, "7~1");
+    assert!(f.faces().is_awaiting(&saved.id));
+    // L'événement est effacé à la main pendant l'attente.
+    assert!(f.hub.detection().store().delete(&saved.id));
+    settle("l'alerte malgré l'événement effacé", || {
+        service.count() == before + 1
+    });
+    assert!(
+        !f.faces().is_awaiting(&saved.id),
+        "plus d'attente en suspens"
+    );
+}
+
+#[test]
+fn an_event_that_could_not_be_saved_still_alerts_when_the_passage_is_over() {
+    let (f, service) = house("unsaved");
+    let event = f.event(1);
+    // Fin de passage : l'alerte part sans nom ni capture.
+    crate::detection::watcher::on_save_failed(&f.hub, &event, false);
+    settle("l'alerte d'un événement non enregistré", || {
+        service.count() == 1
+    });
+    // Ouverture de passage : rien ne part (l'alerte est celle de la fin).
+    crate::detection::watcher::on_save_failed(&f.hub, &f.event(2), true);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(service.count(), 1);
 }

@@ -208,6 +208,13 @@ fn gated() -> Vec<Gated> {
             ControlDevices,
         ),
         g(
+            "DELETE",
+            "/api/faces/accounts/{id}",
+            "/api/faces/accounts/anna0123",
+            None,
+            ControlDevices,
+        ),
+        g(
             "POST",
             "/api/faces/{signature}/assign",
             "/api/faces/0123456789abcdef/assign",
@@ -362,6 +369,7 @@ fn gated_routes_in_source_form() -> BTreeSet<String> {
             "/api/events/{id}/faces/{slot}/assign" => "wire::FACES_EVENT_ASSIGN_PATH".to_string(),
             "/api/faces/contacts" => "wire::FACES_CONTACTS_PATH".to_string(),
             "/api/faces/contacts/{id}" => "wire::FACES_CONTACT_PATH".to_string(),
+            "/api/faces/accounts/{id}" => "wire::FACES_ACCOUNT_PATH".to_string(),
             other => other.to_string(),
         })
         .collect()

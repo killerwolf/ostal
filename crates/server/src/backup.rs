@@ -1822,15 +1822,15 @@ mod tests {
         std::fs::set_permissions(&faces, std::fs::Permissions::from_mode(0o700)).unwrap();
         for (name, text) in [
             (
-                "personnes/aude0123.bin",
+                "personnes/anna0123.bin",
                 &b"OSF1 SIGNATURE-DE-VISAGE-FACTICE"[..],
             ),
             ("vignettes/0123456789abcdef.jpg", b"VIGNETTE-FACTICE"),
             ("inconnus.json", br#"{"groups":["GROUPE-INCONNU-FACTICE"]}"#),
-            ("consentements.json", br#"{"accounts":["aude0123"]}"#),
+            ("consentements.json", br#"{"accounts":["anna0123"]}"#),
             (
                 "contacts.json",
-                br#"{"contacts":[{"id":"c-0123456789abcdef","name":"CONTACT-SANS-COMPTE","agreed_by":"aude0123","agreed_at":1.0}]}"#,
+                br#"{"contacts":[{"id":"c-0123456789abcdef","name":"CONTACT-SANS-COMPTE","agreed_by":"anna0123","agreed_at":1.0}]}"#,
             ),
             ("reglages.json", br#"{"enabled":true}"#),
         ] {
@@ -1843,7 +1843,7 @@ mod tests {
             "SIGNATURE-DE-VISAGE",
             "VIGNETTE-FACTICE",
             "GROUPE-INCONNU",
-            "aude0123",
+            "anna0123",
             "visages",
             "personnes",
             "consentements",
@@ -1867,7 +1867,7 @@ mod tests {
         let after = dir.join(SERVER_DIR).join("visages");
         assert_eq!(mode(&after), 0o700);
         assert_eq!(mode(&after.join("personnes")), 0o700);
-        assert_eq!(mode(&after.join("personnes").join("aude0123.bin")), 0o600);
+        assert_eq!(mode(&after.join("personnes").join("anna0123.bin")), 0o600);
         assert_eq!(mode(&after.join("inconnus.json")), 0o600);
         assert_eq!(mode(&after.join("contacts.json")), 0o600);
         std::fs::remove_dir_all(base).unwrap();

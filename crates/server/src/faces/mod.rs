@@ -101,6 +101,8 @@ impl std::fmt::Display for FacesError {
 struct Job {
     event_id: String,
     jpeg: Vec<u8>,
+    /// Le plus de personnes vues en même temps pendant le passage (0 : inconnu).
+    people: usize,
 }
 
 #[derive(Default)]
@@ -122,6 +124,10 @@ fn now() -> f64 {
     chrono::Utc::now().timestamp() as f64
 }
 
+/// Les essais : un chargeur de moteur de remplacement.
+#[cfg(test)]
+type TestLoader = Box<dyn Fn() -> Option<Arc<dyn FaceEngine>> + Send + Sync>;
+
 pub struct Faces {
     /// Le dossier de données (`None` en démonstration : rien n'est lu ni écrit).
     data_dir: Option<PathBuf>,
@@ -137,7 +143,12 @@ pub struct Faces {
     worker_started: Mutex<bool>,
     /// Les passages dont on cherche les visages et depuis quand : le message web push et les règles
     /// qui les emploient attendent (au plus [`FACES_WAIT`]).
-    awaiting: Mutex<std::collections::HashMap<String, std::time::Instant>>,
+    awaiting: Mutex<std::collections::HashMap<String, (std::time::Instant, DetectionEventView)>>,
+    /// Un fil charge déjà le moteur (voir [`Faces::preload`]).
+    preloading: Mutex<bool>,
+    /// Les essais : remplace la recherche des vrais modèles.
+    #[cfg(test)]
+    loader: Mutex<Option<TestLoader>>,
     wait: Mutex<std::time::Duration>,
 }
 
@@ -197,6 +208,9 @@ impl Faces {
             }),
             worker_started: Mutex::new(false),
             awaiting: Mutex::new(std::collections::HashMap::new()),
+            preloading: Mutex::new(false),
+            #[cfg(test)]
+            loader: Mutex::new(None),
             wait: Mutex::new(FACES_WAIT),
         }
     }
@@ -266,6 +280,11 @@ impl Faces {
         let mut tried = lock(&self.engine_tried);
         if !*tried {
             *tried = true;
+            #[cfg(test)]
+            if let Some(loader) = lock(&self.loader).as_ref() {
+                *lock(&self.engine) = loader();
+                return lock(&self.engine).clone();
+            }
             let found = match engine::default_engine(&self.models_dir) {
                 Ok(found) => {
                     if found.is_none() {
@@ -319,13 +338,48 @@ impl Faces {
     // Après un passage
     // -----------------------------------------------------------------------
 
-    /// La reconnaissance va-t-elle analyser un passage avec ces classes (allumée, moteur prêt,
-    /// une personne vue) ? Les règles qui filtrent sur les visages et les messages web push
-    /// attendent alors ses résultats.
+    /// La reconnaissance va-t-elle analyser un passage avec ces classes (allumée, moteur **déjà
+    /// chargé**, une personne vue) ? Les règles qui filtrent sur les visages et les messages web push
+    /// attendent alors ses résultats. **Ne charge jamais le moteur** : cela se fait dans un fil à part
+    /// ([`Faces::preload`]), jamais dans le fil d'écriture des événements ; tant qu'il n'est pas prêt,
+    /// les alertes partent sans attendre.
     pub fn will_analyse(&self, classes: &[DetectedClass]) -> bool {
         classes.contains(&DetectedClass::Personne)
             && self.settings().enabled
-            && self.engine().is_some()
+            && lock(&self.engine).is_some()
+    }
+
+    /// Charge le moteur dans un fil à part (au démarrage, à l'allumage, et si un passage le trouve
+    /// absent). Sans effet s'il est éteint, déjà chargé, déjà refusé ou en cours de chargement.
+    pub fn preload(&self, hub: &Arc<Hub>) {
+        if !self.settings().enabled || lock(&self.engine).is_some() {
+            return;
+        }
+        match self.engine_tried.try_lock() {
+            Ok(tried) if *tried => return,
+            Err(_) => return,
+            Ok(_) => {}
+        }
+        {
+            let mut running = lock(&self.preloading);
+            if *running {
+                return;
+            }
+            *running = true;
+        }
+        let weak = Arc::downgrade(hub);
+        let spawned = std::thread::Builder::new()
+            .name("visages-moteur".into())
+            .spawn(move || {
+                if let Some(hub) = weak.upgrade() {
+                    let faces = hub.detection().faces();
+                    faces.load_engine();
+                    *lock(&faces.preloading) = false;
+                }
+            });
+        if spawned.is_err() {
+            *lock(&self.preloading) = false;
+        }
     }
 
     /// Les visages de ce passage sont-ils en cours de recherche (et pas encore rendus) ?
@@ -337,8 +391,10 @@ impl Faces {
     /// reconnaissance est allumée, qu'un moteur est prêt et qu'une personne a été vue. Les règles
     /// qui attendaient les visages sont prévenues dans tous les cas (sans visages si rien n'est
     /// cherché) ; le message web push, lui, attend la fin de la recherche (au plus [`FACES_WAIT`]).
-    pub fn on_close(&self, hub: &Arc<Hub>, event: &DetectionEventView, jpeg: &[u8]) {
+    pub fn on_close(&self, hub: &Arc<Hub>, event: &DetectionEventView, jpeg: &[u8], people: usize) {
         if jpeg.is_empty() || !self.will_analyse(&event.classes) {
+            // Allumée mais le moteur n'est pas encore là : il se charge à part, l'alerte part sans attendre.
+            self.preload(hub);
             hub.detection_faces_ready(
                 &hub.detection()
                     .store()
@@ -360,10 +416,12 @@ impl Faces {
             };
             // Inscrit avant d'entrer dans la file : le message web push, évalué juste après, voit
             // l'attente.
-            lock(&self.awaiting).insert(event.id.clone(), std::time::Instant::now());
+            lock(&self.awaiting)
+                .insert(event.id.clone(), (std::time::Instant::now(), event.clone()));
             queue.jobs.push_back(Job {
                 event_id: event.id.clone(),
                 jpeg: jpeg.to_vec(),
+                people,
             });
             dropped
         };
@@ -379,12 +437,14 @@ impl Faces {
     /// La recherche des visages d'un passage est finie (ou son délai dépassé) : le message web push
     /// et les règles qui l'attendaient partent, avec ce que la fiche porte.
     fn finish(&self, hub: &Hub, id: &str) {
-        if lock(&self.awaiting).remove(id).is_none() {
+        let Some((_, snapshot)) = lock(&self.awaiting).remove(id) else {
             return;
-        }
-        if let Some(event) = hub.detection().store().get(id) {
-            hub.detection_faces_ready(&event);
-        }
+        };
+        // Événement effacé pendant l'attente (à la main, ou rétention) : l'alerte part quand même,
+        // sans nom, avec la fiche telle qu'elle était à la fin du passage. Dans le doute, on alerte, et
+        // une attente n'est jamais laissée sans réponse.
+        let event = hub.detection().store().get(id).unwrap_or(snapshot);
+        hub.detection_faces_ready(&event);
     }
 
     /// Les recherches dont le délai est dépassé : le message part sans nom.
@@ -392,13 +452,22 @@ impl Faces {
         let wait = *lock(&self.wait);
         let late: Vec<String> = lock(&self.awaiting)
             .iter()
-            .filter(|(_, since)| since.elapsed() >= wait)
+            .filter(|(_, (since, _))| since.elapsed() >= wait)
             .map(|(id, _)| id.clone())
             .collect();
         for id in late {
             log::warn!("visages : délai dépassé pour l'événement {id}, le message part sans nom");
             self.finish(hub, &id);
         }
+    }
+
+    /// Les essais : remplace la recherche des vrais modèles (un chargement lent, par exemple).
+    #[cfg(test)]
+    pub(crate) fn set_loader(
+        &self,
+        loader: impl Fn() -> Option<Arc<dyn FaceEngine>> + Send + Sync + 'static,
+    ) {
+        *lock(&self.loader) = Some(Box::new(loader));
     }
 
     #[cfg(test)]
@@ -455,6 +524,13 @@ impl Faces {
     }
 
     /// Moteur, comparaison, rangement, fiche, diffusion.
+    ///
+    /// **L'analyse (lente) se fait sans aucun verrou ; ce qui s'écrit ensuite ne s'écrit que si rien n'a
+    /// été effacé entre-temps** : le verrou de la bibliothèque est pris une fois, le numéro d'effacement
+    /// et l'interrupteur sont revérifiés, puis la comparaison, le rangement **et** la fiche de
+    /// l'événement se font sous ce même verrou (l'oubli, qui prend le même verrou puis celui des
+    /// événements, ne peut donc pas passer entre les deux). Ordre unique des verrous : bibliothèque, puis
+    /// événements.
     fn analyse_job(&self, hub: &Hub, job: &Job) {
         let (Some(engine), true) = (self.engine(), self.settings().enabled) else {
             return;
@@ -463,6 +539,7 @@ impl Faces {
         if store.get(&job.event_id).is_none() {
             return;
         }
+        let epoch = lock(&self.library).epoch();
         let found = match engine.analyse(&job.jpeg) {
             Ok(found) => found,
             Err(why) => {
@@ -470,7 +547,14 @@ impl Faces {
                 return;
             }
         };
-        let matches = self.ingest(&job.event_id, found);
+        let mut library = lock(&self.library);
+        if library.epoch() != epoch || !self.settings().enabled {
+            log::info!("visages : un effacement ou l'interrupteur a changé pendant l'analyse, rien n'est gardé");
+            return;
+        }
+        let matches = self.ingest_locked(&mut library, &job.event_id, found, job.people, &|id| {
+            hub.account_active(id)
+        });
         if matches.is_empty() {
             return;
         }
@@ -479,23 +563,41 @@ impl Faces {
             matches.len(),
             job.event_id
         );
-        if let Some(event) = store.edit_faces(&job.event_id, |faces| *faces = matches) {
+        let event = store.edit_faces(&job.event_id, |faces| *faces = matches);
+        drop(library);
+        if let Some(event) = event {
             hub.publish_detection(&event, None, false, false);
         }
         hub.publish_faces_changed();
     }
 
-    /// Compare et range les visages d'un événement ; rend le champ `faces` de la fiche (un visage
-    /// par personne reconnue, avec son meilleur score ; un par inconnu). Les visages de qualité
-    /// insuffisante ne comptent pas.
-    pub(crate) fn ingest(&self, event_id: &str, found: Vec<FoundFace>) -> Vec<FaceMatch> {
+    /// Compare et range les visages d'un événement ; rend le champ `faces` de la fiche : un visage par
+    /// personne reconnue (avec son meilleur score), un par inconnu. **Un visage trouvé mais inexploitable**
+    /// (flou, de profil, trop petit) **compte comme un inconnu** : il figure dans `faces` sans
+    /// signature, sans vignette, sans groupe (il ne peut donc pas être nommé), mais il empêche de
+    /// croire que « tout le monde est reconnu ». De même, quand le passage a vu `people` personnes en
+    /// même temps et que l'image n'a donné que moins de visages, les personnes manquantes comptent
+    /// comme inconnues. `account_ok` : ce compte est-il actif (un compte désactivé n'est plus reconnu) ?
+    pub(crate) fn ingest_locked(
+        &self,
+        library: &mut Library,
+        event_id: &str,
+        found: Vec<FoundFace>,
+        people: usize,
+        account_ok: &dyn Fn(&str) -> bool,
+    ) -> Vec<FaceMatch> {
         let settings = self.settings();
         let at = now();
-        let mut library = lock(&self.library);
         library.prune(at, crate::detection::store::RETENTION.as_secs_f64());
+        let seen = found.len();
         let mut out: Vec<FaceMatch> = Vec::new();
         for face in found {
             if face.quality < MIN_QUALITY {
+                out.push(FaceMatch {
+                    person: None,
+                    score: 0.0,
+                    outside: false,
+                });
                 continue;
             }
             let threshold = settings.threshold(face.night);
@@ -507,7 +609,8 @@ impl Faces {
                 at,
                 link: None,
             };
-            let best = library.best_person(&sig.vec);
+            let best =
+                library.best_person(&sig.vec, &|p: &str| library.is_contact(p) || account_ok(p));
             let result = match best {
                 Some((person, score)) if score >= threshold => {
                     let rank = out
@@ -554,6 +657,16 @@ impl Faces {
                 log::warn!("visages : un visage n'a pas pu être rangé : {e}");
             }
         }
+        // Des personnes vues en même temps mais sans visage dans l'image : inconnues (rien n'est gardé).
+        if out.iter().any(|m| m.person.is_some()) {
+            for _ in seen..people {
+                out.push(FaceMatch {
+                    person: None,
+                    score: 0.0,
+                    outside: false,
+                });
+            }
+        }
         out
     }
 
@@ -572,12 +685,25 @@ impl Faces {
                 .map(|c| c.name.clone())
                 .or_else(|| names(p))
         };
+        // Un compte désactivé (ou disparu) n'est plus reconnu : il sort des gens de la maison et va dans
+        // `disabled`, d'où l'on peut oublier son visage. Son nom est rempli par l'appelant (le nom
+        // affiché d'un compte désactivé, que `names` ne donne pas).
+        let mut disabled: Vec<String> = library.consenting();
+        disabled.extend(library.people());
+        disabled.sort();
+        disabled.dedup();
+        disabled.retain(|p| name_of(&library, p).is_none());
         FaceGroupsResponse {
             groups: library.groups_view(),
             people: library
                 .people()
                 .iter()
-                .map(|p| library.person_view(p, name_of(&library, p).unwrap_or_else(|| p.clone())))
+                .filter(|p| name_of(&library, p).is_some())
+                .map(|p| library.person_view(p, name_of(&library, p).unwrap_or_default()))
+                .collect(),
+            disabled: disabled
+                .iter()
+                .map(|p| library.person_view(p, p.clone()))
                 .collect(),
             consenting: library
                 .consenting()
@@ -821,7 +947,11 @@ impl Faces {
         // Toutes les signatures de ce visage (plusieurs si deux visages ont été réunis).
         let signatures = library.find_all_by_link(event_id, slot);
         if signatures.is_empty() {
-            return Err(FacesError::NotFound);
+            // Un visage trop flou, de profil ou trop petit (ou une personne vue sans visage) n'a laissé ni
+            // signature ni vignette : il n'y a rien à rattacher à quelqu'un.
+            return Err(FacesError::Invalid(
+                "ce visage est inexploitable (flou, de profil ou trop petit) : il n'a pas été gardé et ne peut pas être nommé",
+            ));
         }
         for signature in &signatures {
             library.move_signature(signature, person, |n| settings.threshold(n), now())?;
@@ -859,6 +989,54 @@ impl Faces {
         let events: Vec<DetectionEventView> = changed.into_iter().map(|(e, _)| e).collect();
         Self::publish(hub, &events);
         Ok(count)
+    }
+
+    /// Oublie le visage d'un compte **désactivé ou disparu** (la personne ne peut plus se connecter pour
+    /// le faire elle-même) : signatures, vignettes, accord, et son nom sur les anciens passages. Rend le
+    /// nombre de signatures effacées. Un compte actif, lui, s'oublie seul (« Oublier mon visage »).
+    pub fn forget_account(&self, hub: &Hub, person: &str) -> Result<usize, FacesError> {
+        if library::is_contact_id(person) {
+            return Err(FacesError::Invalid(
+                "c'est un contact : utilisez « Oublier ce contact »",
+            ));
+        }
+        let mut library = lock(&self.library);
+        library.set_consent(person, false)?;
+        let count = library.forget(person)?;
+        let changed = hub.detection().store().strip_person(person);
+        for (event, removed) in &changed {
+            library.shift_slots(&event.id, removed);
+        }
+        drop(library);
+        let events: Vec<DetectionEventView> = changed.into_iter().map(|(e, _)| e).collect();
+        Self::publish(hub, &events);
+        Ok(count)
+    }
+
+    /// La purge périodique (au démarrage puis toutes les heures, même sans passage) : aucune signature
+    /// d'inconnu ne dépasse 7 jours (par âge de chaque signature), et les personnes dont le compte a
+    /// **disparu** sont effacées. Rend le nombre de signatures d'inconnus retirées.
+    pub fn purge(&self, hub: &Hub) -> usize {
+        let removed =
+            lock(&self.library).prune(now(), crate::detection::store::RETENTION.as_secs_f64());
+        let gone: Vec<String> = {
+            let library = lock(&self.library);
+            let mut all = library.consenting();
+            all.extend(library.people());
+            all.sort();
+            all.dedup();
+            all.into_iter()
+                .filter(|p| !library.is_contact(p) && !hub.account_known(p))
+                .collect()
+        };
+        for person in gone {
+            if let Err(e) = self.forget_account(hub, &person) {
+                log::warn!("visages : compte disparu non effacé : {e}");
+            } else {
+                log::info!("visages : un compte a disparu, son visage est effacé");
+            }
+        }
+        removed
     }
 
     // -----------------------------------------------------------------------

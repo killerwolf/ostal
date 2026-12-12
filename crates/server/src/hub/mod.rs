@@ -144,6 +144,9 @@ pub struct Subscription {
 /// Donne le nom d'affichage d'un compte actif.
 pub type AccountNames = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
+/// Dit si un compte existe encore (actif ou désactivé).
+pub type AccountKnown = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 pub struct Hub {
     state: Mutex<HubState>,
     /// Les jetons de chaque personne (mode : raccourcis ; lecture : widget) : voir
@@ -188,6 +191,7 @@ pub struct Hub {
     /// Le nom d'affichage d'un compte (donné par le réseau, qui tient les comptes) : titres des
     /// notifications de visages (« Personne · Anna »).
     account_names: Mutex<Option<AccountNames>>,
+    account_known: Mutex<Option<AccountKnown>>,
     data_dir: PathBuf,
     history_dir: PathBuf,
     demo: bool,
@@ -375,6 +379,7 @@ impl Hub {
             scrubber: Scrubber::new(&config.data_dir),
             push: Arc::new(crate::push::Push::new(&config.data_dir, config.demo)),
             account_names: Mutex::new(None),
+            account_known: Mutex::new(None),
             data_dir: config.data_dir,
             history_dir: config.history_dir,
             demo: config.demo,
@@ -502,6 +507,31 @@ impl Hub {
             .and_then(|f| f(id))
             .or_else(|| self.detection().faces().contact_name(id))
             .unwrap_or_else(|| "Quelqu'un".to_string())
+    }
+
+    /// Ce compte est-il actif ? Sans lien avec les comptes (essais, démonstration) : oui. Un compte
+    /// désactivé n'est plus reconnu (voir `Faces::ingest_locked`).
+    pub fn account_active(&self, id: &str) -> bool {
+        self.account_names
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_none_or(|f| f(id).is_some())
+    }
+
+    /// Ce compte existe-t-il encore (actif ou désactivé) ? Sans lien avec les comptes : oui (rien ne
+    /// s'efface).
+    pub fn account_known(&self, id: &str) -> bool {
+        self.account_known
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_none_or(|f| f(id))
+    }
+
+    /// Branche « ce compte existe-t-il (même désactivé) ? » (fait par le réseau au démarrage).
+    pub fn set_account_known(&self, known: AccountKnown) {
+        *self.account_known.lock().unwrap_or_else(|e| e.into_inner()) = Some(known);
     }
 
     /// Cette personne a-t-elle un **compte** actif ? Seuls les comptes reçoivent la question « Est-ce
@@ -1496,7 +1526,15 @@ impl Hub {
     }
 
     pub fn set_rules(&self, rules: RuleSet) -> ApiResult<()> {
-        validate::rules(&rules)?;
+        {
+            // Une lumière est un appareil que son propriétaire a rangé comme tel (icône « Lumière »).
+            let st = self.lock();
+            validate::rules_with(&rules, &|node| {
+                st.devices
+                    .get(&node)
+                    .is_some_and(|d| d.info.icon == Some(protocol::home::Symbol::Light))
+            })?;
+        }
         let list: Vec<Rule> = rules.rules.clone();
         self.replace_document(Document::Rules, move |st| st.rules = rules)?;
         self.send(Command::SetRules(list))

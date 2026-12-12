@@ -17,6 +17,8 @@ pub const FACES_THUMB_PATH: &str = "/api/faces/thumb/{id}";
 pub const FACES_CONTACTS_PATH: &str = "/api/faces/contacts";
 /// `PUT` (nom, case « Compter comme gens de la maison ») et `DELETE` (oubli complet) d'un contact.
 pub const FACES_CONTACT_PATH: &str = "/api/faces/contacts/{id}";
+/// `DELETE` : oublier le visage d'un compte désactivé ou disparu (droit « commandes »).
+pub const FACES_ACCOUNT_PATH: &str = "/api/faces/accounts/{id}";
 
 /// Où en est la reconnaissance. L'interrupteur général est en lecture seule : il se règle dans
 /// Ostal Server, sur le Mac.
@@ -133,6 +135,11 @@ pub struct FaceGroupsResponse {
     /// Les contacts sans compte (aussi dans `consenting`, avec `contact: true`).
     #[serde(default)]
     pub contacts: Vec<FaceContactView>,
+    /// Les comptes **désactivés ou disparus** dont le serveur garde encore un visage ou un accord : ils ne
+    /// sont plus reconnus (ni comptés parmi les gens de la maison) ; on peut oublier leur visage
+    /// (`DELETE /api/faces/accounts/{id}`).
+    #[serde(default)]
+    pub disabled: Vec<FacePersonView>,
 }
 
 /// `POST /api/events/{id}/faces/{rang}/assign` : corrige le visage de rang `rang` de l'événement

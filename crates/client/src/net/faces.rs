@@ -248,6 +248,7 @@ mod tests {
             consenting: vec![person(&["p1"])],
             without_consent: Vec::new(),
             contacts: Vec::new(),
+            disabled: Vec::new(),
         };
         assert_eq!(wanted(&response), ["a1", "a2", "a3", "a4", "b1", "p1"]);
     }
