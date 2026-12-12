@@ -552,7 +552,8 @@ impl FacesView {
         let p = *theme::palette(ui);
         for (slot, face) in ev.faces.iter().enumerate() {
             let (not, pick) = words::correction_labels(face, &names);
-            ui.horizontal_wrapped(|ui| {
+            // Deux lignes (le panneau fait 360 px) : le nom, puis les boutons sans retour à la ligne.
+            ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(words::face_name(face, &names))
                         .small()
@@ -567,14 +568,18 @@ impl FacesView {
                     .small()
                     .color(p.text_secondary),
                 );
-                let path = format!("/api/events/{}/faces/{slot}/assign", ev.id);
+            });
+            let path = format!("/api/events/{}/faces/{slot}/assign", ev.id);
+            ui.horizontal(|ui| {
                 ui.add_enabled_ui(!st.busy, |ui| {
                     if let Some(not) = not {
-                        if ui.small_button(not).clicked() {
+                        let button = egui::Button::new(RichText::new(not).small())
+                            .wrap_mode(egui::TextWrapMode::Extend);
+                        if ui.add(button).clicked() {
                             self.send(Self::assign_request(path.clone(), None));
                         }
                     }
-                    ui.menu_button(pick, |ui| {
+                    ui.menu_button(RichText::new(pick).small(), |ui| {
                         if let Some(person) = self.account_menu(ui, &groups, st.busy) {
                             ui.close();
                             self.send(Self::assign_request(path.clone(), Some(&person)));
@@ -582,6 +587,7 @@ impl FacesView {
                     });
                 });
             });
+            ui.add_space(2.0);
         }
         if let Some(error) = &st.error {
             ui.colored_label(p.error, error);

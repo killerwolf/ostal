@@ -1838,13 +1838,19 @@ impl MatterApp {
                 .collect(),
             via_remote: self.backend.route().map(|(_, remote)| remote),
         };
-        match self.connections.show(ui, now, offset, &route) {
-            connections::Action::None => {}
-            connections::Action::Reload => self.load_connections(),
-            connections::Action::Cut { id, name } => self.cut_connection(&id, name),
-        }
-        self.faces_view.sync(ui.ctx(), self.model.faces_epoch);
-        self.faces_view.account_card(ui);
+        // Défilement : avec la carte des visages, la page dépasse la fenêtre (texte de consentement).
+        egui::ScrollArea::vertical()
+            .id_salt("connections-page")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                match self.connections.show(ui, now, offset, &route) {
+                    connections::Action::None => {}
+                    connections::Action::Reload => self.load_connections(),
+                    connections::Action::Cut { id, name } => self.cut_connection(&id, name),
+                }
+                self.faces_view.sync(ui.ctx(), self.model.faces_epoch);
+                self.faces_view.account_card(ui);
+            });
     }
 
     // -----------------------------------------------------------------------
