@@ -42,6 +42,10 @@ pub struct PushCategories {
     /// Une demande d'un agent d'IA à valider (serveur MCP intégré). Part vers les appareils de la
     /// personne à qui appartient l'agent, jamais vers ceux des autres.
     pub agent_requests: bool,
+    /// Ne pas prévenir d'un passage quand **toutes** les personnes vues sont des gens de la maison
+    /// reconnus, en mode Présent ou Nuit (reconnaissance des visages). Coché par défaut ; en Absent
+    /// et Vacances, la notification part toujours.
+    pub skip_house: bool,
 }
 
 impl Default for PushCategories {
@@ -52,6 +56,7 @@ impl Default for PushCategories {
             battery: true,
             unreachable: true,
             agent_requests: true,
+            skip_house: true,
         }
     }
 }

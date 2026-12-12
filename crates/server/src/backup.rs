@@ -1805,6 +1805,74 @@ mod tests {
         std::fs::remove_dir_all(base).unwrap();
     }
 
+    /// Les visages de la maison (`serveur/visages/` : signatures, vignettes, groupes d'inconnus,
+    /// consentements) ne partent jamais dans un export, et un import les laisse tels quels, sous-
+    /// dossiers et droits compris.
+    #[test]
+    fn faces_are_neither_exported_nor_lost_by_an_import() {
+        let base = temp("visages");
+        let dir = sample_dir(&base);
+        add_server_dir(&dir);
+        let faces = dir.join(SERVER_DIR).join("visages");
+        for sub in ["personnes", "vignettes"] {
+            std::fs::create_dir_all(faces.join(sub)).unwrap();
+            std::fs::set_permissions(faces.join(sub), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+        }
+        std::fs::set_permissions(&faces, std::fs::Permissions::from_mode(0o700)).unwrap();
+        for (name, text) in [
+            (
+                "personnes/anna0123.bin",
+                &b"OSF1 SIGNATURE-DE-VISAGE-FACTICE"[..],
+            ),
+            ("vignettes/0123456789abcdef.jpg", b"VIGNETTE-FACTICE"),
+            ("inconnus.json", br#"{"groups":["GROUPE-INCONNU-FACTICE"]}"#),
+            ("consentements.json", br#"{"accounts":["anna0123"]}"#),
+            (
+                "contacts.json",
+                br#"{"contacts":[{"id":"c-0123456789abcdef","name":"CONTACT-SANS-COMPTE","agreed_by":"anna0123","agreed_at":1.0}]}"#,
+            ),
+            ("reglages.json", br#"{"enabled":true}"#),
+        ] {
+            crate::security::write_secret(&faces.join(name), text).unwrap();
+        }
+        let before = tree(&dir.join(SERVER_DIR));
+
+        let (text, _) = export_to_string(&dir).unwrap();
+        for secret in [
+            "SIGNATURE-DE-VISAGE",
+            "VIGNETTE-FACTICE",
+            "GROUPE-INCONNU",
+            "anna0123",
+            "visages",
+            "personnes",
+            "consentements",
+            "CONTACT-SANS-COMPTE",
+            "contacts.json",
+        ] {
+            assert!(!text.contains(secret), "{secret}");
+        }
+        // Une sauvegarde qui prétend en fournir est refusée.
+        let evil = bundle_text(&[
+            (FILE_NAME, controller("Capteur")),
+            ("serveur/visages/inconnus.json", "{}".into()),
+        ]);
+        assert!(stage_import_text(&dir, &evil).is_err());
+        let other = text.replace("Capteur", "Capteur importé");
+        stage_import_text(&dir, &other).unwrap();
+        apply_pending(&dir).unwrap().unwrap();
+        assert_eq!(tree(&dir.join(SERVER_DIR)), before);
+        // Les droits aussi : dossiers 0700, fichiers 0600.
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let after = dir.join(SERVER_DIR).join("visages");
+        assert_eq!(mode(&after), 0o700);
+        assert_eq!(mode(&after.join("personnes")), 0o700);
+        assert_eq!(mode(&after.join("personnes").join("anna0123.bin")), 0o600);
+        assert_eq!(mode(&after.join("inconnus.json")), 0o600);
+        assert_eq!(mode(&after.join("contacts.json")), 0o600);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
     /// Les extensions (`serveur/extensions.json`, avec leurs secrets) et le dernier relevé météo
     /// (`serveur/meteo.json`) ne partent jamais dans un export, et un import les laisse tels quels.
     #[test]

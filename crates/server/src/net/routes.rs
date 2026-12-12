@@ -57,6 +57,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/cameras", get(get_cameras))
         .merge(super::camera_stream::router(state.hub.live().clone()))
         .merge(super::events::router())
+        .merge(super::faces::router())
         .merge(super::push::router())
         .merge(super::extensions::router())
         .merge(super::agent_requests::router())

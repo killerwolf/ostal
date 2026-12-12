@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use protocol::wire::{is_event_id, DetectionEventView};
+use protocol::wire::{is_event_id, DetectionEventView, FaceMatch};
 
 /// Âge maximal des événements gardés.
 pub const RETENTION: Duration = Duration::from_secs(7 * 24 * 3600);
@@ -267,6 +267,13 @@ impl EventStore {
                 event.niveau = old.niveau;
             }
         }
+        // Pareil pour les visages reconnus (reconnaissance des visages) : une nouvelle fiche du
+        // même passage n'efface pas les noms déjà trouvés.
+        if event.faces.is_empty() {
+            if let Some((old, _)) = index.events.get(&event.id) {
+                event.faces.clone_from(&old.faces);
+            }
+        }
         let json = serde_json::to_vec_pretty(&event).map_err(std::io::Error::other)?;
         write_private(&self.path(&event.id, "json"), &json)?;
         let bytes = self.size(&event.id);
@@ -301,6 +308,66 @@ impl EventStore {
             log::warn!("description de l'événement {id} non enregistrée : {e}");
         }
         Some(event)
+    }
+
+    /// Change les visages d'un événement (reconnaissance des visages) et rend la fiche à jour
+    /// (`None` : l'événement n'existe plus, ou `change` n'a rien modifié). Seule la fiche est
+    /// réécrite.
+    pub fn edit_faces(
+        &self,
+        id: &str,
+        change: impl FnOnce(&mut Vec<FaceMatch>),
+    ) -> Option<DetectionEventView> {
+        if !is_event_id(id) {
+            return None;
+        }
+        let mut index = self.index();
+        let entry = index.events.get_mut(id)?;
+        let before = entry.0.faces.clone();
+        change(&mut entry.0.faces);
+        if entry.0.faces == before {
+            return None;
+        }
+        let event = entry.0.clone();
+        let json = serde_json::to_vec_pretty(&event).ok()?;
+        if let Err(e) = write_private(&self.path(id, "json"), &json) {
+            log::warn!("visages de l'événement {id} non enregistrés : {e}");
+        }
+        Some(event)
+    }
+
+    /// Retire de tous les événements les visages de ce compte (« oublier mon visage ») : les
+    /// entrées disparaissent (l'événement redevient « Personne », pas « Inconnu »). Rend, pour
+    /// chaque fiche changée, l'événement à jour et les rangs retirés (ordre croissant).
+    pub fn strip_person(&self, person: &str) -> Vec<(DetectionEventView, Vec<usize>)> {
+        let ids: Vec<String> = {
+            let index = self.index();
+            index
+                .events
+                .values()
+                .filter(|(e, _)| e.faces.iter().any(|f| f.person.as_deref() == Some(person)))
+                .map(|(e, _)| e.id.clone())
+                .collect()
+        };
+        let mut changed = Vec::new();
+        for id in ids {
+            let mut removed = Vec::new();
+            let event = self.edit_faces(&id, |faces| {
+                let mut rank = 0;
+                faces.retain(|f| {
+                    let drop = f.person.as_deref() == Some(person);
+                    if drop {
+                        removed.push(rank);
+                    }
+                    rank += 1;
+                    !drop
+                });
+            });
+            if let Some(event) = event {
+                changed.push((event, removed));
+            }
+        }
+        changed
     }
 
     /// Toutes les fiches, les plus récentes d'abord.
@@ -444,6 +511,7 @@ mod tests {
             in_progress: false,
             description: None,
             niveau: None,
+            faces: Vec::new(),
         }
     }
 

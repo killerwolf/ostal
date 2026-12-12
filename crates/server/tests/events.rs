@@ -42,6 +42,7 @@ fn events_are_listed_served_with_ranges_and_deleted_under_the_session() {
         in_progress: false,
         description: None,
         niveau: None,
+        faces: Vec::new(),
     };
     common::runtime().block_on(async {
         // Sans jeton : refusé.
