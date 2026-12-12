@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
 # Télécharge et vérifie les fichiers de la détection (ticket n° 18) à embarquer dans
-# « Ostal Server.app » : les modèles YOLOX (Apache-2.0) et ONNX Runtime (MIT, roues PyPI
+# « Ostal Server.app » : les modèles YOLOX (Apache-2.0), ceux des visages (YuNet, MIT ; SFace,
+# Apache-2.0) et ONNX Runtime (MIT, roues PyPI
 # officielles de Microsoft, une par architecture, réunies en une bibliothèque universelle).
 #
 #   scripts/fetch-detection-assets.sh <dossier>        # télécharge, vérifie, prépare <dossier>
@@ -16,8 +17,10 @@
 # <dossier> reçoit :
 #   models/detector.onnx        (yolox_s.onnx, CoreML)
 #   models/detector-cpu.onnx    (yolox_nano.onnx, processeur)
+#   models/face-detector.onnx   (YuNet)
+#   models/face-recognizer.onnx (SFace)
 #   Frameworks/libonnxruntime.dylib
-#   licences/YOLOX-LICENSE, licences/onnxruntime-LICENSE, licences/onnxruntime-ThirdPartyNotices.txt
+#   licences/YOLOX-LICENSE, licences/YuNet-LICENSE, licences/SFace-LICENSE, licences/onnxruntime-LICENSE, licences/onnxruntime-ThirdPartyNotices.txt
 #
 # Un cache (target/detection-assets/) évite de retélécharger ; il est revérifié à chaque fois.
 
@@ -75,7 +78,11 @@ rm -rf "$OUT"
 mkdir -p "$OUT/models" "$OUT/Frameworks" "$OUT/licences"
 install -m 0644 "$CACHE/yolox_s.onnx" "$OUT/models/detector.onnx"
 install -m 0644 "$CACHE/yolox_nano.onnx" "$OUT/models/detector-cpu.onnx"
-install -m 0644 "$ROOT/assets/licences/YOLOX-LICENSE" "$OUT/licences/YOLOX-LICENSE"
+install -m 0644 "$CACHE/face_detection_yunet_2023mar.onnx" "$OUT/models/face-detector.onnx"
+install -m 0644 "$CACHE/face_recognition_sface_2021dec.onnx" "$OUT/models/face-recognizer.onnx"
+for licence in YOLOX-LICENSE YuNet-LICENSE SFace-LICENSE; do
+  install -m 0644 "$ROOT/assets/licences/$licence" "$OUT/licences/$licence"
+done
 
 # ONNX Runtime : les roues officielles de PyPI (une par architecture, macOS 13 minimum). Une roue
 # est une archive zip ; on n'en prend que la bibliothèque C et les licences.

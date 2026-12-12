@@ -218,12 +218,12 @@ impl MatterApp {
                     self.presence_summary(ui);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 16.0;
-                        if self.connected() && theme::primary_button(ui, "+ Ajouter").clicked() {
-                            self.add_open = true;
-                            // Un appairage fini (réussi ou non) ne s'affiche pas à la réouverture.
-                            if matches!(self.pairing, Pairing::Success(_) | Pairing::Failed(_)) {
-                                self.pairing = Pairing::Idle;
-                            }
+                        if self.connected()
+                            && theme::primary_button(ui, "+ Ajouter")
+                                .on_hover_text("Ajouter un appareil (⌘N)")
+                                .clicked()
+                        {
+                            self.open_add();
                         }
                         self.address_button(ui, logout);
                         if matches!(self.pairing, Pairing::InProgress(_)) || self.model.pairing_busy
@@ -239,6 +239,15 @@ impl MatterApp {
                     });
                 });
             });
+    }
+
+    /// Ouvre la fenêtre « Ajouter un appareil » (« + Ajouter », Fichier › Ajouter un appareil).
+    pub(super) fn open_add(&mut self) {
+        self.add_open = true;
+        // Un appairage fini (réussi ou non) ne s'affiche pas à la réouverture.
+        if matches!(self.pairing, Pairing::Success(_) | Pairing::Failed(_)) {
+            self.pairing = Pairing::Idle;
+        }
     }
 
     /// La pastille Mode : un clic ouvre les quatre choix, chacun avec son effet. Grisée quand la
@@ -294,8 +303,9 @@ impl MatterApp {
             });
     }
 
-    /// Qui est à la maison (maquette Bureau-Maison-Presence) : « À la maison : Hamdi, Sam », puis
-    /// « Léa n'est pas là depuis 17:20 ». Rien sans box reliée, ni avec un serveur plus ancien.
+    /// Qui est à la maison (maquette Bureau-Maison-Presence), sur une seule ligne : « À la maison :
+    /// Hamdi, Sam ». Le détail (« Léa n'est pas là depuis 17:20 », box muette) est dans l'infobulle ;
+    /// une box muette met la ligne en orange. Rien sans box reliée, ni avec un serveur plus ancien.
     fn presence_summary(&self, ui: &mut egui::Ui) {
         let Some(view) = self.people.as_ref().filter(|_| self.connected()) else {
             return;
@@ -304,106 +314,90 @@ impl MatterApp {
             return;
         };
         let p = *theme::palette(ui);
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.label(RichText::new(&summary.lead).strong());
-            let small = theme::tokens().font.size.caption;
-            if !summary.away.is_empty() {
-                ui.label(
-                    RichText::new(&summary.away)
-                        .size(small)
-                        .color(p.text_secondary),
-                );
-            }
-            if summary.stale {
-                ui.label(
-                    RichText::new("La box ne répond pas : présence peut-être dépassée")
-                        .size(small)
-                        .color(p.warn),
-                );
-            }
-        });
+        let (color, lead) = if summary.stale {
+            (p.warn, format!("{} ⚠", summary.lead))
+        } else {
+            (p.text_secondary, summary.lead.clone())
+        };
+        ui.add(egui::Label::new(RichText::new(lead).color(color)).truncate())
+            .on_hover_text(presence_tooltip(&summary));
     }
 
-    /// L'adresse du serveur : « ● adresse · vX » en vert ; quand la liaison est perdue, le point
-    /// et le mot « injoignable » passent en orange.
+    /// La liaison avec le serveur : une pastille verte quand tout va bien, sans texte. L'adresse,
+    /// la version et « à distance » sont dans l'infobulle ; un clic propose de copier l'adresse ou
+    /// de changer de serveur. Liaison perdue ou en cours : la pastille et un mot court
+    /// (« injoignable » en orange, « connexion… »), l'adresse toujours dans l'infobulle.
     fn address_button(&mut self, ui: &mut egui::Ui, logout: &mut bool) {
         let p = *theme::palette(ui);
         let size = theme::tokens().font.size.body - 1.0;
-        match &self.link {
+        let (color, word, hover, full) = match &self.link {
             Link::Connected {
                 server_version,
                 server,
             } => {
                 let full = server_address(server);
-                // À distance (autre adresse, ou Tailscale) : l'adresse réellement utilisée est dans
-                // l'infobulle.
+                // À distance (autre adresse, ou Tailscale) : l'adresse réellement utilisée.
                 let used = ostal_client::net::stream::active_address()
                     .filter(|_| ostal_client::net::stream::is_remote())
                     .map(|a| a.authority());
-                let shown = shorten(&full, MAX_ADDRESS_CHARS);
-                let suffix = if used.is_some() {
-                    " · à distance"
-                } else {
-                    ""
-                };
-                let text = RichText::new(format!("● {shown} · {server_version}{suffix}"))
-                    .size(size)
-                    .color(p.ok);
-                let (reply, _) = egui::containers::menu::MenuButton::from_button(
-                    egui::Button::new(text).frame(false),
-                )
-                .ui(ui, |ui| {
-                    if ui.button("Copier l'adresse").clicked() {
-                        ui.ctx().copy_text(full.clone());
-                        ui.close();
-                    }
-                    if ui.button("Se déconnecter / changer de serveur").clicked() {
-                        *logout = true;
-                        ui.close();
-                    }
-                });
-                let used_line = used
-                    .map(|u| format!("\nAdresse utilisée (à distance) : {u}"))
-                    .unwrap_or_default();
-                reply.on_hover_text(format!(
-                    "{full}{used_line}\nServeur {server_version}\nClic : copier l'adresse ou changer de serveur"
-                ));
+                let hover = connection_tooltip(&full, server_version, used.as_deref());
+                (p.ok, None, hover, Some(full))
             }
-            Link::Resyncing => {
-                ui.label(
-                    RichText::new("● resynchronisation…")
-                        .size(size)
-                        .color(p.text_secondary),
-                );
-            }
+            Link::Resyncing => (
+                p.text_secondary,
+                Some("resynchronisation…"),
+                "Resynchronisation avec le serveur…".to_string(),
+                None,
+            ),
             Link::Reconnecting { .. } | Link::Connecting => {
                 let address = self
                     .server
                     .as_deref()
                     .or(self.saved_address.as_deref())
                     .map(server_address)
-                    .map(|a| shorten(&a, MAX_ADDRESS_CHARS))
                     .unwrap_or_default();
                 let lost = matches!(self.link, Link::Reconnecting { .. });
-                let (color, word) = if lost {
-                    (p.warn, "injoignable")
+                let (color, word, what) = if lost {
+                    (p.warn, "injoignable", "Serveur injoignable")
                 } else {
-                    (p.text_secondary, "connexion…")
+                    (p.text_secondary, "connexion…", "Connexion au serveur")
                 };
-                // « ● adresse · injoignable » : le point en premier, comme la version connectée.
-                // Appelé dans une rangée de droite à gauche : on ajoute donc le dernier mot d'abord.
-                ui.spacing_mut().item_spacing.x = 4.0;
-                ui.label(RichText::new(word).size(size).color(color).strong());
-                ui.label(
-                    RichText::new(format!("{address} ·"))
-                        .size(size)
-                        .color(p.text_secondary),
-                );
-                ui.label(RichText::new("●").size(size).color(color));
+                let hover = if address.is_empty() {
+                    what.to_string()
+                } else {
+                    format!("{what} : {address}")
+                };
+                (
+                    color,
+                    Some(word),
+                    hover,
+                    Some(address).filter(|a| !a.is_empty()),
+                )
             }
-            _ => {}
+            _ => return,
+        };
+        let mut text = egui::text::LayoutJob::default();
+        let dot = egui::TextFormat::simple(egui::FontId::proportional(size + 3.0), color);
+        text.append("●", 0.0, dot);
+        if let Some(word) = word {
+            let format = egui::TextFormat::simple(egui::FontId::proportional(size), color);
+            text.append(word, 6.0, format);
         }
+        let (reply, _) =
+            egui::containers::menu::MenuButton::from_button(egui::Button::new(text).frame(false))
+                .ui(ui, |ui| {
+                    if let Some(full) = &full {
+                        if ui.button("Copier l'adresse du serveur").clicked() {
+                            ui.ctx().copy_text(full.clone());
+                            ui.close();
+                        }
+                    }
+                    if ui.button("Changer de serveur…").clicked() {
+                        *logout = true;
+                        ui.close();
+                    }
+                });
+        reply.on_hover_text(hover);
     }
 
     /// Phrase d'état, 36 px : une icône, le titre en gras, le détail, et « Voir l'appareil » quand
@@ -758,6 +752,29 @@ pub(super) fn lost_reason_text(never_reached: bool, address: &str) -> String {
 
 /// Cadre d'une barre : surface, marge latérale de 24 px, sans trait propre (la ligne de
 /// séparation de l'`egui::Panel` fait le filet du bas).
+/// L'infobulle de la pastille de liaison : l'adresse du serveur, sa version et, à distance,
+/// l'adresse réellement utilisée.
+pub(super) fn connection_tooltip(address: &str, version: &str, used: Option<&str>) -> String {
+    let head = match used {
+        Some(used) => format!("Connecté à distance à {address}\nAdresse utilisée : {used}"),
+        None => format!("Connecté à {address}"),
+    };
+    format!("{head}\nServeur {version}\nClic : copier l'adresse ou changer de serveur")
+}
+
+/// L'infobulle de la présence : la ligne de la barre, puis qui n'est pas là, puis l'avertissement
+/// de la box muette.
+pub(super) fn presence_tooltip(summary: &protocol::presence::Summary) -> String {
+    let mut lines = vec![summary.lead.clone()];
+    if !summary.away.is_empty() {
+        lines.push(summary.away.clone());
+    }
+    if summary.stale {
+        lines.push("La box ne répond pas : présence peut-être dépassée".into());
+    }
+    lines.join("\n")
+}
+
 fn bar_frame(p: &theme::Palette) -> egui::Frame {
     egui::Frame::new()
         .fill(p.surface)

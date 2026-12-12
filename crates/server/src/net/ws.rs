@@ -96,7 +96,7 @@ async fn client_loop(mut socket: WebSocket, state: AppState, session: SessionInf
     let timeout = state.client_write_timeout;
     let hello = ServerMessage::Hello {
         protocol_version: protocol,
-        server_version: env!("CARGO_PKG_VERSION").to_string(),
+        server_version: crate::version::full().to_string(),
     };
     let Ok(hello) = serde_json::to_string(&hello) else {
         return;

@@ -2292,13 +2292,36 @@ fn the_server_address_hides_the_scheme_and_the_fingerprint() {
     );
 }
 
+/// La barre du haut ne montre plus l'adresse : l'infobulle de la pastille la donne, avec la
+/// version et, à distance, l'adresse réellement utilisée.
 #[test]
-fn a_long_address_is_cut_with_an_ellipsis_and_a_short_one_is_kept() {
-    assert_eq!(shorten("mac.local:8443", 48), "mac.local:8443");
-    let long = "a".repeat(60);
-    let cut = shorten(&long, 48);
-    assert_eq!(cut.chars().count(), 48);
-    assert!(cut.ends_with('…'));
+fn the_connection_dot_tells_the_address_and_version_on_hover() {
+    let local = super::shell::connection_tooltip("mac.local:8443", "2.1.0", None);
+    assert_eq!(
+        local,
+        "Connecté à mac.local:8443\nServeur 2.1.0\nClic : copier l'adresse ou changer de serveur"
+    );
+    let remote = super::shell::connection_tooltip(
+        "mac.local:8443",
+        "2.1.0",
+        Some("mac.exemple.ts.net:8443"),
+    );
+    assert!(remote.contains("Connecté à distance à mac.local:8443"));
+    assert!(remote.contains("Adresse utilisée : mac.exemple.ts.net:8443"));
+}
+
+/// La présence tient sur une ligne : le détail (absents, box muette) passe dans l'infobulle.
+#[test]
+fn the_presence_details_go_to_the_tooltip() {
+    let summary = protocol::presence::Summary {
+        lead: "Personne n'est à la maison".into(),
+        away: "Anna et Hamdi ne sont pas là".into(),
+        auto: true,
+        stale: true,
+    };
+    let tip = super::shell::presence_tooltip(&summary);
+    assert!(tip.starts_with("Personne n'est à la maison\nAnna et Hamdi ne sont pas là"));
+    assert!(tip.contains("La box ne répond pas"));
 }
 
 /// Ticket n° 8 : le mode vient du serveur (état complet puis `mode_changed`), s'écrit au journal,

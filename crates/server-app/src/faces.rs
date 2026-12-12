@@ -12,10 +12,10 @@ use protocol::wire::FaceGroupsResponse;
 
 use crate::overview::Level;
 
-/// Ce que ça fait, et que rien ne sort du Mac : à lire avant d'allumer.
+/// Ce que ça fait : à lire avant d'allumer.
 pub const SWITCH_HELP: &str = "Quand une caméra voit une personne, Ostal compare son visage à ceux des gens de la maison (qui ont donné leur accord dans l'app) et note qui c'est sur l'événement. Un visage reconnu n'ouvre rien et ne désarme rien.";
 
-pub const PRIVACY_NOTE: &str = "Rien ne sort de ce Mac : ni image de visage, ni empreinte, ni nom, aucun service en ligne. Les empreintes et les vignettes restent dans le dossier du serveur, ne sont jamais dans une sauvegarde « .ostal », et chacun peut effacer les siennes depuis l'app.";
+pub const PRIVACY_NOTE: &str = "La comparaison se fait sur ce Mac : aucun service en ligne ne reçoit d'empreinte ni de vignette. Le nom de la personne reconnue apparaît dans vos notifications, et dans l'adresse web d'une règle si vous y mettez « {qui} ». Les empreintes et les vignettes ne sont jamais dans une sauvegarde « .ostal », et chacun peut effacer les siennes depuis l'app.";
 
 pub const SLIDER_NOTE: &str = "Plus prudent : il faut un visage très ressemblant pour être reconnu, plus de personnes restent « Inconnu » (et donc signalées). Plus tolérant : on reconnaît plus facilement, au risque de confondre deux personnes. Dans le doute, la maison alerte.";
 
@@ -203,7 +203,7 @@ mod tests {
     #[test]
     fn the_notes_say_what_it_does_and_that_nothing_leaves_the_mac() {
         assert!(SWITCH_HELP.contains("n'ouvre rien") && SWITCH_HELP.contains("accord"));
-        assert!(PRIVACY_NOTE.contains("Rien ne sort de ce Mac"));
+        assert!(PRIVACY_NOTE.contains("sur ce Mac") && PRIVACY_NOTE.contains("notifications"));
         assert!(SLIDER_NOTE.contains("Plus prudent") && SLIDER_NOTE.contains("Plus tolérant"));
     }
 }

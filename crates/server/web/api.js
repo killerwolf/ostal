@@ -199,11 +199,11 @@ export function openSocket(path) {
 }
 
 /**
- * Flux d'événements : `hello`, `snapshot` puis `event`. L'état annoncé à `onStatus` est
+ * Flux d'événements : `hello` (versions, rendu à `onHello`), `snapshot` puis `event`. L'état annoncé à `onStatus` est
  * « connecting », « connected » ou « lost » (la liaison est perdue ; elle reprend toute seule). Se reconnecte tout seul (attente
  * croissante) ; un trou de `seq` rouvre la connexion, comme le client de bureau.
  */
-export function connectEvents({ onSnapshot, onEvent, onStatus }) {
+export function connectEvents({ onSnapshot, onEvent, onStatus, onHello = () => {} }) {
   let socket = null;
   let seq = 0;
   let delay = 1000;
@@ -220,7 +220,9 @@ export function connectEvents({ onSnapshot, onEvent, onStatus }) {
       if (typeof message.data !== "string") return;
       let data;
       try { data = JSON.parse(message.data); } catch { return; }
-      if (data.type === "snapshot") {
+      if (data.type === "hello") {
+        onHello(data);
+      } else if (data.type === "snapshot") {
         gotSnapshot = true;
         seq = data.seq;
         delay = 1000;

@@ -947,7 +947,7 @@ export function start({ port = 0, scenario = "normal", quiet = true, web = WEB }
     socket.on("close", () => { wsClients.delete(socket); streams.delete(socket); });
     if (isEvents) {
       wsClients.add(socket);
-      socket.write(textFrame(JSON.stringify({ type: "hello", protocol_version: 4, server_version: "mock" })));
+      socket.write(textFrame(JSON.stringify({ type: "hello", protocol_version: 4, server_version: "2.1.0-rc.10" })));
       socket.write(textFrame(JSON.stringify(snapshot())));
     } else {
       // Un flux de caméra : aucune image, seulement l'état annoncé.

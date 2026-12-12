@@ -7,13 +7,13 @@ et le mode** demandent un droit à part, « occupation », éteint par défaut. 
 « commandes », permet d'**allumer ou d'éteindre des prises et des lampes** et de **commander des
 volets**, un par un ou **par pièce**, parmi les appareils que vous avez nommés. Un quatrième, « mode »,
 permet de **changer le mode de la maison** (il suppose « occupation »). **Ce qui est sensible n'est
-jamais exécuté sur la seule parole de l'agent** : une personne doit l'autoriser dans l'app web (voir
+jamais exécuté sur la seule parole de l'agent** : une personne doit l'autoriser dans l'app web, carte « Demandes à valider » (voir
 [Les confirmations](#les-confirmations-e3)).
 
-**Les écrans (étape E4)** : chaque personne crée, voit et révoque **ses** agents dans l'app web
-(« Mes agents »). L'interrupteur général, « Tout couper », la liste de tous les agents et les listes
-« jamais » et « sensible » se règlent dans **Ostal Server › Réglages › Agents IA**, c'est-à-dire
-devant le Mac du serveur. Voir [Créer un agent](#créer-un-agent-app-web),
+**Les écrans** : les agents se créent, se voient et se retirent dans **Ostal Server › Réglages › Agents IA**
+(« Créer un agent »), sur le Mac du serveur, comme l'interrupteur général, « Tout couper », la liste de
+tous les agents et les listes « jamais » et « sensible ». L'app web n'a plus d'écran « Mes agents » : elle
+montre seulement les « Demandes à valider ». Voir [Créer un agent](#créer-un-agent-ostal-server),
 [Réglages Agents IA dans Ostal Server](#réglages-agents-ia-dans-ostal-server) et
 [Brancher Claude Code et Cursor](#brancher-claude-code-et-cursor).
 
@@ -57,18 +57,19 @@ seule l'**empreinte** SHA-256 de chaque jeton y est gardée. Un fichier illisibl
 (et n'est jamais réécrit). Le journal d'audit note la création et la révocation d'un agent, les
 changements d'interrupteur et des listes (`ostal-server audit`), jamais le jeton.
 
-**Qui écrit ce fichier.** Trois écrivains : la ligne de commande, les routes de l'app web (`/api/agents`,
-sous une session) et la fenêtre d'Ostal Server. Chacun relit le fichier sur le disque avant de le
+**Qui écrit ce fichier.** Trois écrivains : la ligne de commande, la route `/api/agents` (sous une session ;
+plus aucun écran de l'app web ne l'appelle) et la fenêtre d'Ostal Server. Chacun relit le fichier sur le disque avant de le
 modifier, sous un verrou (un mutex du processus, et un verrou de fichier `agents.lock` pour la ligne
 de commande lancée pendant que le serveur tourne), et ne réécrit rien quand rien ne change. Une
 panne d'écriture se dit, elle ne perd rien.
 
-## Créer un agent (app web)
+## Créer un agent (Ostal Server)
 
-App web › « Mes agents ». Une personne connectée voit **ses** agents (jamais ceux d'une autre) et en
-crée un en choisissant :
+Ostal Server › Réglages › Agents IA › **Créer un agent**, devant le Mac du serveur. Le formulaire
+choisit :
 
-- un **nom** (48 caractères au plus, unique pour elle : « Claude Code sur le portable ») ;
+- le **compte** à qui l'agent appartient (comptes actifs ; présélectionné quand il n'y en a qu'un) ;
+- un **nom** (48 caractères au plus, unique pour ce compte : « Claude Code sur le portable ») ;
 - une **durée** (7, 30, 90, 180 jours ou 1 an ; 90 par défaut) ;
 - les **droits** : « lecture » est toujours donnée ; « voir qui est à la maison et le mode »
   (occupation), « commander des prises, des lampes et des volets » (avec les appareils permis, 20 au
@@ -77,13 +78,21 @@ crée un en choisissant :
 **Le compte ne donne que ce qu'il a lui-même** : « commandes » demande le droit de commander, « mode »
 celui de changer le mode. Les appareils proposés sont les prises, lampes et volets **hors de la liste
 « jamais »** ; ceux de la liste « sensible » sont marqués (« chaque commande attend votre accord »).
-Le serveur vérifie tout cela de son côté : un corps hors forme, un droit inconnu, un appareil qui
+**Une seule validation** (`ostal_server::agent_create`) sert la fenêtre et la route `POST /api/agents` : elle ne
+est pas écrite deux fois. Elle vérifie : un corps hors forme, un droit inconnu, un appareil qui
 n'existe pas, qui n'est pas commandable ou qui est « jamais », une durée hors de 1 à 365 jours, un
-17e agent ou un nom déjà pris sont refusés (400), sans rien écrire.
+17e agent ou un nom déjà pris sont refusés (400 pour la route, une phrase rouge dans la fenêtre), sans rien
+écrire.
 
-**Le jeton s'affiche une seule fois**, avec les lignes à copier pour brancher le client (voir plus bas).
-Il n'est ni relu, ni gardé par l'app (il disparaît quand on ferme la feuille), ni écrit au journal ;
-la réponse porte `Cache-Control: no-store`. Chaque agent montre ses droits, ses appareils permis,
+**Le jeton s'affiche une seule fois**, avec un bouton « Copier » pour lui et pour les lignes de branchement
+(Trousseau et variable, Claude Code, Cursor : voir plus bas). Il n'est ni relu, ni gardé (la feuille ne se
+ferme sans confirmation que si on l'a copié, puis il est oublié), ni écrit au journal, ni dans un message
+d'erreur ; la route répond avec `Cache-Control: no-store`. **L'adresse proposée** est celle que le serveur
+connaît déjà : l'accès à distance (`https://<nom>.ts.net`) s'il est actif, sinon l'adresse locale du serveur ;
+sans l'une ni l'autre, un exemple à remplacer. Rien n'ouvre de connexion pour la trouver. **Si l'accès des
+agents est éteint**, la feuille le dit au moment de créer et propose de l'allumer (avec la même confirmation
+que l'interrupteur de la page) ; l'agent est créé quand même. Une page sans agent dit quoi faire. La création est
+notée au journal comme les autres gestes de la fenêtre (le compte, jamais le jeton). Chaque agent montre ses droits, ses appareils permis,
 son expiration et, **depuis le démarrage du serveur**, son dernier appel et ses appels du jour
 (compteurs en mémoire). « Révoquer » coupe l'agent à la requête suivante.
 
@@ -96,9 +105,8 @@ se crée donc pas d'agent et ne se donne pas de droits) :
 | `POST /api/agents` | `{label, days?, scopes: ["read", "occupation", "control", "mode"], devices?: ["…"]}` → `201 {agent, token}`. Corps de 4 Kio au plus, aucun champ inconnu |
 | `DELETE /api/agents/{id}` | `202`. Un agent inconnu **ou à une autre personne** : le même `404` ; un libellé ne désigne rien, seul l'identifiant |
 
-**L'app web ne règle ni l'interrupteur ni les listes** : elle montre l'état (« éteint sur ce serveur »)
-et renvoie vers le Mac du serveur. Un agent qu'on crée alors que l'interrupteur est éteint existe,
-mais ne se connecte pas.
+**L'interrupteur et les listes ne se règlent que sur le Mac du serveur.** Un agent créé alors que
+l'interrupteur est éteint existe, mais ne se connecte pas.
 
 ## Réglages Agents IA dans Ostal Server
 
@@ -110,6 +118,7 @@ serveur les voit à la requête suivante. Chaque geste écrit une ligne au journ
   l'agent sur un autre ordinateur.
 - **Interrupteur « Autoriser les agents IA »**, éteint par défaut. L'allumer pour la première fois, avec
   des listes encore vides, ouvre tout de suite le choix des listes.
+- **« Créer un agent »** (bouton de la page) : voir [Créer un agent](#créer-un-agent-ostal-server).
 - **« Tout couper »** (avec confirmation) : éteint l'interrupteur, **révoque tous les agents** (une
   seule écriture), oublie les demandes en attente et celles qui étaient autorisées sans avoir servi.
   Les listes restent. Ce n'est pas défaisable : il faut recréer chaque agent avec un nouveau jeton.
@@ -308,7 +317,7 @@ marche/arrêt et ne sont pas un volet (`kind: on_off` : prises et lampes) se com
 
 ### Qui peut commander quoi
 
-Les droits d'un agent se cochent à sa création dans l'app web, et les listes « jamais » et
+Les droits d'un agent se cochent à sa création dans Ostal Server, et les listes « jamais » et
 « sensible » se règlent dans la fenêtre d'Ostal Server (voir plus haut). La ligne de commande ne
 donne **jamais** ce droit (`agent add` ne crée que des jetons en lecture). On peut aussi modifier
 `serveur/agents.json` (0600) à la main, serveur arrêté ou non : il est relu dès qu'il change. Le
@@ -510,8 +519,8 @@ en `detail`) ; un ancien lecteur du journal qui ne connaît pas cette origine la
 
 Hors des spécifications ou à confirmer :
 
-- **Comment un agent reçoit le droit « occupation »** : il se coche depuis une session (app web,
-  « Mes agents »), jamais en ligne de commande : `ostal-server agent add` refuse toute option de
+- **Comment un agent reçoit le droit « occupation »** : il se coche à la création dans Ostal Server (ou par
+  la route de session), jamais en ligne de commande : `ostal-server agent add` refuse toute option de
   droits. Depuis l'étape E4 le serveur écrit donc `agents.json` (voir « Qui écrit ce fichier »).
 - Un jeton doit avoir « lecture » **pour tout outil**, y compris ceux de l'occupation (« occupation »
   s'ajoute à « lecture », il ne la remplace pas).

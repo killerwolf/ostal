@@ -243,7 +243,7 @@ des gens de la maison**, les rattacher à leur compte, et ne plus alerter pour e
 
 ## Ce que ça ne fait pas
 
-- **Rien ne sort du Mac** : ni image de visage, ni signature, ni nom. Aucun service en ligne. **Une seule exception, choisie par vous** : une règle dont le texte emploie `{qui}` dans une action « Appeler une adresse web » envoie les noms à l'adresse que vous avez écrite (et seulement pour une règle sans filtre « maison » ni « personne précise », qui n'ont pas le droit d'appeler une adresse, voir plus bas).
+- **La reconnaissance se fait sur le Mac** : aucun service en ligne ne reçoit de signature ni de vignette. Le nom reconnu apparaît dans les notifications de vos appareils. **Une seule exception, choisie par vous** : une règle dont le texte emploie `{qui}` dans une action « Appeler une adresse web » envoie les noms à l'adresse que vous avez écrite (et seulement pour une règle sans filtre « maison » ni « personne précise », qui n'ont pas le droit d'appeler une adresse, voir plus bas).
 - **Pas d'identification d'inconnus** : un visage non nommé reste « Inconnu », jamais rapproché
   d'une base extérieure.
 - **Pas une clé** : un visage reconnu n'ouvre rien, ne désarme rien et **ne coupe jamais une alerte
@@ -398,8 +398,8 @@ la maison en Présent ou non.
   | `face-recognizer.onnx` | `face_recognition_sface_2021dec.onnx` | Apache-2.0 | 38 696 353 o | `0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79` |
 
   Un fichier dont l'empreinte diffère, qui n'est pas à l'utilisateur ou que d'autres peuvent
-  modifier, est **refusé** avec un message clair. Pas encore embarqué dans l'application
-  (`bundle-server-app.sh` et `detection-assets.sha256` : à faire). ONNX Runtime est celui de la
+  modifier, est **refusé** avec un message clair. Les deux sont **embarqués dans
+  l'application** (`bundle-server-app.sh --with-detection`, empreintes dans `detection-assets.sha256`). ONNX Runtime est celui de la
   détection (`libonnxruntime.dylib`, `ORT_DYLIB_PATH`).
 - **Ce que lit chaque modèle** (relu dans les fichiers, pas deviné) : YuNet, entrée `input`
   `[1, 3, 640, 640]` en BGR 0 à 255, douze sorties `cls`, `obj`, `bbox`, `kps` aux pas 8, 16, 32

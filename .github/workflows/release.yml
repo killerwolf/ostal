@@ -116,7 +116,7 @@ jobs:
       # Ostal Server : l'application de la barre de menus, universelle (macOS 10.15
       # minimum côté Intel, 11.0 côté Apple Silicon), signée « ad hoc » :
       # dist/OstalServer-<version>-universal.dmg.
-      # --with-detection : modèles YOLOX (Apache-2.0) et ONNX Runtime (MIT) embarqués, téléchargés
+      # --with-detection : modèles YOLOX, YuNet, SFace et ONNX Runtime embarqués, téléchargés
       # depuis leurs versions officielles et vérifiés par empreinte SHA-256 épinglée
       # (scripts/detection-assets.sha256 ; la construction échoue sinon).
       - name: Build the server app DMG

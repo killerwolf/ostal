@@ -302,6 +302,7 @@ MIT, voir [LICENSE](LICENSE). Le dossier `vendor/matc` est une copie modifiée d
 
 L'application du serveur embarque, pour la détection (voir [docs/detection.md](docs/detection.md)),
 les modèles [YOLOX](https://github.com/Megvii-BaseDetection/YOLOX) (Apache-2.0, texte dans
-`assets/licences/YOLOX-LICENSE`) et [ONNX Runtime](https://onnxruntime.ai) (MIT, avec ses avis de
+`assets/licences/YOLOX-LICENSE`), ceux des visages, [YuNet et SFace](https://github.com/opencv/opencv_zoo)
+(MIT et Apache-2.0, textes dans `assets/licences/`), et [ONNX Runtime](https://onnxruntime.ai) (MIT, avec ses avis de
 tiers) ; leurs licences sont dans `Contents/Resources/licences/` de l'application. Ces fichiers ne
 sont pas dans le dépôt : ils sont téléchargés et vérifiés (SHA-256) à la construction.

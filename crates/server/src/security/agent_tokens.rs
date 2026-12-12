@@ -13,7 +13,7 @@
 //!
 //! **Ce fichier s'écrit par les fonctions libres de ce module, et seulement par elles** : la ligne
 //! de commande (`ostal-server agent add|revoke|enable|disable`, jetons en lecture seule), les routes
-//! de session de l'app web (`net/agents.rs` : « Mes agents », avec les droits cochés) et la fenêtre
+//! de session de l'app web (`net/agents.rs`, avec les droits cochés ; même validation que la fenêtre : `agent_create`) et la fenêtre
 //! d'Ostal Server (Réglages › Agents IA : interrupteur, « Tout couper », listes). **Chaque écriture
 //! relit le fichier sur le disque** (jamais le cache de l'`AgentStore`), sous un verrou : un mutex
 //! du processus et un verrou de fichier (`agents.lock`) pour la ligne de commande lancée pendant
@@ -311,7 +311,7 @@ pub fn add(dir: &Path, user_id: &str, label: &str, days: u32) -> Result<(AgentIn
     add_with(dir, user_id, label, days, &[Scope::Read], &[])
 }
 
-/// Crée un jeton d'agent avec les droits demandés (app web « Mes agents »). **L'appelant a déjà
+/// Crée un jeton d'agent avec les droits demandés (fenêtre d'Ostal Server ou route de l'app web). **L'appelant a déjà
 /// vérifié** que la personne a elle-même chacun de ces droits et que les appareils existent ; ici
 /// on garde ce qui tient au fichier : durée, droits normalisés, appareils en identifiants décimaux
 /// canoniques (20 au plus, seulement avec le droit « commandes », aucun dans la liste « jamais »),

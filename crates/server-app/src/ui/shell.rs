@@ -49,6 +49,7 @@ pub(super) fn sheet_title(sheet: Sheet) -> &'static str {
         Sheet::AddAccount => "Ajouter un compte",
         Sheet::LinkBox => "Relier la box",
         Sheet::Protected => "Droits des agents",
+        Sheet::NewAgent => "Créer un agent",
         Sheet::DemoAccess => "Accès à la démonstration",
         Sheet::Weather => "Météo extérieure",
         Sheet::Somfy => "Volets Somfy",

@@ -50,6 +50,8 @@ pub enum Confirmation {
     TrustNetwork,
     /// A17 : fermer la feuille du code secret sans l'avoir copié.
     CloseUncopied,
+    /// Fermer la feuille d'un nouvel agent sans avoir copié son jeton.
+    CloseUncopiedAgent,
     /// A18 : activer l'accès des agents IA.
     EnableAgents,
     /// « Tout effacer » de la reconnaissance des visages.
@@ -173,6 +175,11 @@ impl Confirmation {
             Confirmation::CloseUncopied => (
                 "Fermer sans avoir copié le code ?".into(),
                 "Il ne sera plus jamais affiché : il faudra en créer un autre.".into(),
+                "Fermer",
+            ),
+            Confirmation::CloseUncopiedAgent => (
+                "Fermer sans avoir copié le jeton ?".into(),
+                "Il ne sera plus jamais affiché : il faudra retirer cet agent et en créer un autre.".into(),
                 "Fermer",
             ),
             Confirmation::EnableAgents => (
@@ -302,6 +309,7 @@ mod tests {
             Confirmation::ReplaceModeCode,
             Confirmation::TrustNetwork,
             Confirmation::CloseUncopied,
+            Confirmation::CloseUncopiedAgent,
             Confirmation::EnableAgents,
             Confirmation::EraseFaces { photos: 12 },
             Confirmation::EraseFacesOnOff { photos: 1 },

@@ -4,7 +4,7 @@
 #
 #   scripts/bundle-server-app.sh          # dist/Ostal Server.app
 #   scripts/bundle-server-app.sh --dmg    # ...et dist/OstalServer-<version>-<arch>.dmg
-#   ... --with-detection                  # embarque modèles YOLOX et ONNX Runtime (ticket n° 18)
+#   ... --with-detection                  # embarque les modèles (YOLOX, visages) et ONNX Runtime
 #
 # --with-detection (la CI de publication le passe) : scripts/fetch-detection-assets.sh télécharge
 # les fichiers officiels et vérifie leurs empreintes SHA-256 épinglées, puis ils vont dans
@@ -125,12 +125,13 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 
 if [ "$WITH_DETECTION" = 1 ]; then
-  log "Détection : modèles YOLOX et ONNX Runtime (empreintes vérifiées)"
+  log "Détection : modèles YOLOX, YuNet, SFace et ONNX Runtime (empreintes vérifiées)"
   ASSETS="$ROOT/target/detection-bundle"
   "$ROOT/scripts/fetch-detection-assets.sh" "$ASSETS"
   mkdir -p "$APP/Contents/Frameworks" "$APP/Contents/Resources/models" "$APP/Contents/Resources/licences"
   install -m 0755 "$ASSETS/Frameworks/libonnxruntime.dylib" "$APP/Contents/Frameworks/libonnxruntime.dylib"
-  install -m 0644 "$ASSETS/models/detector.onnx" "$ASSETS/models/detector-cpu.onnx" "$APP/Contents/Resources/models/"
+  install -m 0644 "$ASSETS/models/detector.onnx" "$ASSETS/models/detector-cpu.onnx" \
+    "$ASSETS/models/face-detector.onnx" "$ASSETS/models/face-recognizer.onnx" "$APP/Contents/Resources/models/"
   install -m 0644 "$ASSETS/licences/"* "$APP/Contents/Resources/licences/"
   # La bibliothèque d'abord (signature ad hoc, comme l'application), puis l'application qui la
   # scelle avec les modèles : un fichier modifié après coup invalide la signature.
