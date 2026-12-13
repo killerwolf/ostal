@@ -134,6 +134,7 @@ pub(crate) async fn supervise(
 ) {
     let mut pending = initial;
     let mut retry = RETRY_MIN;
+    let mut failed = false;
     loop {
         let conn = match pending.take() {
             Some(c) => c,
@@ -142,10 +143,12 @@ pub(crate) async fn supervise(
                 match timeout(CONNECT_TIMEOUT, connect(&ctx, node_id)).await {
                     Ok(Ok(c)) => c,
                     Ok(Err(e)) => {
+                        failed = true;
                         wait_retry(&ctx, node_id, &wake, format!("{e:#}"), &mut retry).await;
                         continue;
                     }
                     Err(_) => {
+                        failed = true;
                         wait_retry(
                             &ctx,
                             node_id,
@@ -160,6 +163,9 @@ pub(crate) async fn supervise(
             }
         };
         retry = RETRY_MIN;
+        if std::mem::take(&mut failed) {
+            ctx.reconnected.notify_waiters();
+        }
         status(&ctx, node_id, NodeStatus::Online);
         seen(&ctx, node_id);
 
@@ -185,7 +191,11 @@ async fn wait_retry(ctx: &Ctx, node_id: u64, wake: &Notify, error: String, retry
             retry_in_s: *retry,
         },
     );
-    let _ = timeout(Duration::from_secs(*retry), wake.notified()).await;
+    tokio::select! {
+        _ = tokio::time::sleep(Duration::from_secs(*retry)) => {}
+        _ = wake.notified() => {}
+        _ = ctx.reconnected.notified() => {}
+    }
     *retry = (*retry * 2).min(RETRY_MAX);
 }
 
@@ -232,7 +242,7 @@ const FRESH_STAGGER: Duration = Duration::from_secs(3);
 async fn connect(ctx: &Ctx, node_id: u64) -> Result<Connection> {
     let stored = ctx.node(node_id).context("nœud inconnu")?;
     let instance = ctx.instance_name(node_id);
-    let (conn, address) = connect_race(
+    let (conn, address) = connect_or_renew(
         &stored.address,
         DISCOVERY_GRACE,
         FRESH_STAGGER,
@@ -247,6 +257,7 @@ async fn connect(ctx: &Ctx, node_id: u64) -> Result<Connection> {
                 .await
                 .map(|found| found.addresses)
         },
+        || ctx.discovery.renew(),
     )
     .await?;
     if address != stored.address {
@@ -264,6 +275,42 @@ fn fresh_addresses(stored: &str, found: &[String]) -> Vec<String> {
         }
     }
     out
+}
+
+/// [`connect_race`], puis, si toutes les adresses connues échouent, un second essai avec
+/// celles que le réseau annonce après `renew` (cache mDNS oublié). Sans nouvelle adresse,
+/// rend l'erreur du premier essai.
+async fn connect_or_renew<C, A, AF, D, DF, R, RF>(
+    stored: &str,
+    grace: Duration,
+    stagger: Duration,
+    attempt: A,
+    discover: D,
+    renew: R,
+) -> Result<(C, String)>
+where
+    A: Fn(String) -> AF,
+    AF: std::future::Future<Output = Result<C>>,
+    D: Fn() -> DF,
+    DF: std::future::Future<Output = Result<Vec<String>>>,
+    R: FnOnce() -> RF,
+    RF: std::future::Future<Output = ()>,
+{
+    let first = match connect_race(stored, grace, stagger, &attempt, &discover).await {
+        Ok(found) => return Ok(found),
+        Err(e) => e,
+    };
+    renew().await;
+    let fresh = match discover().await {
+        Ok(found) => fresh_addresses(stored, &found),
+        Err(_) => return Err(first),
+    };
+    if fresh.is_empty() {
+        return Err(first);
+    }
+    connect_race("", grace, stagger, &attempt, || async { Ok(fresh) })
+        .await
+        .map_err(|second| anyhow!("{first:#} ; nouvelle adresse : {second:#}"))
 }
 
 /// Met en course l'adresse mémorisée et les adresses annoncées en mDNS. L'adresse
@@ -1601,6 +1648,58 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(addr, ULA);
+    }
+
+    /// Coupure du 12/12/2026 : le cache mDNS rend l'ancienne adresse tant qu'il n'est pas
+    /// renouvelé, alors que l'appareil en a changé.
+    #[tokio::test]
+    async fn address_changed_during_an_outage_is_found_after_renewal() {
+        let fake = Fake::new(vec![(DEAD, 5, false), (ULA, 5, true)]);
+        let cache = std::sync::Mutex::new(DEAD);
+        let discover = || async { Ok(vec![cache.lock().unwrap().to_string()]) };
+        let ms = Duration::from_millis;
+
+        // Sans renouvellement, autant d'essais qu'on veut : toujours l'ancienne adresse.
+        for _ in 0..3 {
+            let r = connect_race(DEAD, ms(1), ms(1), |a| fake.attempt(a), discover).await;
+            assert!(r.is_err());
+        }
+        assert_eq!(fake.started(), vec![DEAD; 3]);
+
+        let (_, addr) = connect_or_renew(
+            DEAD,
+            ms(1),
+            ms(1),
+            |a| fake.attempt(a),
+            discover,
+            || async { *cache.lock().unwrap() = ULA },
+        )
+        .await
+        .unwrap();
+        assert_eq!(addr, ULA);
+    }
+
+    #[tokio::test]
+    async fn renewal_is_skipped_on_success_and_useless_without_a_new_address() {
+        let renewals = std::sync::atomic::AtomicUsize::new(0);
+        let ms = Duration::from_millis;
+        for (ok, expected) in [(true, 0), (false, 1)] {
+            let fake = Fake::new(vec![(DEAD, 5, ok)]);
+            let r = connect_or_renew(
+                DEAD,
+                ms(50),
+                ms(1),
+                |a| fake.attempt(a),
+                || async { Ok(vec![DEAD.to_string()]) },
+                || async {
+                    renewals.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                },
+            )
+            .await;
+            assert_eq!(r.is_ok(), ok);
+            assert_eq!(fake.started(), vec![DEAD], "pas de second essai identique");
+            assert_eq!(renewals.load(std::sync::atomic::Ordering::SeqCst), expected);
+        }
     }
 
     #[tokio::test]

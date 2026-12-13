@@ -55,6 +55,8 @@ pub(crate) struct Ctx {
     bridge_unreachable: Mutex<HashSet<u64>>,
     /// Appareils dont l'étiquette de fabric est déjà posée (voir `node::ensure_fabric_label`).
     fabric_labels: node::FabricLabels,
+    /// Un appareil injoignable vient de revenir : les autres réessaient sans attendre.
+    reconnected: Notify,
     state: Mutex<StoredState>,
     state_path: PathBuf,
 }
@@ -619,6 +621,7 @@ async fn run(
         connections: Mutex::new(HashMap::new()),
         bridge_unreachable: Mutex::new(HashSet::new()),
         fabric_labels: Default::default(),
+        reconnected: Notify::new(),
         state: Mutex::new(state),
         state_path,
     });
