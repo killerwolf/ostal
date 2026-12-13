@@ -22,6 +22,7 @@
 
 pub mod content;
 pub mod crypto;
+mod episode;
 pub mod store;
 pub mod transport;
 
@@ -119,6 +120,9 @@ struct Job {
     /// ne reçoivent pas ce message.
     except: Vec<String>,
     category: Option<Category>,
+    /// Le passage dont parle ce message : un seul message par appareil et par caméra tant que les
+    /// passages s'enchaînent (voir [`episode`]). `None` : le message part toujours.
+    passage: Option<episode::Passage>,
     payload: PushPayload,
 }
 
@@ -147,6 +151,7 @@ struct Planned {
     house_only: bool,
     /// Les questions « Est-ce bien vous ? » : (compte, message).
     questions: Vec<(String, PushPayload)>,
+    passage: episode::Passage,
 }
 
 /// Ce qu'un passage attend avant de partir : sa description (ticket n° 19) et/ou la reconnaissance
@@ -216,6 +221,8 @@ pub struct Push {
     /// les [`QUESTION_GAP`] (puis l'alerte ordinaire).
     questions: Mutex<HashMap<String, Instant>>,
     question_gap: Mutex<Duration>,
+    /// Ce que chaque appareil a déjà reçu pour chaque caméra.
+    episodes: Mutex<episode::Episodes>,
 }
 
 /// Voir `Push::set_owner_filter`.
@@ -296,6 +303,7 @@ impl Push {
             owner_active: Mutex::new(None),
             questions: Mutex::new(HashMap::new()),
             question_gap: Mutex::new(QUESTION_GAP),
+            episodes: Mutex::new(episode::Episodes::default()),
         }
     }
 
@@ -593,6 +601,7 @@ impl Push {
             owner: None,
             except: Vec::new(),
             category: None,
+            passage: None,
             payload: content::test_message(),
         });
         Ok(())
@@ -601,6 +610,27 @@ impl Push {
     /// Un message pour les appareils qui veulent la catégorie (sans effet si les notifications
     /// sont coupées ou si aucun appareil ne la veut).
     pub fn notify(self: &Arc<Self>, category: Category, payload: PushPayload) {
+        self.notify_about(category, payload, None);
+    }
+
+    /// Le message d'une règle « Notifier ». `passage` : le passage détecté qui l'a déclenchée ; le
+    /// message est alors regroupé avec ceux de la même caméra (voir [`episode`]).
+    pub fn notify_rule(
+        self: &Arc<Self>,
+        payload: PushPayload,
+        passage: Option<&DetectionEventView>,
+        mode: HomeMode,
+    ) {
+        let passage = passage.map(|e| episode::Passage::new(e, mode));
+        self.notify_about(Category::Rules, payload, passage);
+    }
+
+    fn notify_about(
+        self: &Arc<Self>,
+        category: Category,
+        payload: PushPayload,
+        passage: Option<episode::Passage>,
+    ) {
         {
             let stored = lock(&self.stored);
             if !stored.enabled
@@ -618,6 +648,7 @@ impl Push {
             owner: None,
             except: Vec::new(),
             category: Some(category),
+            passage,
             payload,
         });
     }
@@ -626,6 +657,16 @@ impl Push {
     /// la catégorie) : la demande d'un agent ne part jamais vers le téléphone d'un autre. Un
     /// appareil sans propriétaire (abonné avant les comptes) n'est pas à elle : il ne reçoit rien.
     pub fn notify_user(self: &Arc<Self>, user_id: &str, category: Category, payload: PushPayload) {
+        self.notify_user_about(user_id, category, payload, None);
+    }
+
+    fn notify_user_about(
+        self: &Arc<Self>,
+        user_id: &str,
+        category: Category,
+        payload: PushPayload,
+        passage: Option<episode::Passage>,
+    ) {
         {
             let stored = lock(&self.stored);
             if !stored.enabled
@@ -642,6 +683,7 @@ impl Push {
             owner: Some(user_id.to_string()),
             except: Vec::new(),
             category: Some(category),
+            passage,
             payload,
         });
     }
@@ -822,6 +864,7 @@ impl Push {
             alert,
             house_only,
             questions,
+            passage: episode::Passage::new(event, ctx.mode),
         }
     }
 
@@ -859,11 +902,15 @@ impl Push {
             alert,
             house_only,
             questions,
+            passage,
         } = planned;
         let asked: Vec<String> = questions.iter().map(|(p, _)| p.clone()).collect();
-        self.notify_detection(alert, house_only, asked);
+        self.notify_detection(alert, house_only, asked, passage.clone());
         for (person, payload) in questions {
-            self.notify_user(&person, Category::Detections, payload);
+            // La question attend une réponse : elle part toujours (elle a son propre délai), et
+            // compte comme le message de ce passage.
+            let passage = passage.clone().always();
+            self.notify_user_about(&person, Category::Detections, payload, Some(passage));
         }
     }
 
@@ -875,6 +922,7 @@ impl Push {
         payload: PushPayload,
         house_only: bool,
         except: Vec<String>,
+        passage: episode::Passage,
     ) {
         {
             let stored = lock(&self.stored);
@@ -894,6 +942,7 @@ impl Push {
             owner: None,
             except,
             category: Some(Category::Detections),
+            passage: Some(passage),
             payload,
         });
     }
@@ -1086,6 +1135,11 @@ impl Push {
                     (None, Some(c)) => c.wanted_by(&s.categories),
                     (None, None) => false,
                 })
+                .filter(|s| {
+                    job.passage
+                        .as_ref()
+                        .is_none_or(|p| lock(&self.episodes).wants(&s.id, p))
+                })
                 .cloned()
                 .collect()
         };
@@ -1101,6 +1155,13 @@ impl Push {
             .iter()
             .map(|s| (s.id.clone(), self.deliver(s, &plaintext, urgency, ttl)))
             .collect();
+        // Seul un envoi réussi compte : après un échec, le passage suivant prévient.
+        if let Some(passage) = &job.passage {
+            let mut episodes = lock(&self.episodes);
+            for (id, _) in results.iter().filter(|(_, r)| matches!(r, Delivery::Sent)) {
+                episodes.sent(id, passage);
+            }
+        }
         let now = now_unix();
         let _ = self.update_stored(|stored| {
             for (id, result) in &results {

@@ -1130,7 +1130,10 @@ fn recognition_off_means_no_delay_at_all() {
             ..Settings::default()
         })
         .unwrap();
-    let again = f.event(2);
+    // Bien après le premier : un autre événement, donc un autre message.
+    let mut again = f.event(2);
+    again.start = saved.end + 1000.0;
+    again.end = again.start + 10.0;
     let again = f
         .hub
         .detection()

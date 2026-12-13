@@ -183,7 +183,9 @@ impl WireEvent {
                 ok: *ok,
                 detail: clean(detail),
             }),
-            Event::Notification { title, message, at } => WireEvent::Notification {
+            Event::Notification {
+                title, message, at, ..
+            } => WireEvent::Notification {
                 title: title.clone(),
                 message: message.clone(),
                 at: *at,
@@ -256,9 +258,12 @@ impl WireEvent {
             }
             WireEvent::ModeChanged { mode, source } => Event::HomeModeChanged { mode, source },
             WireEvent::Notice { text } => Event::Info(text),
-            WireEvent::Notification { title, message, at } => {
-                Event::Notification { title, message, at }
-            }
+            WireEvent::Notification { title, message, at } => Event::Notification {
+                title,
+                message,
+                at,
+                passage: None,
+            },
             WireEvent::PlanChanged { .. }
             | WireEvent::RulesChanged { .. }
             | WireEvent::CamerasChanged { .. }

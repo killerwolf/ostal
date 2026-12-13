@@ -125,6 +125,8 @@ pub struct Firing {
     /// D'où vient le changement de mode (règle « Quand le mode devient… ») : `{source}`. Vide
     /// pour les autres déclencheurs.
     pub source: String,
+    /// Le passage détecté qui a déclenché la règle (`None` : autre déclencheur, ou essai).
+    pub passage: Option<Box<protocol::wire::DetectionEventView>>,
 }
 
 #[derive(Default)]
@@ -366,6 +368,10 @@ impl Engine {
                     class.lower().to_string(),
                 )
             })
+            .map(|f| Firing {
+                passage: Some(Box::new(event.clone())),
+                ..f
+            })
             .collect()
     }
 
@@ -443,6 +449,7 @@ impl Engine {
             niveau: String::new(),
             who: String::new(),
             source: String::new(),
+            passage: None,
         })
     }
 
@@ -805,6 +812,7 @@ async fn run(
                     title: render(title, &firing),
                     message: render(message, &firing),
                     at: now_unix(),
+                    passage: firing.passage.clone(),
                 });
                 Ok("notification transmise aux clients connectés".to_string())
             }
@@ -939,7 +947,7 @@ pub fn spawn(
                     Some(EngineCommand::Test(id)) => engine
                         .rule(id)
                         .cloned()
-                        .map(|rule| Firing { rule, device: "test".into(), value: "test".into(), time: Clock::local().hhmm(), description: "Une personne se tient devant la porte.".into(), niveau: "suspect".into(), who: "Anna".into(), source: "test".into() })
+                        .map(|rule| Firing { rule, device: "test".into(), value: "test".into(), time: Clock::local().hhmm(), description: "Une personne se tient devant la porte.".into(), niveau: "suspect".into(), who: "Anna".into(), source: "test".into(), passage: None })
                         .into_iter()
                         .collect(),
                     None => break,
@@ -1313,6 +1321,7 @@ mod tests {
             niveau: "normal".into(),
             who: "Anna".into(),
             source: "raccourci iPhone".into(),
+            passage: None,
         };
         assert_eq!(
             render("{appareil} {valeur} à {heure} ({regle})", &f),
@@ -1674,6 +1683,7 @@ mod tests {
             niveau: String::new(),
             who: String::new(),
             source: String::new(),
+            passage: None,
         };
         run(
             firing,
@@ -1963,6 +1973,7 @@ mod tests {
             niveau: String::new(),
             who: String::new(),
             source: String::new(),
+            passage: None,
         };
         run(
             firing,

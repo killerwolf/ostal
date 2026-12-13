@@ -244,10 +244,13 @@ pub enum Event {
     },
     /// Une action « Notifier » d'une règle : à transmettre aux clients connectés
     /// (le serveur n'a pas d'écran, une notification locale ne servirait à rien).
+    /// `passage` : le passage détecté qui a déclenché la règle (le push regroupe les messages d'une
+    /// même caméra) ; `None` pour les autres déclencheurs.
     Notification {
         title: String,
         message: String,
         at: f64,
+        passage: Option<Box<crate::wire::DetectionEventView>>,
     },
     /// Le mode global de la maison a changé (le client le met à son journal, avec sa source si
     /// le serveur la donne).
