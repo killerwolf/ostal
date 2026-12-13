@@ -1144,6 +1144,87 @@ mod tests {
         assert_eq!(reopened.phone_of("adam").as_deref(), Some(NAS));
     }
 
+    const SAM_MAC: &str = "02:00:5E:00:53:01";
+    const LEA_MAC: &str = "02:00:5E:00:53:02";
+    const OTHER_MAC: &str = "02:00:5E:00:53:99";
+
+    fn active(r: &Rig, id: &str) -> bool {
+        r.hub
+            .wifi()
+            .sightings()
+            .iter()
+            .any(|(user, s)| user == id && s.active_since.is_some())
+    }
+
+    /// La box renomme le téléphone de Sam (« host-003 ») : son adresse le retrouve.
+    #[test]
+    fn a_phone_renamed_by_the_box_is_followed_by_its_mac_address() {
+        let r = rig("wifi-mac");
+        r.fake.set_macs(&[(SAM, SAM_MAC), (LEA, LEA_MAC)]);
+        r.poll(0.0);
+        r.fake
+            .set_macs(&[("host-003", SAM_MAC), (LEA, LEA_MAC), (NAS, OTHER_MAC)]);
+        r.poll(120.0);
+        assert!(active(&r, "sam"));
+        assert_eq!(r.hub.wifi().phone_of("sam").as_deref(), Some("host-003"));
+        assert!(r.hub.wifi().is_seen("host-003"));
+        assert!(!r
+            .hub
+            .wifi()
+            .free_hosts(false)
+            .contains(&"host-003".to_string()));
+        // Retenu après un redémarrage, et jamais montré par `Debug`.
+        let reopened = Wifi::open(&r.dir.join("serveur"), vec![Arc::new(r.fake.clone())]);
+        assert_eq!(reopened.phones(), r.hub.wifi().phones());
+        let shown = format!("{:?}", reopened.phones()).to_lowercase();
+        assert!(!shown.contains("02:00:5e"), "{shown}");
+        // Le nom inventé passe à un autre appareil : ce n'est pas Sam.
+        r.fake.set_macs(&[("host-003", OTHER_MAC), (LEA, LEA_MAC)]);
+        r.poll(240.0);
+        assert!(!active(&r, "sam"));
+        assert!(active(&r, "lea"));
+    }
+
+    /// Adresse en « Renouvellement » : tant que le téléphone garde son nom, il reste reconnu, et
+    /// l'adresse d'un autre appareil du même nom ne remplace pas la sienne.
+    #[test]
+    fn a_phone_that_keeps_its_name_is_seen_even_with_another_mac_address() {
+        let r = rig("wifi-mac-rotating");
+        r.fake.set_macs(&[(SAM, SAM_MAC), (LEA, LEA_MAC)]);
+        r.poll(0.0);
+        let before = r.hub.wifi().phones();
+        r.fake.set_macs(&[(SAM, OTHER_MAC), (LEA, LEA_MAC)]);
+        r.poll(120.0);
+        assert!(active(&r, "sam"));
+        assert_eq!(r.hub.wifi().phones(), before);
+        // Choisi de nouveau : la nouvelle adresse est apprise, et le suit.
+        r.hub
+            .wifi_assign("sam", Some(SAM), true, &Who::default(), "Sam")
+            .unwrap();
+        r.fake.set_macs(&[("host-007", OTHER_MAC), (LEA, LEA_MAC)]);
+        r.poll(240.0);
+        assert!(active(&r, "sam"));
+    }
+
+    /// Choisi sous un nom inventé par la box, avant que l'adresse soit connue (fichier d'une version
+    /// précédente) : l'adresse s'apprend au premier relevé.
+    #[test]
+    fn a_phone_chosen_before_mac_addresses_were_kept_learns_its_own() {
+        let r = rig("wifi-mac-old");
+        assert!(r.hub.wifi().phones().iter().all(|p| p.mac.is_none()));
+        r.fake.set(&[("host-003", true), (LEA, true)]);
+        r.poll(0.0);
+        r.hub
+            .wifi_assign("sam", Some("host-003"), false, &Who::server_app(), "Sam")
+            .unwrap();
+        r.fake.set_macs(&[("host-003", SAM_MAC), (LEA, LEA_MAC)]);
+        r.poll(120.0);
+        r.fake.set_macs(&[(SAM, SAM_MAC), (LEA, LEA_MAC)]);
+        r.poll(240.0);
+        assert!(active(&r, "sam"));
+        assert_eq!(r.hub.wifi().phone_of("sam").as_deref(), Some(SAM));
+    }
+
     #[test]
     fn changing_or_removing_a_phone_forgets_what_the_wifi_said_of_its_owner() {
         let r = rig("wifi-forget");
@@ -1184,7 +1265,7 @@ mod tests {
                 0o600
             );
         }
-        // Les téléphones : seulement des noms, jamais une adresse.
+        // Les téléphones : leur nom (et leur adresse MAC quand la box la dit), jamais un secret.
         let phones = std::fs::read_to_string(r.dir.join("serveur/telephones.json")).unwrap();
         assert!(phones.contains(SAM));
         assert!(!phones.contains("mot-de-passe"));

@@ -183,6 +183,7 @@ fn a_subscribed_device_gets_encrypted_clean_notifications_and_can_be_revoked() {
                 rig.camera.port
             ),
             at: 0.0,
+            passage: None,
         });
         fake.wait_for(2);
         let message = fake.message(1);
@@ -203,6 +204,7 @@ fn a_subscribed_device_gets_encrypted_clean_notifications_and_can_be_revoked() {
             title: "x".into(),
             message: "y".into(),
             at: 0.0,
+            passage: None,
         });
         // Réactivée ; le service répond 410 : l'abonnement est oublié.
         send(&client, "PUT", &format!("/api/push/subscriptions/{id}"), &token, json!({
@@ -214,6 +216,7 @@ fn a_subscribed_device_gets_encrypted_clean_notifications_and_can_be_revoked() {
             title: "Porte".into(),
             message: "Ouverte".into(),
             at: 0.0,
+            passage: None,
         });
         fake.wait_for(3);
         assert_eq!(fake.message(2)["title"], "Porte", "le message décoché n'est pas parti");

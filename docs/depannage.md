@@ -1,6 +1,6 @@
 # Dépannage
 
-[← Retour au README](../README.md)
+[← Retour au README](../README.md) · [Problèmes connus et contournements](problemes-connus.md)
 
 ## L'application affiche « DÉCONNECTÉ »
 

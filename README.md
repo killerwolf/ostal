@@ -291,7 +291,8 @@ des mesures y est gardé **7 jours**.
 | [Données et confidentialité](docs/donnees.md) | fichiers, historique, rétention, changer de Mac, remise à zéro |
 | [Agents d'IA](docs/agents-ia.md) | serveur MCP intégré, **éteint par défaut** (Claude Code, Cursor) : lecture, commandes (prises, lampes, volets, pièces) et mode, **avec l'accord d'une personne pour ce qui est sensible** ; jetons, interrupteur, ce qui est lu, ce qui ne l'est jamais |
 | [Accès à distance](docs/acces-distant.md) | Tailscale, adresses multiples, certificats, flux caméra |
-| [Dépannage](docs/depannage.md) | problèmes connus, diagnostic réseau |
+| [Dépannage](docs/depannage.md) | diagnostic réseau, journaux |
+| [Problèmes connus](docs/problemes-connus.md) | présence, appareils Matter : causes et contournements |
 | [Architecture](docs/architecture.md) | choix techniques, fonctionnement interne |
 | [Contribuer](CONTRIBUTING.md) | compiler, tester, proposer une modification |
 

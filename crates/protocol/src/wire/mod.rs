@@ -231,6 +231,7 @@ mod tests {
                 title: "t".into(),
                 message: "m".into(),
                 at: 2.0,
+                passage: None,
             },
         ];
         for event in events {

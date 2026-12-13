@@ -740,15 +740,20 @@ fn a_gone_subscription_is_forgotten_and_busy_services_get_one_retry() {
     assert!(push.status().subscriptions.is_empty());
 }
 
+/// Un passage, loin dans le temps de ceux des autres identifiants : chacun est un événement à part
+/// (le regroupement a ses propres tests, voir [`passage_at`]).
 fn event(id: &str, description: Option<&str>) -> DetectionEventView {
+    let (at, n) = id.split_once('-').unwrap();
+    let rank = at.parse::<u64>().unwrap() % 1000 * 10 + n.parse::<u64>().unwrap();
+    let start = 1_800_000_000.0 + rank as f64 * 1000.0;
     DetectionEventView {
         id: id.into(),
         camera_id: 0xFFFF_FFFE_0000_0001,
         camera_name: "Entrée".into(),
         classes: vec![DetectedClass::Personne],
         score: 0.9,
-        start: 1_800_000_000.0,
-        end: 1_800_000_010.0,
+        start,
+        end: start + 10.0,
         has_clip: true,
         clip_s: 12.0,
         in_progress: false,
@@ -1192,7 +1197,7 @@ fn a_recognised_person_does_not_notify_at_home_but_does_when_away_with_the_name(
     closed_in(&push, &both, HomeMode::Present);
     assert_eq!(fake.count(), 5);
     // Aucun visage exploitable : comme aujourd'hui (titre des classes).
-    closed_in(&push, &passage_with("1800000006-1", &[]), HomeMode::Present);
+    closed_in(&push, &passage_with("1800000013-1", &[]), HomeMode::Present);
     assert_eq!(fake.count(), 6);
     assert_eq!(fake.last().title, "Personne · Entrée");
 }
@@ -1504,4 +1509,121 @@ fn a_contact_who_does_not_count_as_house_still_notifies_at_home() {
     ask_in(&push, &event, HomeMode::Present);
     assert_eq!(fake.count(), 2);
     assert_eq!(fake.to(APPLE)[0].title, "Personne · Marie · Entrée");
+}
+
+// ---------------------------------------------------------------------------
+// Un seul message par événement et par caméra
+// ---------------------------------------------------------------------------
+
+const ENTRY: u64 = 0xFFFF_FFFE_0000_0001;
+const BEDROOM: u64 = 0xFFFF_FFFE_0000_0002;
+
+/// Un passage de 20 s devant `camera`, `at` secondes après le début de l'essai.
+fn passage_at(camera: u64, at: f64) -> DetectionEventView {
+    let mut e = event("1800000000-0", None);
+    e.id = format!("{}-{camera}", 1_800_000_000 + at as u64);
+    e.camera_id = camera;
+    e.start = 1_800_000_000.0 + at;
+    e.end = e.start + 20.0;
+    e
+}
+
+fn rule_in(push: &Arc<Push>, event: &DetectionEventView, mode: HomeMode) {
+    push.notify_rule(rule_message(), Some(event), mode);
+    push.run_pending();
+}
+
+#[test]
+fn passages_that_follow_each_other_on_a_camera_make_one_message() {
+    let (push, fake, _dir) = rig("episode");
+    push.subscribe(request(APPLE), "").unwrap();
+    // Ce qui est arrivé le 13/12 : la règle à chaque début, la détection à chaque fin.
+    for n in 0..14 {
+        let e = passage_at(BEDROOM, n as f64 * 55.0);
+        rule_in(&push, &e, HomeMode::Absent);
+        closed_in(&push, &e, HomeMode::Absent);
+    }
+    assert_eq!(fake.count(), 1);
+    // Une autre caméra prévient tout de suite, une fois.
+    let other = passage_at(ENTRY, 14.0 * 55.0);
+    closed_in(&push, &other, HomeMode::Absent);
+    assert_eq!(fake.count(), 2);
+    rule_in(&push, &passage_at(ENTRY, 900.0), HomeMode::Absent);
+    assert_eq!(fake.count(), 2);
+    // Le calme se compte depuis la fin du dernier passage (13 x 55 + 20 s), pas du message.
+    closed_in(&push, &passage_at(BEDROOM, 735.0 + 599.0), HomeMode::Absent);
+    assert_eq!(fake.count(), 2);
+    let end = 735.0 + 599.0 + 20.0;
+    closed_in(&push, &passage_at(BEDROOM, end + 600.0), HomeMode::Absent);
+    assert_eq!(fake.count(), 3);
+}
+
+#[test]
+fn something_worse_or_another_mode_is_announced_during_the_same_event() {
+    let (push, fake, _dir) = rig("episode-worse");
+    push.subscribe(request(APPLE), "").unwrap();
+    let mut n = 0.0;
+    let mut next = || {
+        n += 30.0;
+        passage_at(ENTRY, n)
+    };
+    // Un chat, puis une personne.
+    let mut cat = next();
+    cat.classes = vec![DetectedClass::Chat];
+    closed_in(&push, &cat, HomeMode::Absent);
+    assert_eq!(fake.count(), 1);
+    closed_in(&push, &next(), HomeMode::Absent);
+    assert_eq!(fake.count(), 2);
+    // Le niveau de menace monte : une fois par niveau.
+    for (niveau, sent) in [(0, 2), (1, 3), (1, 3), (2, 4), (1, 4)] {
+        let mut e = next();
+        e.niveau = Some(niveau);
+        closed_in(&push, &e, HomeMode::Absent);
+        assert_eq!(fake.count(), sent, "niveau {niveau}");
+    }
+    // Le mode change : ce qui a été dit avant ne couvre plus rien.
+    closed_in(&push, &next(), HomeMode::Nuit);
+    assert_eq!(fake.count(), 5);
+}
+
+#[test]
+fn an_unknown_face_is_announced_after_a_known_one() {
+    let (push, fake, _dir) = rig("episode-faces");
+    push.subscribe(request(APPLE), "").unwrap();
+    let with = |at: f64, faces: &[Option<&str>]| DetectionEventView {
+        faces: passage_with("1800000000-0", faces).faces,
+        ..passage_at(ENTRY, at)
+    };
+    closed_in(&push, &with(0.0, &[Some("anna")]), HomeMode::Absent);
+    closed_in(&push, &with(30.0, &[Some("anna")]), HomeMode::Absent);
+    closed_in(&push, &with(60.0, &[]), HomeMode::Absent);
+    assert_eq!(fake.count(), 1);
+    closed_in(&push, &with(90.0, &[None]), HomeMode::Absent);
+    assert_eq!(fake.count(), 2);
+    closed_in(&push, &with(120.0, &[None]), HomeMode::Absent);
+    assert_eq!(fake.count(), 2);
+}
+
+#[test]
+fn each_device_has_its_own_events_and_a_failed_message_does_not_count() {
+    let (push, fake, _dir) = two_phones("episode-devices");
+    // Anna reçoit la question, Hamdi l'alerte ; la suite du même événement ne dit plus rien.
+    let mut first = passage_at(ENTRY, 0.0);
+    first.faces = passage_with("1800000000-0", &[Some("anna")]).faces;
+    ask_in(&push, &first, HomeMode::Absent);
+    ask_in(&push, &passage_at(ENTRY, 60.0), HomeMode::Absent);
+    assert_eq!((fake.to(APPLE).len(), fake.to(GOOGLE).len()), (1, 1));
+
+    let (push, fake, _dir) = rig("episode-failed");
+    push.subscribe(request(APPLE), "").unwrap();
+    fake.replies.lock().unwrap().push_back(Err(false));
+    closed_in(&push, &passage_at(ENTRY, 0.0), HomeMode::Absent);
+    let tried = fake.count();
+    closed_in(&push, &passage_at(ENTRY, 60.0), HomeMode::Absent);
+    assert_eq!(fake.count(), tried + 1, "le passage suivant prévient");
+    // Une règle sans passage (porte, pile…) part toujours.
+    push.notify_rule(rule_message(), None, HomeMode::Absent);
+    push.notify_rule(rule_message(), None, HomeMode::Absent);
+    push.run_pending();
+    assert_eq!(fake.count(), tried + 3);
 }

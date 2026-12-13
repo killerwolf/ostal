@@ -268,6 +268,14 @@ fn a_command_has_a_visible_effect_in_the_events() {
             } if node_id == PLUG && value == 0.0 => Some(()),
             _ => None,
         },
+        // Machine lente : le client a pris du retard, l'effet est dans l'état complet renvoyé.
+        Event::Snapshot(state) => state
+            .devices
+            .iter()
+            .filter(|d| d.device.node_id == PLUG)
+            .flat_map(|d| &d.latest)
+            .any(|r| r.metric == Metric::OnOff && r.value == 0.0)
+            .then_some(()),
         _ => None,
     });
 

@@ -582,10 +582,15 @@ impl Hub {
             (retained, name)
         };
         // Notifications web push (ticket n° 17) : rien n'est envoyé ici, tout passe par la file.
-        if let Event::Notification { title, message, .. } = event {
+        if let Event::Notification {
+            title,
+            message,
+            passage,
+            ..
+        } = event
+        {
             let clean = self.push_cleaner();
-            self.push.notify(
-                crate::push::Category::Rules,
+            self.push.notify_rule(
                 crate::push::content::payload(
                     &clean,
                     title,
@@ -593,6 +598,8 @@ impl Hub {
                     crate::push::content::HOME_URL.into(),
                     None,
                 ),
+                passage.as_deref(),
+                self.mode(),
             );
         } else if crate::push::concerns(event)
             && !(internal && matches!(event, Event::NodeRemoved(_)))

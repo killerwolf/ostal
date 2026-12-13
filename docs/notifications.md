@@ -33,11 +33,19 @@ Chaque appareil choisit ses catégories (toutes cochées au départ) :
 | Catégorie | Quand | Texte |
 |---|---|---|
 | **Règles « Notifier »** | une règle d'automatisation exécute « Notifier » | le titre et le message de la règle (variables remplacées) |
-| **Détections caméra** | un passage détecté sur une caméra en **Surveillance** ([Détection](detection.md)) : **un seul message par passage**, à sa fin ; si une [description](descriptions.md) est attendue, avec elle (45 s au plus après la fin) | « Personne · Entrée » ; la description et le niveau de menace, ou « Passage détecté à 14:05. » ; le toucher ouvre la fiche de l'événement |
+| **Détections caméra** | un passage détecté sur une caméra en **Surveillance** ([Détection](detection.md)) : **un seul message par événement** (voir plus bas), à la fin du passage ; si une [description](descriptions.md) est attendue, avec elle (45 s au plus après la fin) | « Personne · Entrée » ; la description et le niveau de menace, ou « Passage détecté à 14:05. » ; le toucher ouvre la fiche de l'événement |
 | **Pile faible** | une pile passe sous **15 %** ; un seul message, jusqu'à ce qu'elle remonte à 20 % ou plus (retenu même après un redémarrage du serveur). Un appareil qui ne donne pas de pourcentage : son signal « pile faible » (un message, jusqu'à ce qu'il redevienne correct). Dès qu'un pourcentage a été lu, c'est lui qui fait foi | « Capteur salon : pile à 12 %. » |
 | **Appareil injoignable** | un appareil ne répond plus depuis **10 minutes** ; un message par panne | « Prise du four ne répond plus depuis 10 minutes. » |
 | **Demandes d'un agent d'IA à valider** | un [agent d'IA](agents-ia.md#les-confirmations-e3) demande une action sensible (changer le mode, commander un appareil sensible…) ; **seulement les appareils de la personne à qui appartient l'agent**, jamais ceux des autres ; urgence haute, valable 5 minutes (la durée de la demande) | « Demande à valider : « Claude Code » attend votre accord dans l'app Ostal. » **Rien de plus** : ni le mode demandé, ni l'appareil, car le texte s'affiche sur l'écran verrouillé et « Vacances » dit que la maison est vide. Le toucher ouvre l'accueil, où la carte « Demandes à valider » attend |
 
+- **Un seul message par événement et par caméra** : tant que les passages s'enchaînent devant une même
+  caméra, chaque appareil n'est prévenu qu'**une fois**, détection et règles « Notifier » déclenchées par
+  cette caméra réunies. Un nouveau message part : pour une **autre caméra** (tout de suite) ; après
+  **10 minutes de calme** devant la caméra ; si le **mode de la maison** a changé ; si le **niveau de
+  menace** monte ; si une **personne** apparaît alors que le message ne parlait que d'un animal ou d'un
+  véhicule ; si un **visage inconnu** apparaît alors qu'il ne nommait que des gens reconnus. Devant une
+  caméra où ça bouge sans arrêt, il n'y a donc pas de rappel. Tous les passages restent enregistrés dans
+  l'app. La question « Est-ce bien vous ? » part toujours et compte comme le message de l'événement.
 - **Reconnaissance des visages** ([détails](reconnaissance-visages.md#alertes-et-notifications)) : quand elle
   est allumée sur le Mac, le message d'un passage attend ses résultats, **5 secondes au plus** après la fin du
   passage (rien ne change, aucun retard, si elle est éteinte ou sans moteur). Puis : en **Présent** et **Nuit**,

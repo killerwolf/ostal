@@ -107,6 +107,8 @@ ce que fait l'import d'une sauvegarde de la v0.2.1 pour ses brouillons (voir
   première détection), ou, pour une règle qui suit une classe précise, quand cette classe **apparaît**
   en cours de passage (une personne sort de la voiture, le maître suit le chien). L'anti-rafale
   s'applique en plus. Sans case cochée, n'importe quelle classe compte (une fois, à l'ouverture).
+  Sur les téléphones, les messages « Notifier » de ces règles sont regroupés avec ceux de la caméra
+  (voir [Notifications](notifications.md#ce-que-lon-reçoit)) ; les autres actions ne changent pas.
 - **Changements uniquement** : au démarrage ou à la reconnexion, la première valeur connue
   d'un appareil ne déclenche rien, pas plus que les mesures relues de l'historique.
 - **Commandes** : une prise, une lampe ou un volet ne peut être commandé que si l'appareil
