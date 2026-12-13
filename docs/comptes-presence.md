@@ -41,8 +41,14 @@ n'est modifié, la box reste lue comme avant et le journal dit pourquoi.
   vérification TLS n'est désactivée que pour cette adresse ou une adresse IP privée (RFC 1918,
   `fe80::/10`, `fd00::/8`) ; toute autre adresse https garde la vérification. Le `curl` du
   système, environnement vide, mot de passe par l'entrée standard (jamais en argument).
-- Seuls le nom (`hostname`) et l'état (`active`) sont gardés : jamais l'adresse MAC ni l'IP. Un
-  téléphone se reconnaît à son nom (insensible à la casse), pas à son adresse MAC (privée par réseau).
+- Sont lus le nom (`hostname`), l'état (`active`) et l'adresse MAC des appareils connectés : jamais l'IP.
+- Un téléphone choisi se reconnaît d'abord à son **adresse MAC**, apprise la première fois qu'on le voit,
+  sinon à son nom (insensible à la casse). Si la box le renomme, il reste reconnu et Ostal retient son
+  nouveau nom. Un nom inventé par la box (`host-003`) ne suffit plus dès que l'adresse est connue : il peut
+  passer à un autre appareil. L'adresse apprise n'est remplacée que si l'on choisit de nouveau le téléphone.
+  Elle reste dans `serveur/telephones.json` : ni affichée, ni journalisée, ni exportée.
+- Pour que cela marche, l'iPhone doit garder une adresse **fixe** sur ce Wi-Fi (voir
+  [Problèmes connus](problemes-connus.md)).
 - Le mot de passe est dans `serveur/extensions.json` (0600, extension Bbox) : jamais affiché,
   journalisé ni exporté.
 - **Box injoignable, mot de passe refusé, ou liste sans aucun appareil actif : rien n'est conclu**, le

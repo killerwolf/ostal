@@ -3,8 +3,34 @@
 //! Freebox s'ajouteront en implémentant [`BoxConnector`] dans leur extension (et en s'inscrivant
 //! dans `Extensions::box_connectors`), sans toucher au cœur (`wifi/mod.rs`, `hub/wifi.rs`).
 //!
-//! Le cœur ne connaît que des **noms** d'appareils (« iPhone-de-Sam ») et leur état : jamais
-//! d'adresse MAC ni d'IP, même si une box les annonce.
+//! Le cœur connaît le **nom** des appareils (« iPhone-de-Sam »), leur état et leur adresse MAC ([`Mac`]),
+//! qui sert seulement à reconnaître un téléphone déjà choisi quand la box change son nom : elle n'est
+//! ni affichée, ni journalisée, ni exportée. Jamais d'IP, même si une box les annonce.
+
+use serde::{Deserialize, Serialize};
+
+/// L'adresse MAC d'un appareil, en minuscules avec des « : ». `Debug` ne la montre jamais.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mac(String);
+
+impl Mac {
+    /// `None` : ce n'est pas l'adresse d'un appareil (forme inattendue, que des 0 ou que des F).
+    pub fn parse(text: &str) -> Option<Self> {
+        let parts: Vec<&str> = text.trim().split([':', '-']).collect();
+        let valid = parts.len() == 6
+            && parts
+                .iter()
+                .all(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_hexdigit()));
+        let mac = parts.join(":").to_ascii_lowercase();
+        (valid && mac != "00:00:00:00:00:00" && mac != "ff:ff:ff:ff:ff:ff").then_some(Self(mac))
+    }
+}
+
+impl std::fmt::Debug for Mac {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<mac>")
+    }
+}
 
 /// Un appareil vu par la box.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,6 +39,27 @@ pub struct Host {
     pub name: String,
     /// Connecté en ce moment.
     pub active: bool,
+    /// Les adresses MAC **connectées en ce moment** sous ce nom (plusieurs : Wi-Fi et Ethernet, ou
+    /// deux appareils du même nom). Vide si la box ne les dit pas.
+    pub macs: Vec<Mac>,
+}
+
+impl Host {
+    /// L'adresse de l'appareil, s'il n'y en a qu'une sous ce nom.
+    pub fn only_mac(&self) -> Option<&Mac> {
+        match self.macs.as_slice() {
+            [mac] => Some(mac),
+            _ => None,
+        }
+    }
+}
+
+/// Un nom que la box a inventé pour un appareil qui n'en donne pas (« host-003 ») : il ne désigne
+/// personne, et peut passer à un autre appareil.
+pub fn is_generic_name(name: &str) -> bool {
+    name.to_ascii_lowercase()
+        .strip_prefix("host-")
+        .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// Pourquoi la box n'a pas répondu comme il faut. Dans tous les cas, **rien n'est conclu** : le
@@ -121,6 +168,19 @@ pub mod testing {
                 .map(|(n, a)| Host {
                     name: n.to_string(),
                     active: *a,
+                    macs: Vec::new(),
+                })
+                .collect()));
+        }
+
+        /// Des appareils connectés, avec leur adresse MAC.
+        pub fn set_macs(&self, hosts: &[(&str, &str)]) {
+            *self.answer.lock().unwrap() = Some(Ok(hosts
+                .iter()
+                .map(|(n, mac)| Host {
+                    name: n.to_string(),
+                    active: true,
+                    macs: vec![Mac::parse(mac).unwrap()],
                 })
                 .collect()));
         }
@@ -187,6 +247,30 @@ mod tests {
         }
         for no in ["MacBook-Pro", "LG-webOS-TV", "ESP_3F2A10", "Bbox-4K", "PS5"] {
             assert!(!looks_like_phone(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn mac_addresses_are_normalised_and_never_shown() {
+        let mac = Mac::parse("02:00:5E:00:53:0a").unwrap();
+        assert_eq!(Some(&mac), Mac::parse("02-00-5e-00-53-0A").as_ref());
+        assert_eq!(format!("{mac:?}"), "<mac>");
+        for bad in [
+            "",
+            "02:00:5e:00:53",
+            "00:00:00:00:00:00",
+            "FF:FF:FF:FF:FF:FF",
+            "zz:00:5e:00:53:0a",
+        ] {
+            assert!(Mac::parse(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn names_given_by_the_box_are_generic() {
+        assert!(is_generic_name("host-003") && is_generic_name("HOST-12"));
+        for no in ["host-", "host-de-sam", "iPhone", "iPhone-de-Sam"] {
+            assert!(!is_generic_name(no), "{no}");
         }
     }
 

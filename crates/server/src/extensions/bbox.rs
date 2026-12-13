@@ -7,7 +7,7 @@
 //! La forme de l'API vient du prototype `presence-wifi` : `POST /api/v1/login` (formulaire
 //! `password=…&remember=0`, cookie de session), puis `GET /api/v1/hosts` →
 //! `[{"hosts":{"list":[{hostname, ipaddress, macaddress, active (1/0), lastseen, …}]}}]`. Seuls le
-//! nom (`hostname`), l'état (`active`) et `lastseen` sont gardés : jamais l'adresse MAC ni l'IP.
+//! nom (`hostname`), l'état (`active`) et l'adresse MAC des appareils connectés sont lus : jamais l'IP.
 //!
 //! Même chemin réseau que les notifications et les descriptions : le `curl` du système, un
 //! environnement vide, sans proxy. L'adresse et le mot de passe passent par l'entrée standard
@@ -26,7 +26,7 @@ use serde_json::{json, Value};
 use super::{Changes, Descriptor, Extension, SecretField, Settings};
 use crate::curl::Reply;
 use crate::descriptions::api::quoted;
-use crate::wifi::connector::clean_name;
+use crate::wifi::connector::{clean_name, Mac};
 pub use crate::wifi::connector::{BoxConnector, BoxError, Host};
 
 /// L'adresse de la Bbox, résolue en local par la box elle-même.
@@ -209,13 +209,25 @@ pub fn parse_hosts(body: &[u8]) -> Option<Vec<Host>> {
             Some(Value::Bool(b)) => *b,
             _ => false,
         };
+        let mac = item
+            .get("macaddress")
+            .and_then(Value::as_str)
+            .filter(|_| active)
+            .and_then(Mac::parse);
         // Un même nom vu deux fois (Wi-Fi et Ethernet) : actif si l'un des deux l'est.
         match hosts
             .iter_mut()
             .find(|h| h.name.eq_ignore_ascii_case(&name))
         {
-            Some(h) => h.active |= active,
-            None => hosts.push(Host { name, active }),
+            Some(h) => {
+                h.active |= active;
+                h.macs.extend(mac.filter(|m| !h.macs.contains(m)));
+            }
+            None => hosts.push(Host {
+                name,
+                active,
+                macs: mac.into_iter().collect(),
+            }),
         }
     }
     Some(hosts)
@@ -234,8 +246,8 @@ Telecom : c'est la source de la présence (qui est à la maison).",
     disclosure: "Une fois activée, Ostal Server se connecte à votre Bbox, sur le réseau de la \
 maison (mabbox.bytel.fr ou l'adresse que vous donnez), avec son mot de passe d'administration, et \
 lit la liste des appareils connectés toutes les 2 minutes environ. Ostal ne modifie rien sur la box, \
-ne garde que les noms des appareils (jamais leur adresse MAC ni leur adresse IP) et rien ne sort \
-vers Internet. Désactivée, ou sans mot de passe, plus aucun appel ne part.",
+ne garde que le nom et l'adresse MAC des téléphones que vous choisissez (pour les reconnaître si la \
+box change leur nom), jamais leur adresse IP, et rien ne sort vers Internet. Désactivée, ou sans mot de passe, plus aucun appel ne part.",
     secrets: &[SecretField {
         key: PASSWORD,
         label: "Mot de passe d'administration de la Bbox",
@@ -536,6 +548,7 @@ impl BoxApi for DemoBox {
         let host = |name: &str, active: bool| Host {
             name: name.to_string(),
             active,
+            macs: Vec::new(),
         };
         Ok(vec![
             host("iPhone-de-Hamdi", true),
@@ -578,10 +591,12 @@ mod tests {
                 Host {
                     name: "iPhone-de-Sam".into(),
                     active: true,
+                    macs: Vec::new(),
                 },
                 Host {
                     name: "Galaxy-de-Lea".into(),
                     active: false,
+                    macs: Vec::new(),
                 },
             ])
         }
@@ -876,7 +891,7 @@ mod tests {
     }
 
     #[test]
-    fn the_box_list_keeps_names_and_state_only() {
+    fn the_box_list_keeps_names_state_and_connected_macs_only() {
         let body = br#"[{"hosts":{"list":[
             {"hostname":"iPhone-de-Sam","ipaddress":"192.168.1.20","macaddress":"AA:BB:CC:DD:EE:01","active":1,"lastseen":0,"link":"WiFi 5"},
             {"hostname":"Galaxy-de-Lea","ipaddress":"192.168.1.21","macaddress":"AA:BB:CC:DD:EE:02","active":0,"lastseen":900},
@@ -890,15 +905,18 @@ mod tests {
             vec![
                 Host {
                     name: "iPhone-de-Sam".into(),
-                    active: true
+                    active: true,
+                    macs: vec![Mac::parse("aa:bb:cc:dd:ee:01").unwrap()],
                 },
                 Host {
                     name: "Galaxy-de-Lea".into(),
-                    active: false
+                    active: false,
+                    macs: Vec::new(),
                 },
                 Host {
                     name: "Macmini".into(),
-                    active: true
+                    active: true,
+                    macs: Vec::new(),
                 },
             ]
         );

@@ -10,8 +10,8 @@
 //!   (**désactivé** par défaut) et le délai avant de compter un départ. Les anciennes versions y
 //!   gardaient aussi l'adresse et le mot de passe de la box : `migration.rs` les reprend dans
 //!   `extensions.json` au premier démarrage ;
-//! - `telephones.json` (0600) : quel compte a quel téléphone (le **nom** de l'appareil, jamais son
-//!   adresse MAC ni son IP).
+//! - `telephones.json` (0600) : quel compte a quel téléphone (le **nom** de l'appareil et son
+//!   adresse MAC, jamais affichée ni journalisée ; jamais son IP).
 //!
 //! Sûreté : sans extension de box activée, ou tant que la box ne répond pas ou refuse le mot de
 //! passe, rien n'est conclu : le mode de la maison est figé, et un mot de passe refusé n'est plus
@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::presence::Sighting;
 use crate::security::write_secret;
-use connector::{BoxConnector, BoxError, Host};
+use connector::{BoxConnector, BoxError, Host, Mac};
 
 pub const CONFIG_FILE: &str = "box.json";
 pub const PHONES_FILE: &str = "telephones.json";
@@ -138,6 +138,31 @@ pub struct PhoneLink {
     pub user_id: String,
     /// Le nom de l'appareil sur la box (« iPhone-de-Sam »).
     pub host: String,
+    /// Son adresse MAC, apprise quand on le voit sur le Wi-Fi (`None` : pas encore). Elle le
+    /// retrouve si la box change son nom ; jamais remplacée toute seule (une adresse qui change sans
+    /// arrêt, réglage « Renouvellement » de l'iPhone, ne vaut rien), seulement en le choisissant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac: Option<Mac>,
+}
+
+impl PhoneLink {
+    /// L'appareil de la liste qui est ce téléphone, s'il est connecté : par son adresse d'abord, sinon
+    /// par son nom. Un nom inventé par la box (« host-003 ») ne suffit plus dès que l'adresse est
+    /// connue : il peut être passé à un autre appareil.
+    fn find<'a>(&self, hosts: &'a [Host]) -> Option<&'a Host> {
+        let by_mac = self
+            .mac
+            .as_ref()
+            .and_then(|mac| hosts.iter().find(|h| h.active && h.macs.contains(mac)));
+        by_mac.or_else(|| {
+            hosts
+                .iter()
+                .find(|h| h.active && h.name.eq_ignore_ascii_case(&self.host))
+                .filter(|h| {
+                    self.mac.is_none() || h.macs.is_empty() || !connector::is_generic_name(&h.name)
+                })
+        })
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -168,7 +193,7 @@ struct Inner {
     /// Date du dernier relevé réussi, et de la dernière tentative.
     last_ok: Option<f64>,
     last_poll: Option<f64>,
-    /// Ce qu'on a vu de chaque téléphone relié (clé : nom en minuscules).
+    /// Ce qu'on a vu de chaque téléphone relié (clé : identifiant du compte).
     sightings: HashMap<String, Sighting>,
     /// Le connecteur (identifiant, génération) dont viennent `hosts` et `sightings` : s'il change
     /// (autre box, autre mot de passe, extension éteinte), on repart de zéro.
@@ -494,15 +519,16 @@ impl Wifi {
             Ok(hosts) if hosts.iter().any(|h| h.active) => {
                 st.link = Link::Ok;
                 st.last_ok = Some(now);
-                let phones: Vec<String> = st.phones.iter().map(|p| p.host.to_lowercase()).collect();
-                let seen: HashMap<String, bool> = hosts
+                let phones: Vec<(String, bool)> = st
+                    .phones
                     .iter()
-                    .map(|h| (h.name.to_lowercase(), h.active))
+                    .map(|p| (p.user_id.clone(), p.find(&hosts).is_some()))
                     .collect();
+                self.follow_phones(&mut st, &hosts);
                 st.hosts = hosts;
-                st.sightings.retain(|k, _| phones.contains(k));
-                for key in phones {
-                    let active = seen.get(&key).copied().unwrap_or(false);
+                st.sightings
+                    .retain(|k, _| phones.iter().any(|(id, _)| id == k));
+                for (key, active) in phones {
                     let s = st.sightings.entry(key).or_default();
                     if active {
                         s.active_since.get_or_insert(now);
@@ -537,6 +563,35 @@ impl Wifi {
         Observed::Frozen(failure)
     }
 
+    /// Retient l'adresse MAC des téléphones reliés qu'on voit, et le nouveau nom de ceux que la box a
+    /// renommés (reconnus par leur adresse).
+    fn follow_phones(&self, st: &mut Inner, hosts: &[Host]) {
+        let mut phones = st.phones.clone();
+        for i in 0..phones.len() {
+            let Some(host) = phones[i].find(hosts) else {
+                continue;
+            };
+            let taken = |mac: &Mac| phones.iter().any(|p| p.mac.as_ref() == Some(mac));
+            if phones[i].mac.is_none() {
+                phones[i].mac = host.only_mac().filter(|m| !taken(m)).cloned();
+            } else if !phones
+                .iter()
+                .any(|p| p.host.eq_ignore_ascii_case(&host.name))
+            {
+                log::info!(
+                    "présence Wi-Fi : la box a renommé un téléphone, reconnu par son adresse"
+                );
+                phones[i].host = host.name.clone();
+            }
+        }
+        if phones != st.phones {
+            if let Err(e) = self.save_phones(&phones) {
+                log::error!("téléphones non enregistrés : {e:#}");
+            }
+            st.phones = phones;
+        }
+    }
+
     /// Rend, pour chaque téléphone relié, ce qu'on en a vu (clé : identifiant du compte).
     pub fn sightings(&self) -> Vec<(String, Sighting)> {
         let st = self.lock();
@@ -545,10 +600,7 @@ impl Wifi {
             .map(|p| {
                 (
                     p.user_id.clone(),
-                    st.sightings
-                        .get(&p.host.to_lowercase())
-                        .copied()
-                        .unwrap_or_default(),
+                    st.sightings.get(&p.user_id).copied().unwrap_or_default(),
                 )
             })
             .collect()
@@ -625,6 +677,24 @@ impl Wifi {
                     .as_ref()
                     .is_some_and(|p| p.host.eq_ignore_ascii_case(&name))
                 {
+                    // Le même, choisi de nouveau : son adresse a pu changer, on la réapprend.
+                    let mac = st
+                        .hosts
+                        .iter()
+                        .find(|h| h.name.eq_ignore_ascii_case(&name))
+                        .and_then(Host::only_mac)
+                        .filter(|m| !phones.iter().any(|p| p.mac.as_ref() == Some(m)))
+                        .cloned();
+                    if mac.is_some() {
+                        for p in phones.iter_mut().filter(|p| p.user_id == user_id) {
+                            p.mac = mac.clone();
+                        }
+                        self.save_phones(&phones).map_err(|e| {
+                            log::error!("téléphones non enregistrés : {e:#}");
+                            AssignError::Storage
+                        })?;
+                        st.phones = phones;
+                    }
                     return Ok(false);
                 }
                 if phones.iter().any(|p| p.host.eq_ignore_ascii_case(&name)) {
@@ -635,12 +705,13 @@ impl Wifi {
                     .iter()
                     .find(|h| h.name.eq_ignore_ascii_case(&name))
                     .filter(|h| !phones_only || connector::looks_like_phone(&h.name))
-                    .map(|h| h.name.clone())
+                    .cloned()
                     .ok_or(AssignError::NotFree)?;
                 phones.retain(|p| p.user_id != user_id);
                 phones.push(PhoneLink {
                     user_id: user_id.to_string(),
-                    host: free,
+                    mac: free.only_mac().cloned(),
+                    host: free.name,
                 });
             }
         }
@@ -652,12 +723,7 @@ impl Wifi {
             AssignError::Storage
         })?;
         // Les relevés de l'ancien téléphone ne valent plus pour personne.
-        if let Some(old) = current {
-            let key = old.host.to_lowercase();
-            if !phones.iter().any(|p| p.host.to_lowercase() == key) {
-                st.sightings.remove(&key);
-            }
-        }
+        st.sightings.remove(user_id);
         st.phones = phones;
         Ok(true)
     }
