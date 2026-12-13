@@ -10,6 +10,8 @@ Les téléchargements de chaque version sont sur la
 
 ## [Unreleased]
 
+- **Appareils Matter : retour automatique après une coupure réseau** : après une coupure, un appareil peut changer d'adresse ; Ostal Server gardait l'ancienne en mémoire (jusqu'à 75 min) et la réessayait sans interroger le réseau, jusqu'à son redémarrage. Quand aucune adresse connue ne répond, il oublie maintenant ces adresses, relance sa recherche d'appareils (au plus une fois par minute) et essaie la nouvelle adresse ; dès qu'un appareil revient, les autres réessaient aussitôt au lieu d'attendre jusqu'à 2 min. Vérifié avec un réseau simulé, pas encore par une vraie coupure.
+
 - **Reconnaissance des visages : modèles livrés avec Ostal Server** ([doc](docs/reconnaissance-visages.md)) : YuNet (MIT) et SFace (Apache-2.0) sont dans l'application, vérifiés par empreinte SHA-256 ; plus rien à déposer à la main. La fonction reste **éteinte par défaut**. Dans Ostal Server, la section n'a plus de cadres dans le cadre, et son texte dit exactement ce qui sort du Mac : le nom reconnu, dans vos notifications et dans une règle qui emploie `{qui}`.
 
 - **Le numéro de RC est affiché partout** (demande d'Hamdi) : le serveur annonce sa version complète (« 2.1.0-rc.10 », et non plus « 2.1.0 »), donc **À propos** et l'infobulle de l'app de bureau la montrent pour le serveur relié ; **Ostal Server** l'écrit sous le titre de la page **Ce Mac** ; l'**app web** l'écrit au bas de **Réglages** (service worker en `v35`). Une version stable s'affiche sans suffixe.
