@@ -60,8 +60,8 @@ pub fn presence_text(declared: Option<&Declared>) -> String {
 pub struct Row {
     pub user_id: String,
     pub name: String,
-    /// Le nom du téléphone attribué.
-    pub phone: Option<String>,
+    /// Les noms de ses appareils (le même téléphone peut en avoir un par réseau Wi-Fi de la box).
+    pub phones: Vec<String>,
     pub state: String,
     /// Le téléphone est vu sur le Wi-Fi à l'instant.
     pub seen: bool,
@@ -85,13 +85,13 @@ pub fn snapshot(hub: &Hub, users: &[User]) -> Snapshot {
         .iter()
         .filter(|u| u.active)
         .map(|u| {
-            let phone = wifi.phone_of(&u.id);
+            let phones = wifi.phones_of(&u.id);
             Row {
                 user_id: u.id.clone(),
                 name: u.display_name.clone(),
                 state: presence_text(declared.iter().find(|d| d.user_id == u.id)),
-                seen: phone.as_deref().is_some_and(|p| wifi.is_seen(p)),
-                phone,
+                seen: phones.iter().any(|p| wifi.is_seen(p)),
+                phones,
             }
         })
         .collect();

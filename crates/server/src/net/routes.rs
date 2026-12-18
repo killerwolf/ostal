@@ -1072,6 +1072,13 @@ fn phones_view(state: &AppState, user_id: &str) -> protocol::presence::PhonesVie
             .display_name(user_id)
             .unwrap_or_default(),
         mine: state.hub.wifi().phone_of(user_id),
+        also: state
+            .hub
+            .wifi()
+            .phones_of(user_id)
+            .into_iter()
+            .skip(1)
+            .collect(),
         // Un membre ne voit que des noms de téléphones encore libres.
         free: state.hub.wifi().free_hosts(true),
     }
@@ -1102,9 +1109,10 @@ async fn refresh_phones(
     Ok(Json(phones_view(&state, &session.user_id)))
 }
 
-/// `PUT /api/wifi/phone` `{"phone": "nom" | null}` : la personne choisit son téléphone (ou le retire).
-/// Ne concerne que son propre compte. 404 : ce nom n'est pas dans les téléphones libres ; 409 : un
-/// autre compte l'a déjà.
+/// `PUT /api/wifi/phone` `{"phone": "nom" | null, "add": false}` : la personne choisit son téléphone
+/// (ou les retire tous). Avec `"add": true`, le téléphone s'ajoute aux siens (le même téléphone vu
+/// sur l'autre réseau Wi-Fi de la box). Ne concerne que son propre compte. 404 : ce nom n'est pas
+/// dans les téléphones libres ; 409 : un autre compte l'a déjà, ou elle en a déjà le maximum.
 async fn put_phone(
     State(state): State<AppState>,
     Ctx(who): Ctx,
@@ -1127,17 +1135,25 @@ async fn put_phone(
         .display_name(&user_id)
         .unwrap_or_default();
     let result = blocking(move || {
-        hub.wifi_assign(&user_id, choice.phone.as_deref(), true, &who, &name)
-            .map_err(|e| match e {
-                AssignError::NotFree => ApiError::with_detail(
-                    ErrorCode::NotFound,
-                    "ce téléphone n'est plus vu sur le Wi-Fi : actualisez la liste",
-                ),
-                AssignError::Taken => {
-                    ApiError::with_detail(ErrorCode::Busy, "ce téléphone a déjà un propriétaire")
-                }
-                AssignError::Storage => ApiError::new(ErrorCode::Internal),
-            })
+        match (choice.phone.as_deref(), choice.add) {
+            (Some(phone), true) => hub.wifi_add_phone(&user_id, phone, true, &who, &name),
+            (phone, _) => hub.wifi_assign(&user_id, phone, true, &who, &name),
+        }
+        .map_err(|e| match e {
+            AssignError::NotFree => ApiError::with_detail(
+                ErrorCode::NotFound,
+                "ce téléphone n'est plus vu sur le Wi-Fi : actualisez la liste",
+            ),
+            AssignError::Taken => {
+                ApiError::with_detail(ErrorCode::Busy, "ce téléphone a déjà un propriétaire")
+            }
+            AssignError::TooMany => ApiError::with_detail(
+                ErrorCode::Busy,
+                "vous avez déjà le nombre maximal de téléphones",
+            ),
+            AssignError::NotMine => ApiError::new(ErrorCode::NotFound),
+            AssignError::Storage => ApiError::new(ErrorCode::Internal),
+        })
     })
     .await;
     result?;

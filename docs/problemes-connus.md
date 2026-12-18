@@ -36,6 +36,30 @@ aucun des deux repères n'est sûr.
 **À refaire** si vous oubliez le réseau sur l'iPhone, réinitialisez ses réglages réseau ou changez de
 téléphone : l'adresse change, choisissez de nouveau le téléphone dans Ostal Server.
 
+## La box a deux réseaux Wi-Fi, et Ostal me croit parti quand je passe de l'un à l'autre
+
+**Ce qu'on voit.** À la maison, le téléphone change de réseau (« Bbox » et « Bbox-Plus », par exemple) ;
+quelques minutes plus tard, Ostal compte un départ et passe la maison en **Absent**.
+
+**Pourquoi.** Même en adresse **Fixe**, l'iPhone utilise une adresse Wi-Fi privée **différente pour
+chaque réseau**. Pour la box, ce sont deux appareils, souvent avec deux noms : Ostal, qui connaît le
+premier, ne reconnaît pas le second.
+
+**Une fois pour toutes** (versions qui gèrent plusieurs appareils par personne). Associez le téléphone sur
+chacun des deux réseaux :
+
+1. Téléphone sur le premier réseau : vérifiez dans **Ostal Server** › **Présence** qu'il est bien associé.
+2. Passez le téléphone sur le second réseau (Réglages › Wi-Fi), attendez 2 à 3 minutes, puis dans
+   **Ostal Server** › **Présence**, sur le nouvel appareil sans propriétaire : **Attribuer…** et
+   choisissez la personne. Il s'**ajoute** au premier, sans le remplacer.
+3. Mettez « Adresse Wi-Fi privée » sur **Fixe** sur les deux réseaux.
+
+Ensuite, la personne est à la maison dès que l'un des deux est vu. Ostal n'associe jamais seul un
+appareil nouveau : il ne peut pas savoir qu'il est à vous.
+
+**Autre solution.** Garder le téléphone sur un seul réseau : sur l'iPhone, désactivez « Rejoindre
+automatiquement » pour l'autre.
+
 ## Les appareils Matter ne reviennent pas après une coupure du réseau
 
 **Ce qu'on voit.** Le réseau est revenu, mais les appareils restent injoignables.

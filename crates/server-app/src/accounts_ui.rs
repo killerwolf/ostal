@@ -474,20 +474,20 @@ impl AccountsUi {
         if let Some(hub) = hub {
             widgets::card(ui, |ui| {
                 let linked = hub.wifi().status().linked;
-                let phone = hub.wifi().phone_of(&user.id);
-                let value = match (&phone, linked) {
-                    (Some(name), _) => name.clone(),
-                    (None, true) => "Non attribué".into(),
-                    (None, false) => "Reliez une box pour attribuer un téléphone.".into(),
+                let phones = hub.wifi().phones_of(&user.id);
+                let value = match (phones.is_empty(), linked) {
+                    (false, _) => phones.join(", "),
+                    (true, true) => "Non attribué".into(),
+                    (true, false) => "Reliez une box pour attribuer un téléphone.".into(),
                 };
                 let action = if linked {
-                    "Changer…"
+                    "Modifier…"
                 } else {
                     "Relier la box…"
                 };
                 if widgets::value_row(ui, "Téléphone", &value, Some(action)) {
                     if linked {
-                        self.phone.open(&user.id, phone);
+                        self.phone.open(&user.id);
                     } else {
                         ask = Some(Ask::LinkBox);
                     }
