@@ -120,10 +120,12 @@ ce que fait l'import d'une sauvegarde de la v0.2.1 pour ses brouillons (voir
   n'est jamais réessayé. Un ordre plus récent pour le même volet remplace celui qui attend : la règle
   dont l'ordre est remplacé le dit (« abandonné »).
 - **Après « Attendre »** : la règle est relue. Si elle a été désactivée, supprimée ou modifiée pendant
-  l'attente, ou si une de ses conditions « Seulement si » ne tient plus (le mode de la maison a changé,
-  la porte s'est refermée…), la suite n'est pas faite et le journal de la règle dit « arrêtée » et
-  pourquoi. Les plages horaires ne sont pas revues (une attente peut en sortir). « Tester » ne regarde
-  ni l'interrupteur ni les conditions : seule une règle supprimée ou modifiée l'arrête.
+  l'attente, ou si la maison n'est plus dans un des modes de sa condition « mode », la suite n'est pas
+  faite et le journal de la règle dit « arrêtée » et pourquoi. Les autres conditions ne sont pas revues :
+  les actions de la règle elle-même les changent souvent (« si la lampe est éteinte : allumer, attendre
+  5 min, éteindre »), et une plage horaire a été vérifiée au départ. Une règle qui change elle-même le
+  mode ne revoit pas sa condition « mode ». « Tester » ne regarde ni l'interrupteur ni le mode : seule
+  une règle supprimée ou modifiée l'arrête.
 
 ## Limites
 

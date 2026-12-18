@@ -406,10 +406,12 @@ impl Engine {
             .unwrap_or_else(|| format!("Nœud {node_id:016X}"))
     }
 
-    /// Après une attente : la règle existe toujours, n'a pas changé, est toujours active, et ses
-    /// conditions tiennent toujours (le mode de la maison, l'état d'un capteur…), sauf les plages
-    /// horaires, vérifiées au départ (une attente de 30 min peut sortir de la plage voulue).
-    /// `trial` : un essai à la demande ne regarde ni l'interrupteur ni les conditions.
+    /// Après une attente : la règle existe toujours, n'a pas changé et est toujours active, et la
+    /// maison est toujours dans un des modes de sa condition « mode ». Les autres conditions ne sont
+    /// pas revues : les actions de la règle elle-même les changent souvent (« si la lampe est
+    /// éteinte : allumer, attendre 5 min, éteindre »), et les plages horaires ont été vérifiées au
+    /// départ. Pour la même raison, une règle qui change elle-même le mode ne revoit pas sa
+    /// condition « mode ». `trial` : un essai à la demande ne regarde ni l'interrupteur ni le mode.
     pub fn still_wanted(
         &self,
         rule: &Rule,
@@ -434,13 +436,18 @@ impl Engine {
         if trial {
             return Ok(());
         }
-        let hold = now
-            .conditions
+        let sets_mode = now
+            .actions
             .iter()
-            .filter(|c| !matches!(c, Condition::TimeBetween { .. }))
-            .all(|c| self.condition_holds(c, clock));
-        if !hold {
-            return Err("ses conditions ne sont plus remplies");
+            .any(|a| matches!(a, Action::SetMode { .. }));
+        let mode_holds = sets_mode
+            || now
+                .conditions
+                .iter()
+                .filter(|c| matches!(c, Condition::Mode { .. }))
+                .all(|c| self.condition_holds(c, clock));
+        if !mode_holds {
+            return Err("la maison a changé de mode");
         }
         Ok(())
     }
@@ -1869,7 +1876,7 @@ mod tests {
                 vec![rule.clone()],
                 HomeMode::Present,
                 false,
-                Some("conditions"),
+                Some("changé de mode"),
             ),
             // « Essayer la règle » : ni l'interrupteur ni les conditions.
             (vec![disabled], HomeMode::Present, true, None),
@@ -1921,6 +1928,83 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// Les actions de la règle changent souvent ses propres conditions : elles ne l'arrêtent pas.
+    #[tokio::test]
+    async fn a_rule_whose_own_actions_change_its_conditions_runs_to_the_end() {
+        // « Si la lampe est éteinte : allumer, attendre, prévenir » (la lampe est allumée pendant
+        // l'attente) ; « si Présent : passer en Nuit, attendre, prévenir » (le mode a changé).
+        let mut lamp = Rule::new(8);
+        lamp.conditions = vec![Condition::Switch {
+            node_id: 4,
+            on: false,
+        }];
+        lamp.actions = vec![
+            Action::Delay { seconds: 0 },
+            Action::Notify {
+                title: "suite".into(),
+                message: "suite".into(),
+            },
+        ];
+        let mut night = Rule::new(9);
+        night.conditions = vec![Condition::Mode {
+            is: vec![HomeMode::Present],
+        }];
+        night.actions = vec![
+            Action::SetMode {
+                mode: HomeMode::Nuit,
+            },
+            Action::Delay { seconds: 0 },
+            Action::Notify {
+                title: "suite".into(),
+                message: "suite".into(),
+            },
+        ];
+        for rule in [lamp, night] {
+            let mut engine = Engine::new(vec![rule.clone()]);
+            engine.init_mode(HomeMode::Nuit);
+            engine.on_event(
+                &Event::State {
+                    node_id: 4,
+                    kind: StateKind::OnOff,
+                    value: true,
+                    at: now_unix(),
+                },
+                &Clock::local(),
+            );
+            let watch = Watch {
+                engine: Some(Arc::new(std::sync::Mutex::new(engine))),
+                trial: false,
+            };
+            let (tx, rx) = std::sync::mpsc::channel();
+            run(
+                Firing {
+                    rule,
+                    device: String::new(),
+                    value: String::new(),
+                    time: "12:00".into(),
+                    description: String::new(),
+                    niveau: String::new(),
+                    who: String::new(),
+                    source: String::new(),
+                    passage: None,
+                },
+                Arc::new(NoActuator),
+                EventSink::new(tx),
+                HashMap::new(),
+                HashSet::new(),
+                watch,
+            )
+            .await;
+            let events: Vec<Event> = rx.try_iter().collect();
+            assert!(
+                events
+                    .iter()
+                    .any(|e| matches!(e, Event::Notification { .. })),
+                "{events:?}"
+            );
         }
     }
 
