@@ -233,6 +233,9 @@ pub enum Event {
     CoverRequested {
         node_id: u64,
         command: CoverCommand,
+        /// Le numéro de l'attente de la règle, pour lui dire si l'ordre est vraiment parti
+        /// (`ostal_server::cover_reply`) ; 0 : personne n'attend.
+        request: u64,
     },
     /// Une règle s'est exécutée (ou a échoué).
     RuleRun {

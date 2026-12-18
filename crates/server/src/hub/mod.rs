@@ -1407,6 +1407,56 @@ impl Hub {
     /// Un ordre à un volet d'extension (Somfy) : mis en file (jamais d'appel réseau ici), montré
     /// aussitôt comme « dernier ordre ». Un volet RTS ne sait qu'ouvrir et fermer.
     fn extension_cover(&self, node_id: u64, command: CoverCommand) -> ApiResult<()> {
+        self.extension_cover_replying(node_id, command, &mut None)
+    }
+
+    /// Un ordre de volet demandé par une règle (`Event::CoverRequested`) : `reply` apprend si
+    /// l'ordre est vraiment parti, ou pourquoi non (#40). Toujours répondu, même si l'ordre est
+    /// refusé ici.
+    pub fn set_cover_for_rule(
+        &self,
+        node_id: u64,
+        command: CoverCommand,
+        reply: Option<crate::cover_reply::Reply>,
+    ) -> ApiResult<()> {
+        if !protocol::events::is_extension_id(node_id) {
+            let result = self.set_cover(node_id, command);
+            crate::cover_reply::answer(
+                reply,
+                result
+                    .as_ref()
+                    .map(|_| ())
+                    .map_err(|e| crate::cover_reply::Failure {
+                        why: e.detail.clone().unwrap_or_else(|| "refusé".into()),
+                        retry: false,
+                    }),
+            );
+            return result;
+        }
+        let mut reply = reply;
+        let result = self
+            .device_info(node_id)
+            .and_then(|_| self.extension_cover_replying(node_id, command, &mut reply));
+        // Refusé avant d'atteindre la file : on le dit (sinon la file a répondu, ou répondra).
+        if let Err(e) = &result {
+            crate::cover_reply::answer(
+                reply,
+                Err(crate::cover_reply::Failure {
+                    why: e.detail.clone().unwrap_or_else(|| "refusé".into()),
+                    retry: false,
+                }),
+            );
+        }
+        result
+    }
+
+    /// `reply` n'est pris (et répondu par la file) que si l'ordre atteint l'extension.
+    fn extension_cover_replying(
+        &self,
+        node_id: u64,
+        command: CoverCommand,
+        reply: &mut Option<crate::cover_reply::Reply>,
+    ) -> ApiResult<()> {
         use crate::extensions::overkiz::Order;
         use crate::extensions::somfy::{OrderError, Somfy};
         let order = match command {
@@ -1422,7 +1472,13 @@ impl Hub {
         if self.stopping.load(Ordering::SeqCst) {
             return Err(ApiError::new(ErrorCode::Unavailable));
         }
-        let queued = Somfy::order(self.extensions.somfy(), node_id, order, now_unix());
+        let queued = Somfy::order_replying(
+            self.extensions.somfy(),
+            node_id,
+            order,
+            now_unix(),
+            reply.take(),
+        );
         self.sync_extension_devices();
         queued.map_err(|e| match e {
             OrderError::Disabled => ApiError::with_detail(

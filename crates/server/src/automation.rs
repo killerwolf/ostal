@@ -842,6 +842,71 @@ async fn webhook(url: String, body: String) -> Result<String> {
     Ok(code)
 }
 
+/// Attente maximale de la réponse d'un ordre de volet d'extension : la file de Somfy envoie un
+/// ordre à la fois, chacun en quelques secondes.
+fn cover_reply_wait() -> Duration {
+    if cfg!(test) {
+        Duration::from_millis(300)
+    } else {
+        Duration::from_secs(60)
+    }
+}
+
+/// Délai avant de réessayer un ordre que Somfy n'a pas reçu : un peu plus que l'attente que
+/// l'extension s'impose après un échec (1 min), pour que l'ordre reste récent.
+fn cover_retry_after() -> Duration {
+    if cfg!(test) {
+        Duration::from_millis(10)
+    } else {
+        Duration::from_secs(65)
+    }
+}
+
+/// Un ordre à un volet d'extension, demandé au hub par `Event::CoverRequested`, et son vrai
+/// résultat. Un seul nouvel essai, seulement si Somfy ne répondait pas, et si la règle est toujours
+/// voulue (voir [`Watch`]). `Err` : pourquoi, en français.
+async fn extension_cover(
+    ui: &EventSink,
+    node_id: u64,
+    command: protocol::automation::CoverCommand,
+    watch: &Watch,
+    rule: &Rule,
+) -> Result<(), String> {
+    let mut retried = false;
+    loop {
+        let (request, answer) = crate::cover_reply::register();
+        ui.send(Event::CoverRequested {
+            node_id,
+            command,
+            request,
+        });
+        let outcome = match tokio::time::timeout(cover_reply_wait(), answer).await {
+            Ok(Ok(outcome)) => outcome,
+            // Personne n'a répondu : l'ordre a été remplacé par un plus récent, ou la file vidée
+            // (extension éteinte, serveur qui s'arrête).
+            Ok(Err(_)) => return Err("ordre abandonné, remplacé ou extension arrêtée".into()),
+            Err(_) => {
+                drop(crate::cover_reply::take(request));
+                return Err("pas de réponse de l'extension à temps".into());
+            }
+        };
+        match outcome {
+            Ok(()) => return Ok(()),
+            Err(failure) if failure.retry && !retried => {
+                retried = true;
+                tokio::time::sleep(cover_retry_after()).await;
+                if let Some(why) = watch.stop_reason(rule) {
+                    return Err(format!("{}, pas de nouvel essai : {why}", failure.why));
+                }
+            }
+            Err(failure) if retried => {
+                return Err(format!("{}, même au second essai", failure.why))
+            }
+            Err(failure) => return Err(failure.why),
+        }
+    }
+}
+
 /// Exécute les actions d'une règle dans l'ordre et rend compte à l'interface.
 async fn run(
     firing: Firing,
@@ -893,7 +958,8 @@ async fn run(
                     .with_context(|| format!("{} : {}", name, command.label().to_lowercase()))
             }
             // Un volet d'extension (Somfy) : le hub le pilote (la pompe d'événements met l'ordre en
-            // file) ; le moteur ne sait que « demandé », pas « arrivé ».
+            // file, l'extension l'envoie). La règle attend de savoir s'il est vraiment parti, le
+            // réessaie une fois si Somfy ne répondait pas, et prévient en cas d'échec (#40).
             Action::SetCover { node_id, command }
                 if protocol::events::is_extension_id(*node_id) =>
             {
@@ -901,15 +967,19 @@ async fn run(
                     .get(node_id)
                     .cloned()
                     .unwrap_or_else(|| format!("{node_id:016X}"));
-                ui.send(Event::CoverRequested {
-                    node_id: *node_id,
-                    command: *command,
-                });
-                Ok(format!(
-                    "{} : {} (demandé)",
-                    name,
-                    command.label().to_lowercase()
-                ))
+                let what = format!("{} : {}", name, command.label().to_lowercase());
+                match extension_cover(&ui, *node_id, *command, &watch, &firing.rule).await {
+                    Ok(()) => Ok(what),
+                    Err(why) => {
+                        ui.send(Event::Notification {
+                            title: "Volet non commandé".to_string(),
+                            message: format!("Règle « {} » : {} ({why}).", firing.rule.name, what),
+                            at: now_unix(),
+                            passage: None,
+                        });
+                        Err(anyhow::anyhow!("{what} : {why}"))
+                    }
+                }
             }
             Action::SetCover { node_id, command } => {
                 let name = device_names
@@ -1851,6 +1921,109 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// #40 : un volet Somfy commandé par une règle n'est « réussi » que si l'ordre est vraiment
+    /// parti ; Somfy qui ne répond pas : un seul nouvel essai, puis l'échec est dit et notifié.
+    #[tokio::test]
+    async fn an_extension_cover_rule_waits_for_the_real_result_and_retries_once() {
+        use crate::cover_reply::{self, Failure};
+        let shutter = protocol::events::EXTENSION_ID_MIN + 5;
+        let mut rule = Rule::new(3);
+        rule.name = "Volets du soir".into();
+        rule.actions = vec![Action::SetCover {
+            node_id: shutter,
+            command: CoverCommand::Close,
+        }];
+        let unreachable = || {
+            Some(Err(Failure {
+                why: "Somfy ne répond pas".into(),
+                retry: true,
+            }))
+        };
+        let refused = || {
+            Some(Err(Failure {
+                why: "Somfy refuse l'identifiant ou le mot de passe".into(),
+                retry: false,
+            }))
+        };
+        // Les réponses successives de « l'extension » (`None` : l'ordre est abandonné) → la règle
+        // a-t-elle réussi, combien d'ordres sont partis vers le hub, et ce que dit son journal.
+        let cases: Vec<(Vec<Option<cover_reply::Outcome>>, bool, usize, &str)> = vec![
+            (vec![Some(Ok(()))], true, 1, "Volet salon : fermer"),
+            (
+                vec![unreachable(), Some(Ok(()))],
+                true,
+                2,
+                "Volet salon : fermer",
+            ),
+            (vec![unreachable(), unreachable()], false, 2, "second essai"),
+            (vec![refused()], false, 1, "refuse"),
+            (vec![None], false, 1, "abandonné"),
+        ];
+        for (answers, ok, sent, says) in cases {
+            let (tx, rx) = std::sync::mpsc::channel::<Event>();
+            // La pompe d'événements et l'extension : répondent dans l'ordre prévu.
+            let pump = std::thread::spawn(move || {
+                let mut answers = answers.into_iter();
+                let mut seen = Vec::new();
+                while let Ok(event) = rx.recv_timeout(Duration::from_secs(2)) {
+                    if let Event::CoverRequested { request, .. } = &event {
+                        let reply = cover_reply::take(*request);
+                        match answers.next().flatten() {
+                            Some(outcome) => cover_reply::answer(reply, outcome),
+                            None => drop(reply),
+                        }
+                    }
+                    let done = matches!(event, Event::RuleRun { .. });
+                    seen.push(event);
+                    if done {
+                        break;
+                    }
+                }
+                seen
+            });
+            let names = HashMap::from([(shutter, "Volet salon".to_string())]);
+            run(
+                Firing {
+                    rule: rule.clone(),
+                    device: String::new(),
+                    value: String::new(),
+                    time: "21:30".into(),
+                    description: String::new(),
+                    niveau: String::new(),
+                    who: String::new(),
+                    source: String::new(),
+                    passage: None,
+                },
+                Arc::new(NoActuator),
+                EventSink::new(tx),
+                names,
+                HashSet::new(),
+                Watch::default(),
+            )
+            .await;
+            let events = pump.join().unwrap();
+            let requests = events
+                .iter()
+                .filter(|e| matches!(e, Event::CoverRequested { .. }))
+                .count();
+            assert_eq!(requests, sent, "{says}");
+            let (run_ok, detail) = events
+                .iter()
+                .find_map(|e| match e {
+                    Event::RuleRun { ok, detail, .. } => Some((*ok, detail.clone())),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(run_ok, ok, "{detail}");
+            assert!(detail.contains(says), "{detail}");
+            assert!(!detail.contains("demandé"), "{detail}");
+            let notified = events.iter().any(
+                |e| matches!(e, Event::Notification { title, .. } if title == "Volet non commandé"),
+            );
+            assert_eq!(notified, !ok, "{detail}");
         }
     }
 
