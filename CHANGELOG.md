@@ -8,7 +8,7 @@ respecte le [versionnage sémantique](https://semver.org/lang/fr/).
 Les téléchargements de chaque version sont sur la
 [page des versions](https://github.com/killerwolf/ostal/releases).
 
-## [Unreleased]
+## [2.1.0] - 2026-12-18
 
 - **Automatisations : un volet Somfy n'est plus noté « réussi » si l'ordre échoue** ([#40](https://github.com/killerwolf/ostal/issues/40) ; [doc](docs/automatisations.md)) : « fermer les volets à 21 h 30 » avec Internet coupé ou Somfy en panne était noté réussi (« demandé »), sans nouvel essai, et le volet restait ouvert. La règle attend maintenant la vraie réponse de Somfy (une minute au plus). Somfy ne répond pas : un seul nouvel essai, environ une minute plus tard, si la règle est toujours voulue ; puis échec dans le journal de la règle et notification « Volet non commandé ». Mot de passe refusé : jamais réessayé.
 
