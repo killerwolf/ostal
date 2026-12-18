@@ -129,6 +129,25 @@ pub struct Firing {
     pub passage: Option<Box<protocol::wire::DetectionEventView>>,
 }
 
+/// Ce que [`run`] relit après chaque attente (« Attendre … ») : la règle telle qu'elle est
+/// **maintenant** dans le moteur. Sans moteur (essais de `run`), rien n'est relu.
+#[derive(Clone, Default)]
+pub struct Watch {
+    engine: Option<Arc<std::sync::Mutex<Engine>>>,
+    /// « Essayer la règle » : partie à la demande, sans regarder si elle est active ni ses
+    /// conditions ; seule une règle supprimée ou modifiée l'arrête.
+    trial: bool,
+}
+
+impl Watch {
+    /// Pourquoi ne pas continuer, ou `None` : la règle est toujours voulue.
+    fn stop_reason(&self, rule: &Rule) -> Option<&'static str> {
+        let engine = self.engine.as_ref()?;
+        let engine = engine.lock().unwrap_or_else(|e| e.into_inner());
+        engine.still_wanted(rule, &Clock::local(), self.trial).err()
+    }
+}
+
 #[derive(Default)]
 pub struct Engine {
     rules: Vec<Rule>,
@@ -387,8 +406,53 @@ impl Engine {
             .unwrap_or_else(|| format!("Nœud {node_id:016X}"))
     }
 
+    /// Après une attente : la règle existe toujours, n'a pas changé, est toujours active, et ses
+    /// conditions tiennent toujours (le mode de la maison, l'état d'un capteur…), sauf les plages
+    /// horaires, vérifiées au départ (une attente de 30 min peut sortir de la plage voulue).
+    /// `trial` : un essai à la demande ne regarde ni l'interrupteur ni les conditions.
+    pub fn still_wanted(
+        &self,
+        rule: &Rule,
+        clock: &Clock,
+        trial: bool,
+    ) -> Result<(), &'static str> {
+        let Some(now) = self.rules.iter().find(|r| r.id == rule.id) else {
+            return Err("la règle a été supprimée pendant l'attente");
+        };
+        if !trial && !now.enabled {
+            return Err("la règle a été désactivée pendant l'attente");
+        }
+        // L'interrupteur mis à part : il vient d'être regardé (et un essai peut partir d'une règle
+        // désactivée).
+        let unchanged = Rule {
+            enabled: rule.enabled,
+            ..now.clone()
+        } == *rule;
+        if !unchanged {
+            return Err("la règle a été modifiée pendant l'attente");
+        }
+        if trial {
+            return Ok(());
+        }
+        let hold = now
+            .conditions
+            .iter()
+            .filter(|c| !matches!(c, Condition::TimeBetween { .. }))
+            .all(|c| self.condition_holds(c, clock));
+        if !hold {
+            return Err("ses conditions ne sont plus remplies");
+        }
+        Ok(())
+    }
+
     fn conditions_hold(&self, rule: &Rule, clock: &Clock) -> bool {
-        rule.conditions.iter().all(|c| match c {
+        rule.conditions
+            .iter()
+            .all(|c| self.condition_holds(c, clock))
+    }
+
+    fn condition_holds(&self, c: &Condition, clock: &Clock) -> bool {
+        match c {
             Condition::TimeBetween { from, to } => {
                 let f = from.0 as u32 * 60 + from.1 as u32;
                 let t = to.0 as u32 * 60 + to.1 as u32;
@@ -418,7 +482,7 @@ impl Engine {
             Condition::Mode { is } => is.contains(&self.mode),
             // Refusée par la validation ; jamais vraie si elle arrivait quand même.
             Condition::Unknown => false,
-        })
+        }
     }
 
     /// Vérifie conditions et anti-rafale, puis prépare l'exécution.
@@ -785,6 +849,7 @@ async fn run(
     ui: EventSink,
     device_names: HashMap<u64, String>,
     lights: HashSet<u64>,
+    watch: Watch,
 ) {
     let mut lines = Vec::new();
     let mut ok = true;
@@ -878,11 +943,20 @@ async fn run(
                 Ok(format!("attente {s} s"))
             }
         };
+        let waited = matches!(action, Action::Delay { .. });
         match result {
             Ok(line) => lines.push(line),
             Err(e) => {
                 ok = false;
                 lines.push(format!("échec : {e:#}"));
+            }
+        }
+        // Pendant l'attente, la règle a pu être désactivée, modifiée ou supprimée, ou la maison
+        // changer de mode : la suite n'est plus voulue.
+        if waited {
+            if let Some(why) = watch.stop_reason(&firing.rule) {
+                lines.push(format!("arrêtée : {why}"));
+                break;
             }
         }
     }
@@ -928,45 +1002,58 @@ pub fn spawn(
     actuator: Arc<dyn Actuator>,
 ) {
     tokio::spawn(async move {
-        let mut engine = Engine::new(rules);
+        let shared = Arc::new(std::sync::Mutex::new(Engine::new(rules)));
+        let engine_of = || shared.lock().unwrap_or_else(|p| p.into_inner());
         // Le mode enregistré, tel que le hub l'a lu : retenu sans rien déclencher.
-        engine.init_mode(mode);
+        engine_of().init_mode(mode);
         let mut tick = tokio::time::interval(TICK);
         loop {
+            let mut trial = false;
             let firings = tokio::select! {
                 ev = events.recv() => match ev {
-                    Some(ev) => engine.on_event(&ev, &Clock::local()),
+                    Some(ev) => engine_of().on_event(&ev, &Clock::local()),
                     None => break,
                 },
                 cmd = commands.recv() => match cmd {
-                    Some(EngineCommand::SetRules(rules)) => { engine.set_rules(rules); Vec::new() }
-                    Some(EngineCommand::Mode(mode, source)) => engine.on_mode(mode, &source, &Clock::local()),
-                    Some(EngineCommand::Detection(event, opening, awaiting, faces)) => engine.on_detection_with(&event, opening, awaiting, faces, &Clock::local()),
-                    Some(EngineCommand::Faces(event, who)) => engine.on_faces(&event, &who, &Clock::local()),
-                    Some(EngineCommand::Described(event)) => engine.on_described(&event, &Clock::local()),
-                    Some(EngineCommand::Test(id)) => engine
-                        .rule(id)
-                        .cloned()
-                        .map(|rule| Firing { rule, device: "test".into(), value: "test".into(), time: Clock::local().hhmm(), description: "Une personne se tient devant la porte.".into(), niveau: "suspect".into(), who: "Anna".into(), source: "test".into(), passage: None })
-                        .into_iter()
-                        .collect(),
+                    Some(EngineCommand::SetRules(rules)) => { engine_of().set_rules(rules); Vec::new() }
+                    Some(EngineCommand::Mode(mode, source)) => engine_of().on_mode(mode, &source, &Clock::local()),
+                    Some(EngineCommand::Detection(event, opening, awaiting, faces)) => engine_of().on_detection_with(&event, opening, awaiting, faces, &Clock::local()),
+                    Some(EngineCommand::Faces(event, who)) => engine_of().on_faces(&event, &who, &Clock::local()),
+                    Some(EngineCommand::Described(event)) => engine_of().on_described(&event, &Clock::local()),
+                    Some(EngineCommand::Test(id)) => {
+                        trial = true;
+                        engine_of()
+                            .rule(id)
+                            .cloned()
+                            .map(|rule| Firing { rule, device: "test".into(), value: "test".into(), time: Clock::local().hhmm(), description: "Une personne se tient devant la porte.".into(), niveau: "suspect".into(), who: "Anna".into(), source: "test".into(), passage: None })
+                            .into_iter()
+                            .collect()
+                    }
                     None => break,
                 },
-                _ = tick.tick() => engine.on_tick(&Clock::local()),
+                _ = tick.tick() => engine_of().on_tick(&Clock::local()),
             };
             for f in firings {
-                let names = engine
-                    .nodes
-                    .iter()
-                    .map(|(id, n)| (*id, n.name.clone()))
-                    .collect();
-                let lights = engine
-                    .nodes
-                    .iter()
-                    .filter(|(_, n)| n.light)
-                    .map(|(id, _)| *id)
-                    .collect();
-                tokio::spawn(run(f, actuator.clone(), ui.clone(), names, lights));
+                let (names, lights) = {
+                    let engine = engine_of();
+                    let names = engine
+                        .nodes
+                        .iter()
+                        .map(|(id, n)| (*id, n.name.clone()))
+                        .collect();
+                    let lights = engine
+                        .nodes
+                        .iter()
+                        .filter(|(_, n)| n.light)
+                        .map(|(id, _)| *id)
+                        .collect();
+                    (names, lights)
+                };
+                let watch = Watch {
+                    engine: Some(Arc::clone(&shared)),
+                    trial,
+                };
+                tokio::spawn(run(f, actuator.clone(), ui.clone(), names, lights, watch));
             }
         }
     });
@@ -1659,6 +1746,114 @@ mod tests {
         }
     }
 
+    /// #39 : après une attente, une règle désactivée, supprimée ou modifiée, ou dont une condition
+    /// ne tient plus (le mode a changé), ne fait plus la suite.
+    #[tokio::test]
+    async fn a_rule_changed_during_its_wait_stops_there() {
+        let mut rule = Rule::new(7);
+        rule.name = "Volets 30 min après la porte".into();
+        rule.conditions = vec![
+            Condition::Mode {
+                is: vec![HomeMode::Absent],
+            },
+            // Vraie au départ ; une attente peut en sortir : jamais revue après l'attente.
+            Condition::TimeBetween {
+                from: (0, 0),
+                to: (0, 0),
+            },
+        ];
+        rule.actions = vec![
+            Action::Delay { seconds: 0 },
+            Action::Notify {
+                title: "suite".into(),
+                message: "suite".into(),
+            },
+        ];
+        let firing = |rule: &Rule| Firing {
+            rule: rule.clone(),
+            device: String::new(),
+            value: String::new(),
+            time: "12:00".into(),
+            description: String::new(),
+            niveau: String::new(),
+            who: String::new(),
+            source: String::new(),
+            passage: None,
+        };
+        // Ce que le moteur tient pendant l'attente → ce que le journal de la règle doit dire.
+        let mut disabled = rule.clone();
+        disabled.enabled = false;
+        let mut edited = rule.clone();
+        edited.name = "Autre nom".into();
+        let cases: Vec<(Vec<Rule>, HomeMode, bool, Option<&str>)> = vec![
+            (vec![rule.clone()], HomeMode::Absent, false, None),
+            (
+                vec![disabled.clone()],
+                HomeMode::Absent,
+                false,
+                Some("désactivée"),
+            ),
+            (vec![], HomeMode::Absent, false, Some("supprimée")),
+            (vec![edited], HomeMode::Absent, false, Some("modifiée")),
+            (
+                vec![rule.clone()],
+                HomeMode::Present,
+                false,
+                Some("conditions"),
+            ),
+            // « Essayer la règle » : ni l'interrupteur ni les conditions.
+            (vec![disabled], HomeMode::Present, true, None),
+        ];
+        for (rules, mode, trial, stop) in cases {
+            // Un essai part de la règle telle qu'elle est (désactivée ici).
+            let started = if trial {
+                rules[0].clone()
+            } else {
+                rule.clone()
+            };
+            let mut engine = Engine::new(rules);
+            engine.init_mode(mode);
+            let watch = Watch {
+                engine: Some(Arc::new(std::sync::Mutex::new(engine))),
+                trial,
+            };
+            let (tx, rx) = std::sync::mpsc::channel();
+            run(
+                firing(&started),
+                Arc::new(NoActuator),
+                EventSink::new(tx),
+                HashMap::new(),
+                HashSet::new(),
+                watch,
+            )
+            .await;
+            let events: Vec<Event> = rx.try_iter().collect();
+            let notified = events
+                .iter()
+                .any(|e| matches!(e, Event::Notification { .. }));
+            let detail = events
+                .iter()
+                .find_map(|e| match e {
+                    Event::RuleRun { detail, ok, .. } => {
+                        assert!(*ok, "{detail}");
+                        Some(detail.clone())
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            match stop {
+                None => assert!(notified && !detail.contains("arrêtée"), "{detail}"),
+                Some(why) => {
+                    assert!(!notified, "{detail}");
+                    assert!(
+                        detail.contains("arrêtée") && detail.contains(why),
+                        "{detail}"
+                    );
+                }
+            }
+        }
+    }
+
     /// « Changer le mode » : l'action demande le mode au serveur (même chemin qu'une demande
     /// d'API) et le journal des règles le dit.
     #[tokio::test]
@@ -1691,6 +1886,7 @@ mod tests {
             EventSink::new(tx),
             HashMap::new(),
             HashSet::new(),
+            Watch::default(),
         )
         .await;
         let events: Vec<Event> = rx.try_iter().collect();
@@ -1981,6 +2177,7 @@ mod tests {
             EventSink::new(tx),
             HashMap::new(),
             HashSet::new(),
+            Watch::default(),
         )
         .await;
         let events: Vec<Event> = rx.try_iter().collect();

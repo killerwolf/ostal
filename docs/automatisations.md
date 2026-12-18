@@ -113,6 +113,11 @@ ce que fait l'import d'une sauvegarde de la v0.2.1 pour ses brouillons (voir
   d'un appareil ne déclenche rien, pas plus que les mesures relues de l'historique.
 - **Commandes** : une prise, une lampe ou un volet ne peut être commandé que si l'appareil
   (ou son pont) est connecté à ce moment-là ; sinon l'action échoue et le journal l'indique.
+- **Après « Attendre »** : la règle est relue. Si elle a été désactivée, supprimée ou modifiée pendant
+  l'attente, ou si une de ses conditions « Seulement si » ne tient plus (le mode de la maison a changé,
+  la porte s'est refermée…), la suite n'est pas faite et le journal de la règle dit « arrêtée » et
+  pourquoi. Les plages horaires ne sont pas revues (une attente peut en sortir). « Tester » ne regarde
+  ni l'interrupteur ni les conditions : seule une règle supprimée ou modifiée l'arrête.
 
 ## Limites
 
