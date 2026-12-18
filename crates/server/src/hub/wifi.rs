@@ -117,6 +117,9 @@ impl Hub {
             Observed::Fresh => {}
             Observed::Skipped | Observed::Frozen(_) => {
                 report.link = self.wifi.status().link;
+                // Sans box (raccourcis seuls), ou entre deux relevés : la maison vide restée en
+                // Présent est revue quand même. Box muette : `recheck_empty_house` ne conclut rien.
+                report.mode = self.recheck_empty_house(people);
                 return report;
             }
         }
@@ -194,7 +197,98 @@ impl Hub {
             }
         }
         report.mode = self.apply_wifi_rule(&report.declared, people);
+        if report.mode.is_none() {
+            report.mode = self.recheck_empty_house(people);
+        }
         report
+    }
+
+    /// La maison est-elle restée en **Présent** alors que plus personne n'y est ? (#37)
+    ///
+    /// Un départ n'arme la maison qu'au moment où il est compté. S'il n'a pas pu l'armer (la box ne
+    /// répondait pas, ou la maison était en Nuit et une règle l'a remise en Présent ensuite), plus
+    /// aucun départ ne viendra : la maison resterait en Présent, vide. Revu à chaque tour du relevé
+    /// (toutes les 2 minutes environ, et aussitôt après un relevé réussi). Passe en Absent seulement si :
+    ///
+    /// - l'interrupteur du mode automatique est allumé et la maison est en Présent ;
+    /// - quand la box sert de source (une box reliée et un téléphone associé à un compte actif),
+    ///   son dernier relevé a réussi : sinon « qui est là » peut être périmé ;
+    /// - au moins une personne active a dit où elle est, et aucune n'est « à la maison » ;
+    /// - Présent a été décidé par la maison elle-même (règle de présence, automatisation), ou un
+    ///   départ a été dit **après** : un Présent choisi à la main est respecté jusqu'au départ suivant.
+    ///
+    /// La décision se prend sous le verrou du mode. Rend le mode pris.
+    pub(crate) fn recheck_empty_house(&self, people: &dyn People) -> Option<HomeMode> {
+        if !self.wifi.auto_mode() || self.mode() != HomeMode::Present {
+            return None;
+        }
+        let status = self.wifi.status();
+        let wifi_source = status.linked
+            && self
+                .wifi
+                .phones()
+                .iter()
+                .any(|p| people.is_active(&p.user_id));
+        if wifi_source && status.link != Link::Ok {
+            return None;
+        }
+        // La date du dernier mot de la maison vide, ou `None` : quelqu'un est là (ou personne n'a
+        // rien dit).
+        let empty_since = || -> Option<f64> {
+            let all = self.presence.all();
+            let active: Vec<&presence::Declared> = all
+                .iter()
+                .filter(|d| people.is_active(&d.user_id))
+                .collect();
+            if active.is_empty() || active.iter().any(|d| d.state == Whereabouts::Home) {
+                return None;
+            }
+            active.iter().map(|d| d.last_word()).reduce(f64::max)
+        };
+        empty_since()?;
+        let held = std::cell::Cell::new(false);
+        let result = self.set_mode_if_as(
+            |current| {
+                if current != HomeMode::Present {
+                    return None;
+                }
+                let last_word = empty_since()?;
+                let (word_then, automatic) =
+                    *self.mode_set.lock().unwrap_or_else(|e| e.into_inner());
+                if !automatic && last_word <= word_then {
+                    held.set(true);
+                    return None;
+                }
+                Some(HomeMode::Absent)
+            },
+            ModeSource::Presence,
+            ModeCause {
+                who: Who::default(),
+                origin: Origin::Automatic,
+                detail: Some("maison vide".to_string()),
+            },
+            true,
+        );
+        let was_held = self.wifi.journal().empty_house_held(held.get());
+        if held.get() && !was_held {
+            log::info!(
+                "présence : plus personne à la maison, mais Présent a été choisi à la main : la maison reste en Présent jusqu'au prochain départ"
+            );
+        }
+        match result {
+            Ok(Some(mode)) => {
+                log::info!(
+                    "présence : plus personne à la maison et la maison était restée en Présent : elle passe en {}",
+                    mode.label()
+                );
+                Some(mode)
+            }
+            Ok(None) => None,
+            Err(e) => {
+                log::warn!("mode automatique non appliqué : {e:?}");
+                None
+            }
+        }
     }
 
     /// La règle du mode automatique, pour ce que le relevé vient de changer. Rend le mode pris.
@@ -811,6 +905,146 @@ mod tests {
         r.only(&["sam"]);
         let report = r.poll(4_500.0);
         assert!(report.declared.is_empty());
+        assert_eq!(r.mode(), HomeMode::Present);
+    }
+
+    /// #37, cas de la box : la dernière personne dit « Je pars » pendant que la box ne répond pas.
+    /// Le départ ne peut pas armer la maison ; quand la box revient, la maison vide passe en Absent.
+    #[test]
+    fn a_departure_the_box_could_not_confirm_arms_the_house_when_the_box_comes_back() {
+        let r = rig("wifi-empty-box");
+        r.auto(true);
+        r.both_home();
+        r.only(&["sam"]);
+        r.wait_for_departure(100.0);
+        assert_eq!(r.state_of("lea"), Some(Whereabouts::Away));
+        assert_eq!(r.mode(), HomeMode::Present);
+        r.fake.fail(BoxError::Unreachable);
+        assert_eq!(r.poll(1_000.0).link, Link::Unreachable);
+        r.hub
+            .presence
+            .declare_at("sam", Whereabouts::Away, Source::Shortcut, r.t0 + 1_010.0)
+            .unwrap();
+        let followed = r
+            .hub
+            .follow_presence(
+                "sam",
+                Whereabouts::Away,
+                |id| r.crew.is_active(id),
+                &Who::default(),
+            )
+            .unwrap();
+        assert!(followed.box_down);
+        assert_eq!(r.mode(), HomeMode::Present);
+        // Tant que la box ne répond pas, rien n'est conclu.
+        assert_eq!(r.poll(1_200.0).mode, None);
+        assert_eq!(r.mode(), HomeMode::Present);
+        // La box revient : plus personne n'est là, la maison passe en Absent.
+        r.only(&[]);
+        let report = r.poll(1_400.0);
+        assert_eq!(report.mode, Some(HomeMode::Absent));
+        assert_eq!(r.mode(), HomeMode::Absent);
+    }
+
+    /// #37, cas de la nuit : la dernière personne part en mode Nuit (le mode ne bouge pas, voulu),
+    /// puis une automatisation remet la maison en Présent le matin : elle repasse en Absent.
+    #[test]
+    fn a_house_put_back_in_present_by_a_rule_while_empty_is_armed() {
+        let r = rig("wifi-empty-night");
+        r.auto(true);
+        r.both_home();
+        r.set_mode(HomeMode::Nuit);
+        r.only(&[]);
+        r.wait_for_departure(100.0);
+        assert_eq!(r.state_of("sam"), Some(Whereabouts::Away));
+        assert_eq!(r.state_of("lea"), Some(Whereabouts::Away));
+        assert_eq!(r.mode(), HomeMode::Nuit);
+        r.hub
+            .set_mode(
+                HomeMode::Present,
+                ModeSource::Rule {
+                    name: "Réveil".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(r.mode(), HomeMode::Present);
+        let report = r.poll(1_000.0);
+        assert_eq!(report.mode, Some(HomeMode::Absent));
+        // Sans box (raccourcis seuls), le tour du relevé suffit aussi.
+        let r = rig("wifi-empty-night-nobox");
+        r.auto(true);
+        r.fake.set_ready(false);
+        for id in ["sam", "lea"] {
+            r.hub
+                .presence
+                .declare_at(id, Whereabouts::Away, Source::Shortcut, r.t0 + 10.0)
+                .unwrap();
+        }
+        r.hub
+            .set_mode(
+                HomeMode::Present,
+                ModeSource::Rule {
+                    name: String::new(),
+                },
+            )
+            .unwrap();
+        assert_eq!(r.poll(20.0).mode, Some(HomeMode::Absent));
+    }
+
+    /// Un Présent choisi à la main est respecté, même maison vide, jusqu'au départ suivant.
+    #[test]
+    fn a_present_chosen_by_hand_is_kept_until_someone_leaves_after_it() {
+        let r = rig("wifi-empty-hand");
+        r.auto(true);
+        r.both_home();
+        r.set_mode(HomeMode::Nuit);
+        r.only(&[]);
+        r.wait_for_departure(100.0);
+        assert_eq!(r.mode(), HomeMode::Nuit);
+        // Quelqu'un choisit Présent dans l'app (un invité garde la maison, par exemple).
+        r.set_mode(HomeMode::Present);
+        for dt in [1_000.0, 2_000.0, 3_000.0] {
+            assert_eq!(r.poll(dt).mode, None);
+        }
+        assert_eq!(r.mode(), HomeMode::Present);
+        // Un raccourci de mode, un widget ou un agent : choisis aussi.
+        r.set_mode(HomeMode::Nuit);
+        r.hub
+            .set_mode(HomeMode::Present, ModeSource::Shortcut)
+            .unwrap();
+        assert_eq!(r.poll(3_500.0).mode, None);
+        // Interrupteur éteint : jamais.
+        r.auto(false);
+        r.hub
+            .set_mode(
+                HomeMode::Present,
+                ModeSource::Rule {
+                    name: String::new(),
+                },
+            )
+            .unwrap();
+        assert_eq!(r.poll(3_600.0).mode, None);
+        r.auto(true);
+        r.set_mode(HomeMode::Present);
+        // Un départ dit après ce choix le lève : la maison vide passe en Absent.
+        r.hub
+            .presence
+            .declare_at("sam", Whereabouts::Away, Source::Shortcut, r.t0 + 4_000.0)
+            .unwrap();
+        assert_eq!(r.poll(4_010.0).mode, Some(HomeMode::Absent));
+        // Quelqu'un à la maison : rien.
+        r.hub
+            .set_mode(
+                HomeMode::Present,
+                ModeSource::Rule {
+                    name: String::new(),
+                },
+            )
+            .unwrap();
+        r.only(&["lea"]);
+        r.poll(4_100.0);
+        assert_eq!(r.state_of("lea"), Some(Whereabouts::Home));
+        assert_eq!(r.poll(4_200.0).mode, None);
         assert_eq!(r.mode(), HomeMode::Present);
     }
 
