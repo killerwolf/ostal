@@ -49,6 +49,13 @@ n'est modifié, la box reste lue comme avant et le journal dit pourquoi.
   Elle reste dans `serveur/telephones.json` : ni affichée, ni journalisée, ni exportée.
 - Pour que cela marche, l'iPhone doit garder une adresse **fixe** sur ce Wi-Fi (voir
   [Problèmes connus](problemes-connus.md)).
+- **Plusieurs appareils par personne** (3 au plus). Un iPhone prend une adresse Wi-Fi privée
+  **différente sur chaque réseau** (SSID) : si la box diffuse deux réseaux (« Bbox » et « Bbox-Plus »),
+  le même téléphone y a deux adresses, et souvent deux noms. On l'associe une fois sur chaque réseau ;
+  la personne est à la maison dès que **l'un** de ses appareils est vu, et un départ ne compte que si
+  **aucun** n'est vu pendant tout le délai : passer d'un réseau à l'autre ne change rien. Ostal
+  n'associe jamais tout seul un appareil inconnu à quelqu'un : un nom et une adresse nouveaux ne disent
+  rien de leur propriétaire (ce pourrait être le téléphone d'un invité).
 - Le mot de passe est dans `serveur/extensions.json` (0600, extension Bbox) : jamais affiché,
   journalisé ni exporté.
 - **Box injoignable, mot de passe refusé, ou liste sans aucun appareil actif : rien n'est conclu**, le
@@ -62,11 +69,17 @@ n'est modifié, la box reste lue comme avant et le journal dit pourquoi.
 sur le Wi-Fi et sans propriétaire : **noms seulement**, jamais d'adresse. « Plus tard » est possible
 (redemandé au bout d'une semaine). Un membre ne voit que les noms qui ressemblent à un téléphone
 (iPhone, Android, Galaxy, Pixel, Redmi…) ; l'administrateur corrige dans Ostal Server (Réglages ›
-Présence, fiche d'un compte) et peut attribuer n'importe quel appareil libre. Fichier : `serveur/telephones.json`.
+Présence, fiche d'un compte) et peut attribuer n'importe quel appareil libre. Fichier : `serveur/telephones.json`
+(version 2 : une ligne par appareil ; un fichier de version 1, une ligne par personne, se lit tel quel).
 
-- `GET /api/wifi/phones`, `POST /api/wifi/refresh`, `PUT /api/wifi/phone {"phone": "nom" | null}`
-  (404 : plus vu ; 409 : déjà pris), `GET /api/presence/people` (prénoms et états, `auto_mode`).
-- Retirer ou changer un téléphone efface ce que le Wi-Fi avait dit de la personne.
+- Dans Ostal Server, « À qui est … ? » **ajoute** l'appareil à ceux de la personne ; « Modifier… » sur
+  une personne montre ses appareils, en retire un, ou en ajoute un.
+- `GET /api/wifi/phones` (`mine` : le premier, `also` : les autres), `POST /api/wifi/refresh`,
+  `PUT /api/wifi/phone {"phone": "nom" | null, "add": false}` (sans `add` : remplace tous ses
+  appareils ; `"add": true` : en ajoute un ; 404 : plus vu ; 409 : déjà pris, ou 3 appareils déjà),
+  `GET /api/presence/people` (prénoms et états, `auto_mode`).
+- Retirer tous ses téléphones ou en choisir un autre efface ce que le Wi-Fi avait dit de la personne ;
+  en ajouter un ou en retirer un seul (il en reste) ne l'efface pas.
 
 ## Présence de chacun
 
@@ -101,6 +114,15 @@ entre-temps empêche d'armer la maison. Une arrivée l'emporte sur un départ au
 ne vaut que pour la source Wi-Fi. Chaque arrivée ou départ vu sur le Wi-Fi, chaque changement automatique
 et chaque changement du délai de départ sont écrits au journal. Box reliée mais injoignable : un « Je
 pars » n'arme pas la maison (le raccourci le dit).
+
+**Maison vide restée en Présent.** Un départ n'arme la maison qu'au moment où il est compté. S'il n'a
+pas pu le faire (la box ne répondait pas, ou la maison était en Nuit et une automatisation l'a remise en
+Présent ensuite), Ostal le revoit à chaque tour du relevé (toutes les 2 minutes environ, avec ou sans
+box) : interrupteur allumé, maison en **Présent**, au moins une personne a dit où elle est et **aucune**
+n'est à la maison, box qui répond quand elle sert de source : la maison passe en **Absent** (journal :
+« maison vide »). Exception : un Présent **choisi** (app, Ostal Server, raccourci de mode, widget,
+agent) est respecté, même maison vide, jusqu'au prochain départ dit après ce choix. Après un
+redémarrage du serveur, le mode en cours compte comme choisi.
 
 **Ce qui ne change jamais le mode ni la présence** : la **reconnaissance des visages**. Une caméra qui
 reconnaît quelqu'un ne le déclare pas « à la maison » et ne change pas le mode (`follow_presence`,

@@ -11,7 +11,11 @@
 //!   gardaient aussi l'adresse et le mot de passe de la box : `migration.rs` les reprend dans
 //!   `extensions.json` au premier démarrage ;
 //! - `telephones.json` (0600) : quel compte a quel téléphone (le **nom** de l'appareil et son
-//!   adresse MAC, jamais affichée ni journalisée ; jamais son IP).
+//!   adresse MAC, jamais affichée ni journalisée ; jamais son IP). Une personne peut avoir
+//!   plusieurs appareils (jusqu'à [`MAX_PHONES_PER_USER`]) : un iPhone prend une adresse Wi-Fi
+//!   privée différente sur chaque réseau de la box (« Bbox » et « Bbox-Plus »), donc un nom et une
+//!   adresse différents. Elle est à la maison dès que l'un d'eux est vu. Version 2 du fichier : une
+//!   ligne par appareil ; un fichier de version 1 (une ligne par personne) se lit tel quel.
 //!
 //! Sûreté : sans extension de box activée, ou tant que la box ne répond pas ou refuse le mot de
 //! passe, rien n'est conclu : le mode de la maison est figé, et un mot de passe refusé n'est plus
@@ -36,6 +40,12 @@ pub const CONFIG_FILE: &str = "box.json";
 pub const PHONES_FILE: &str = "telephones.json";
 /// Délai par défaut avant qu'un téléphone qu'on ne voit plus compte comme « parti ».
 pub const DEFAULT_AWAY_DELAY_MIN: u32 = 10;
+/// Au plus ce nombre d'appareils par personne : un téléphone vu sur les deux réseaux Wi-Fi de la
+/// box, et un de plus. Au-delà, un ancien téléphone donné à quelqu'un d'autre risquerait de garder
+/// son ancien propriétaire « à la maison ».
+pub const MAX_PHONES_PER_USER: usize = 3;
+/// La version de `telephones.json` écrite par ce serveur (2 : plusieurs lignes par personne).
+const PHONES_VERSION: u32 = 2;
 /// On ne relève pas la box plus souvent (une demande « Actualiser » rapprochée relit le dernier
 /// relevé).
 pub const MIN_POLL_GAP_S: f64 = 10.0;
@@ -132,7 +142,7 @@ impl LinkError {
     }
 }
 
-/// Le téléphone d'un compte.
+/// Un appareil (téléphone) d'un compte. Un compte peut en avoir plusieurs (une ligne chacun).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PhoneLink {
     pub user_id: String,
@@ -180,6 +190,10 @@ pub enum AssignError {
     NotFree,
     /// Un autre compte l'a déjà.
     Taken,
+    /// La personne a déjà [`MAX_PHONES_PER_USER`] appareils.
+    TooMany,
+    /// Ce n'est pas un appareil de la personne (retrait d'un seul appareil).
+    NotMine,
     Storage,
 }
 
@@ -302,7 +316,7 @@ impl Wifi {
     fn save_phones(&self, phones: &[PhoneLink]) -> Result<()> {
         if let Some(dir) = &self.dir {
             let file = PhonesFile {
-                version: 1,
+                version: PHONES_VERSION,
                 phones: phones.to_vec(),
             };
             write_secret(
@@ -408,19 +422,29 @@ impl Wifi {
         self.lock().notice.clone()
     }
 
-    /// Les comptes dont le téléphone associé n'est dans aucun relevé de la box (même inactif) :
-    /// son nom d'hôte a peut-être changé.
+    /// Les comptes dont aucun appareil associé n'est dans un relevé de la box (même inactif) : son
+    /// nom d'hôte a peut-être changé.
     pub fn unlisted_phones(&self) -> Vec<String> {
         let st = self.lock();
-        st.phones
-            .iter()
-            .filter(|p| {
-                !st.hosts
-                    .iter()
-                    .any(|h| h.name.eq_ignore_ascii_case(&p.host))
-            })
-            .map(|p| p.user_id.clone())
-            .collect()
+        let listed = |p: &PhoneLink| {
+            st.hosts
+                .iter()
+                .any(|h| h.name.eq_ignore_ascii_case(&p.host))
+        };
+        let mut out: Vec<String> = Vec::new();
+        for p in &st.phones {
+            if out.contains(&p.user_id) {
+                continue;
+            }
+            if !st
+                .phones
+                .iter()
+                .any(|q| q.user_id == p.user_id && listed(q))
+            {
+                out.push(p.user_id.clone());
+            }
+        }
+        out
     }
 
     /// L'interrupteur « Changer le mode de la maison selon la présence ». Il peut être allumé sans
@@ -519,11 +543,16 @@ impl Wifi {
             Ok(hosts) if hosts.iter().any(|h| h.active) => {
                 st.link = Link::Ok;
                 st.last_ok = Some(now);
-                let phones: Vec<(String, bool)> = st
-                    .phones
-                    .iter()
-                    .map(|p| (p.user_id.clone(), p.find(&hosts).is_some()))
-                    .collect();
+                // Une personne est vue dès qu'**un** de ses appareils l'est : un téléphone qui passe
+                // d'un réseau Wi-Fi de la box à l'autre change d'appareil, pas de présence.
+                let mut phones: Vec<(String, bool)> = Vec::new();
+                for p in &st.phones {
+                    let seen = p.find(&hosts).is_some();
+                    match phones.iter_mut().find(|(id, _)| *id == p.user_id) {
+                        Some((_, any)) => *any |= seen,
+                        None => phones.push((p.user_id.clone(), seen)),
+                    }
+                }
                 self.follow_phones(&mut st, &hosts);
                 st.hosts = hosts;
                 st.sightings
@@ -593,17 +622,17 @@ impl Wifi {
     }
 
     /// Rend, pour chaque téléphone relié, ce qu'on en a vu (clé : identifiant du compte).
+    /// Une ligne par compte, même s'il a plusieurs appareils.
     pub fn sightings(&self) -> Vec<(String, Sighting)> {
         let st = self.lock();
-        st.phones
-            .iter()
-            .map(|p| {
-                (
-                    p.user_id.clone(),
-                    st.sightings.get(&p.user_id).copied().unwrap_or_default(),
-                )
-            })
-            .collect()
+        let mut out: Vec<(String, Sighting)> = Vec::new();
+        for p in &st.phones {
+            if !out.iter().any(|(id, _)| *id == p.user_id) {
+                let s = st.sightings.get(&p.user_id).copied().unwrap_or_default();
+                out.push((p.user_id.clone(), s));
+            }
+        }
+        out
     }
 
     /// Le délai avant de compter un départ, en secondes.
@@ -617,7 +646,17 @@ impl Wifi {
         self.lock().phones.clone()
     }
 
-    /// Le nom du téléphone de ce compte.
+    /// Les noms de tous les appareils de ce compte, le premier choisi d'abord.
+    pub fn phones_of(&self, user_id: &str) -> Vec<String> {
+        self.lock()
+            .phones
+            .iter()
+            .filter(|p| p.user_id == user_id)
+            .map(|p| p.host.clone())
+            .collect()
+    }
+
+    /// Le nom du (premier) téléphone de ce compte.
     pub fn phone_of(&self, user_id: &str) -> Option<String> {
         self.lock()
             .phones
@@ -656,8 +695,9 @@ impl Wifi {
         hosts.into_iter().map(|h| h.name.clone()).collect()
     }
 
-    /// Attribue ce téléphone à ce compte (celui qu'il avait est remplacé), ou le retire (`None`).
-    /// Le nom doit être parmi les appareils libres connus de la box au dernier relevé. Rend `true` si quelque
+    /// Attribue ce téléphone à ce compte (ceux qu'il avait sont remplacés), ou les retire tous
+    /// (`None`). Le nom doit être parmi les appareils libres connus de la box au dernier relevé.
+    /// Choisir de nouveau un appareil qu'on a déjà ne retire pas les autres. Rend `true` si quelque
     /// chose a changé.
     pub fn assign(
         &self,
@@ -667,46 +707,14 @@ impl Wifi {
     ) -> Result<bool, AssignError> {
         let mut st = self.lock();
         let mut phones = st.phones.clone();
-        let before = phones.clone();
-        let current = phones.iter().find(|p| p.user_id == user_id).cloned();
         match host {
             None => phones.retain(|p| p.user_id != user_id),
             Some(name) => {
                 let name = connector::clean_name(name);
-                if current
-                    .as_ref()
-                    .is_some_and(|p| p.host.eq_ignore_ascii_case(&name))
-                {
-                    // Le même, choisi de nouveau : son adresse a pu changer, on la réapprend.
-                    let mac = st
-                        .hosts
-                        .iter()
-                        .find(|h| h.name.eq_ignore_ascii_case(&name))
-                        .and_then(Host::only_mac)
-                        .filter(|m| !phones.iter().any(|p| p.mac.as_ref() == Some(m)))
-                        .cloned();
-                    if mac.is_some() {
-                        for p in phones.iter_mut().filter(|p| p.user_id == user_id) {
-                            p.mac = mac.clone();
-                        }
-                        self.save_phones(&phones).map_err(|e| {
-                            log::error!("téléphones non enregistrés : {e:#}");
-                            AssignError::Storage
-                        })?;
-                        st.phones = phones;
-                    }
+                if self.relearn(&mut st, user_id, &name)? {
                     return Ok(false);
                 }
-                if phones.iter().any(|p| p.host.eq_ignore_ascii_case(&name)) {
-                    return Err(AssignError::Taken);
-                }
-                let known: &[Host] = if self.fresh(&st) { &st.hosts } else { &[] };
-                let free = known
-                    .iter()
-                    .find(|h| h.name.eq_ignore_ascii_case(&name))
-                    .filter(|h| !phones_only || connector::looks_like_phone(&h.name))
-                    .cloned()
-                    .ok_or(AssignError::NotFree)?;
+                let free = self.pick_free(&st, &name, phones_only)?;
                 phones.retain(|p| p.user_id != user_id);
                 phones.push(PhoneLink {
                     user_id: user_id.to_string(),
@@ -715,17 +723,108 @@ impl Wifi {
                 });
             }
         }
-        if phones == before {
+        if phones == st.phones {
             return Ok(false);
         }
+        self.store_phones(&mut st, phones)?;
+        // Les relevés de l'ancien téléphone ne valent plus pour personne.
+        st.sightings.remove(user_id);
+        Ok(true)
+    }
+
+    /// Ajoute un appareil à ce compte, sans retirer les autres : le même téléphone vu sur l'autre
+    /// réseau Wi-Fi de la box (autre adresse privée, autre nom). Mêmes conditions que
+    /// [`Wifi::assign`], et au plus [`MAX_PHONES_PER_USER`] appareils par personne. Ce qu'on avait
+    /// vu de la personne est gardé : ajouter un appareil ne compte ni départ ni arrivée.
+    pub fn add_phone(
+        &self,
+        user_id: &str,
+        host: &str,
+        phones_only: bool,
+    ) -> Result<bool, AssignError> {
+        let mut st = self.lock();
+        let name = connector::clean_name(host);
+        if self.relearn(&mut st, user_id, &name)? {
+            return Ok(false);
+        }
+        let free = self.pick_free(&st, &name, phones_only)?;
+        if st.phones.iter().filter(|p| p.user_id == user_id).count() >= MAX_PHONES_PER_USER {
+            return Err(AssignError::TooMany);
+        }
+        let mut phones = st.phones.clone();
+        let mac = free
+            .only_mac()
+            .filter(|m| !phones.iter().any(|p| p.mac.as_ref() == Some(*m)))
+            .cloned();
+        phones.push(PhoneLink {
+            user_id: user_id.to_string(),
+            mac,
+            host: free.name,
+        });
+        self.store_phones(&mut st, phones)?;
+        Ok(true)
+    }
+
+    /// Retire un seul appareil de ce compte (les autres restent).
+    pub fn remove_phone(&self, user_id: &str, host: &str) -> Result<bool, AssignError> {
+        let mut st = self.lock();
+        let name = connector::clean_name(host);
+        let mut phones = st.phones.clone();
+        let before = phones.len();
+        phones.retain(|p| !(p.user_id == user_id && p.host.eq_ignore_ascii_case(&name)));
+        if phones.len() == before {
+            return Err(AssignError::NotMine);
+        }
+        self.store_phones(&mut st, phones)?;
+        Ok(true)
+    }
+
+    /// `name` est déjà un appareil de ce compte : rien ne change, sauf son adresse, réapprise (elle
+    /// a pu changer). `Ok(true)` : c'était le sien ; `Err(Taken)` : c'est celui d'un autre compte.
+    fn relearn(&self, st: &mut Inner, user_id: &str, name: &str) -> Result<bool, AssignError> {
+        let Some(i) = st
+            .phones
+            .iter()
+            .position(|p| p.host.eq_ignore_ascii_case(name))
+        else {
+            return Ok(false);
+        };
+        if st.phones[i].user_id != user_id {
+            return Err(AssignError::Taken);
+        }
+        let mac = st
+            .hosts
+            .iter()
+            .find(|h| h.name.eq_ignore_ascii_case(name))
+            .and_then(Host::only_mac)
+            .filter(|m| !st.phones.iter().any(|p| p.mac.as_ref() == Some(*m)))
+            .cloned();
+        if mac.is_some() {
+            let mut phones = st.phones.clone();
+            phones[i].mac = mac;
+            self.store_phones(st, phones)?;
+        }
+        Ok(true)
+    }
+
+    /// L'appareil libre de ce nom, connu de la box au dernier relevé.
+    fn pick_free(&self, st: &Inner, name: &str, phones_only: bool) -> Result<Host, AssignError> {
+        let known: &[Host] = if self.fresh(st) { &st.hosts } else { &[] };
+        known
+            .iter()
+            .find(|h| h.name.eq_ignore_ascii_case(name))
+            .filter(|h| !phones_only || connector::looks_like_phone(&h.name))
+            .cloned()
+            .ok_or(AssignError::NotFree)
+    }
+
+    fn store_phones(&self, st: &mut Inner, phones: Vec<PhoneLink>) -> Result<(), AssignError> {
         self.save_phones(&phones).map_err(|e| {
             log::error!("téléphones non enregistrés : {e:#}");
             AssignError::Storage
         })?;
-        // Les relevés de l'ancien téléphone ne valent plus pour personne.
-        st.sightings.remove(user_id);
         st.phones = phones;
-        Ok(true)
+        Ok(())
     }
 }
 

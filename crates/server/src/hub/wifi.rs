@@ -117,6 +117,9 @@ impl Hub {
             Observed::Fresh => {}
             Observed::Skipped | Observed::Frozen(_) => {
                 report.link = self.wifi.status().link;
+                // Sans box (raccourcis seuls), ou entre deux relevés : la maison vide restée en
+                // Présent est revue quand même. Box muette : `recheck_empty_house` ne conclut rien.
+                report.mode = self.recheck_empty_house(people);
                 return report;
             }
         }
@@ -194,7 +197,98 @@ impl Hub {
             }
         }
         report.mode = self.apply_wifi_rule(&report.declared, people);
+        if report.mode.is_none() {
+            report.mode = self.recheck_empty_house(people);
+        }
         report
+    }
+
+    /// La maison est-elle restée en **Présent** alors que plus personne n'y est ? (#37)
+    ///
+    /// Un départ n'arme la maison qu'au moment où il est compté. S'il n'a pas pu l'armer (la box ne
+    /// répondait pas, ou la maison était en Nuit et une règle l'a remise en Présent ensuite), plus
+    /// aucun départ ne viendra : la maison resterait en Présent, vide. Revu à chaque tour du relevé
+    /// (toutes les 2 minutes environ, et aussitôt après un relevé réussi). Passe en Absent seulement si :
+    ///
+    /// - l'interrupteur du mode automatique est allumé et la maison est en Présent ;
+    /// - quand la box sert de source (une box reliée et un téléphone associé à un compte actif),
+    ///   son dernier relevé a réussi : sinon « qui est là » peut être périmé ;
+    /// - au moins une personne active a dit où elle est, et aucune n'est « à la maison » ;
+    /// - Présent a été décidé par la maison elle-même (règle de présence, automatisation), ou un
+    ///   départ a été dit **après** : un Présent choisi à la main est respecté jusqu'au départ suivant.
+    ///
+    /// La décision se prend sous le verrou du mode. Rend le mode pris.
+    pub(crate) fn recheck_empty_house(&self, people: &dyn People) -> Option<HomeMode> {
+        if !self.wifi.auto_mode() || self.mode() != HomeMode::Present {
+            return None;
+        }
+        let status = self.wifi.status();
+        let wifi_source = status.linked
+            && self
+                .wifi
+                .phones()
+                .iter()
+                .any(|p| people.is_active(&p.user_id));
+        if wifi_source && status.link != Link::Ok {
+            return None;
+        }
+        // La date du dernier mot de la maison vide, ou `None` : quelqu'un est là (ou personne n'a
+        // rien dit).
+        let empty_since = || -> Option<f64> {
+            let all = self.presence.all();
+            let active: Vec<&presence::Declared> = all
+                .iter()
+                .filter(|d| people.is_active(&d.user_id))
+                .collect();
+            if active.is_empty() || active.iter().any(|d| d.state == Whereabouts::Home) {
+                return None;
+            }
+            active.iter().map(|d| d.last_word()).reduce(f64::max)
+        };
+        empty_since()?;
+        let held = std::cell::Cell::new(false);
+        let result = self.set_mode_if_as(
+            |current| {
+                if current != HomeMode::Present {
+                    return None;
+                }
+                let last_word = empty_since()?;
+                let (word_then, automatic) =
+                    *self.mode_set.lock().unwrap_or_else(|e| e.into_inner());
+                if !automatic && last_word <= word_then {
+                    held.set(true);
+                    return None;
+                }
+                Some(HomeMode::Absent)
+            },
+            ModeSource::Presence,
+            ModeCause {
+                who: Who::default(),
+                origin: Origin::Automatic,
+                detail: Some("maison vide".to_string()),
+            },
+            true,
+        );
+        let was_held = self.wifi.journal().empty_house_held(held.get());
+        if held.get() && !was_held {
+            log::info!(
+                "présence : plus personne à la maison, mais Présent a été choisi à la main : la maison reste en Présent jusqu'au prochain départ"
+            );
+        }
+        match result {
+            Ok(Some(mode)) => {
+                log::info!(
+                    "présence : plus personne à la maison et la maison était restée en Présent : elle passe en {}",
+                    mode.label()
+                );
+                Some(mode)
+            }
+            Ok(None) => None,
+            Err(e) => {
+                log::warn!("mode automatique non appliqué : {e:?}");
+                None
+            }
+        }
     }
 
     /// La règle du mode automatique, pour ce que le relevé vient de changer. Rend le mode pris.
@@ -292,6 +386,55 @@ impl Hub {
                 Entry::new(Action::Phone, who)
                     .target(target_name)
                     .detail(if host.is_some() { "set" } else { "cleared" }),
+            );
+        }
+        Ok(changed)
+    }
+
+    /// Ajoute un appareil à ce compte sans retirer les autres (le même téléphone vu sur l'autre
+    /// réseau Wi-Fi de la box). Ce que le Wi-Fi avait dit de la personne est gardé.
+    pub fn wifi_add_phone(
+        &self,
+        user_id: &str,
+        host: &str,
+        phones_only: bool,
+        who: &Who,
+        target_name: &str,
+    ) -> Result<bool, AssignError> {
+        let changed = self.wifi.add_phone(user_id, host, phones_only)?;
+        if changed {
+            self.audit.record(
+                Entry::new(Action::Phone, who)
+                    .target(target_name)
+                    .detail("added"),
+            );
+        }
+        Ok(changed)
+    }
+
+    /// Retire un seul appareil de ce compte ; les autres restent, et avec eux ce que le Wi-Fi avait
+    /// dit de la personne (le prochain relevé le recalcule).
+    pub fn wifi_remove_phone(
+        &self,
+        user_id: &str,
+        host: &str,
+        who: &Who,
+        target_name: &str,
+    ) -> Result<bool, AssignError> {
+        let mine = self.wifi.phones_of(user_id);
+        if !mine.iter().any(|h| h.eq_ignore_ascii_case(host.trim())) {
+            return Err(AssignError::NotMine);
+        }
+        if mine.len() == 1 {
+            // Le dernier : comme « aucun téléphone ».
+            return self.wifi_assign(user_id, None, false, who, target_name);
+        }
+        let changed = self.wifi.remove_phone(user_id, host)?;
+        if changed {
+            self.audit.record(
+                Entry::new(Action::Phone, who)
+                    .target(target_name)
+                    .detail("removed"),
             );
         }
         Ok(changed)
@@ -765,6 +908,146 @@ mod tests {
         assert_eq!(r.mode(), HomeMode::Present);
     }
 
+    /// #37, cas de la box : la dernière personne dit « Je pars » pendant que la box ne répond pas.
+    /// Le départ ne peut pas armer la maison ; quand la box revient, la maison vide passe en Absent.
+    #[test]
+    fn a_departure_the_box_could_not_confirm_arms_the_house_when_the_box_comes_back() {
+        let r = rig("wifi-empty-box");
+        r.auto(true);
+        r.both_home();
+        r.only(&["sam"]);
+        r.wait_for_departure(100.0);
+        assert_eq!(r.state_of("lea"), Some(Whereabouts::Away));
+        assert_eq!(r.mode(), HomeMode::Present);
+        r.fake.fail(BoxError::Unreachable);
+        assert_eq!(r.poll(1_000.0).link, Link::Unreachable);
+        r.hub
+            .presence
+            .declare_at("sam", Whereabouts::Away, Source::Shortcut, r.t0 + 1_010.0)
+            .unwrap();
+        let followed = r
+            .hub
+            .follow_presence(
+                "sam",
+                Whereabouts::Away,
+                |id| r.crew.is_active(id),
+                &Who::default(),
+            )
+            .unwrap();
+        assert!(followed.box_down);
+        assert_eq!(r.mode(), HomeMode::Present);
+        // Tant que la box ne répond pas, rien n'est conclu.
+        assert_eq!(r.poll(1_200.0).mode, None);
+        assert_eq!(r.mode(), HomeMode::Present);
+        // La box revient : plus personne n'est là, la maison passe en Absent.
+        r.only(&[]);
+        let report = r.poll(1_400.0);
+        assert_eq!(report.mode, Some(HomeMode::Absent));
+        assert_eq!(r.mode(), HomeMode::Absent);
+    }
+
+    /// #37, cas de la nuit : la dernière personne part en mode Nuit (le mode ne bouge pas, voulu),
+    /// puis une automatisation remet la maison en Présent le matin : elle repasse en Absent.
+    #[test]
+    fn a_house_put_back_in_present_by_a_rule_while_empty_is_armed() {
+        let r = rig("wifi-empty-night");
+        r.auto(true);
+        r.both_home();
+        r.set_mode(HomeMode::Nuit);
+        r.only(&[]);
+        r.wait_for_departure(100.0);
+        assert_eq!(r.state_of("sam"), Some(Whereabouts::Away));
+        assert_eq!(r.state_of("lea"), Some(Whereabouts::Away));
+        assert_eq!(r.mode(), HomeMode::Nuit);
+        r.hub
+            .set_mode(
+                HomeMode::Present,
+                ModeSource::Rule {
+                    name: "Réveil".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(r.mode(), HomeMode::Present);
+        let report = r.poll(1_000.0);
+        assert_eq!(report.mode, Some(HomeMode::Absent));
+        // Sans box (raccourcis seuls), le tour du relevé suffit aussi.
+        let r = rig("wifi-empty-night-nobox");
+        r.auto(true);
+        r.fake.set_ready(false);
+        for id in ["sam", "lea"] {
+            r.hub
+                .presence
+                .declare_at(id, Whereabouts::Away, Source::Shortcut, r.t0 + 10.0)
+                .unwrap();
+        }
+        r.hub
+            .set_mode(
+                HomeMode::Present,
+                ModeSource::Rule {
+                    name: String::new(),
+                },
+            )
+            .unwrap();
+        assert_eq!(r.poll(20.0).mode, Some(HomeMode::Absent));
+    }
+
+    /// Un Présent choisi à la main est respecté, même maison vide, jusqu'au départ suivant.
+    #[test]
+    fn a_present_chosen_by_hand_is_kept_until_someone_leaves_after_it() {
+        let r = rig("wifi-empty-hand");
+        r.auto(true);
+        r.both_home();
+        r.set_mode(HomeMode::Nuit);
+        r.only(&[]);
+        r.wait_for_departure(100.0);
+        assert_eq!(r.mode(), HomeMode::Nuit);
+        // Quelqu'un choisit Présent dans l'app (un invité garde la maison, par exemple).
+        r.set_mode(HomeMode::Present);
+        for dt in [1_000.0, 2_000.0, 3_000.0] {
+            assert_eq!(r.poll(dt).mode, None);
+        }
+        assert_eq!(r.mode(), HomeMode::Present);
+        // Un raccourci de mode, un widget ou un agent : choisis aussi.
+        r.set_mode(HomeMode::Nuit);
+        r.hub
+            .set_mode(HomeMode::Present, ModeSource::Shortcut)
+            .unwrap();
+        assert_eq!(r.poll(3_500.0).mode, None);
+        // Interrupteur éteint : jamais.
+        r.auto(false);
+        r.hub
+            .set_mode(
+                HomeMode::Present,
+                ModeSource::Rule {
+                    name: String::new(),
+                },
+            )
+            .unwrap();
+        assert_eq!(r.poll(3_600.0).mode, None);
+        r.auto(true);
+        r.set_mode(HomeMode::Present);
+        // Un départ dit après ce choix le lève : la maison vide passe en Absent.
+        r.hub
+            .presence
+            .declare_at("sam", Whereabouts::Away, Source::Shortcut, r.t0 + 4_000.0)
+            .unwrap();
+        assert_eq!(r.poll(4_010.0).mode, Some(HomeMode::Absent));
+        // Quelqu'un à la maison : rien.
+        r.hub
+            .set_mode(
+                HomeMode::Present,
+                ModeSource::Rule {
+                    name: String::new(),
+                },
+            )
+            .unwrap();
+        r.only(&["lea"]);
+        r.poll(4_100.0);
+        assert_eq!(r.state_of("lea"), Some(Whereabouts::Home));
+        assert_eq!(r.poll(4_200.0).mode, None);
+        assert_eq!(r.mode(), HomeMode::Present);
+    }
+
     #[test]
     fn a_shortcut_said_after_the_phone_left_beats_the_wifi() {
         let r = rig("wifi-shortcut");
@@ -1223,6 +1506,197 @@ mod tests {
         r.poll(240.0);
         assert!(active(&r, "sam"));
         assert_eq!(r.hub.wifi().phone_of("sam").as_deref(), Some(SAM));
+    }
+
+    /// L'iPhone de Sam sur l'autre réseau Wi-Fi de la box (« Bbox-Plus ») : autre adresse privée,
+    /// autre nom.
+    const SAM_PLUS: &str = "iPhone-15";
+    const SAM_PLUS_MAC: &str = "02:00:5E:00:53:11";
+
+    /// Sam associé sur les deux réseaux : vu sur l'un comme sur l'autre, et passer de l'un à l'autre
+    /// (même avec un relevé où on ne le voit nulle part) ne met pas la maison en Absent.
+    #[test]
+    fn a_phone_added_on_the_second_network_keeps_its_owner_home_on_either() {
+        let r = rig("wifi-two-networks");
+        r.auto(true);
+        r.fake.set_macs(&[(SAM, SAM_MAC), (LEA, LEA_MAC)]);
+        r.poll(0.0);
+        assert_eq!(r.mode(), HomeMode::Present);
+        // Léa part pour de bon.
+        r.fake.set_macs(&[(SAM, SAM_MAC)]);
+        r.poll(10.0);
+        r.poll(700.0);
+        assert_eq!(r.state_of("lea"), Some(Whereabouts::Away));
+        // Sam passe sur l'autre réseau : on l'y ajoute (Ostal Server, « À qui est … ? »).
+        r.fake.set_macs(&[(SAM_PLUS, SAM_PLUS_MAC)]);
+        r.poll(720.0);
+        assert!(!active(&r, "sam"));
+        assert!(r
+            .hub
+            .wifi_add_phone("sam", SAM_PLUS, false, &Who::server_app(), "Sam")
+            .unwrap());
+        assert_eq!(
+            r.hub.wifi().phones_of("sam"),
+            vec![SAM.to_string(), SAM_PLUS.to_string()]
+        );
+        // Ajouter ne compte ni départ ni arrivée : Sam est toujours « à la maison ».
+        assert_eq!(r.state_of("sam"), Some(Whereabouts::Home));
+        r.poll(740.0);
+        assert!(active(&r, "sam"));
+        // Ses deux appareils ne sont plus « libres ».
+        assert!(!r.hub.wifi().free_hosts(false).contains(&SAM.to_string()));
+        assert!(!r
+            .hub
+            .wifi()
+            .free_hosts(false)
+            .contains(&SAM_PLUS.to_string()));
+        // Des allers-retours entre les deux réseaux, avec un relevé « entre deux », bien après le
+        // délai d'absence : la maison reste en Présent.
+        let mut t = 800.0;
+        for _ in 0..4 {
+            r.fake.set_macs(&[(SAM, SAM_MAC), (NAS, OTHER_MAC)]);
+            r.poll(t);
+            r.fake.set_macs(&[(NAS, OTHER_MAC)]);
+            r.poll(t + 120.0);
+            r.fake
+                .set_macs(&[(SAM_PLUS, SAM_PLUS_MAC), (NAS, OTHER_MAC)]);
+            r.poll(t + 240.0);
+            r.poll(t + 900.0);
+            t += 1000.0;
+        }
+        assert_eq!(r.state_of("sam"), Some(Whereabouts::Home));
+        assert_eq!(r.mode(), HomeMode::Present);
+        // La box renomme l'appareil du second réseau : son adresse le retrouve.
+        r.fake
+            .set_macs(&[("host-004", SAM_PLUS_MAC), (NAS, OTHER_MAC)]);
+        r.poll(t);
+        assert!(active(&r, "sam"));
+        // Retenu après un redémarrage.
+        let reopened = Wifi::open(&r.dir.join("serveur"), vec![Arc::new(r.fake.clone())]);
+        assert_eq!(reopened.phones(), r.hub.wifi().phones());
+        // Un vrai départ : aucun des deux n'est vu pendant le délai, la maison passe en Absent.
+        r.fake.set_macs(&[(NAS, OTHER_MAC)]);
+        r.poll(t + 100.0);
+        r.poll(t + 400.0);
+        assert_eq!(r.mode(), HomeMode::Present);
+        let report = r.poll(t + 100.0 + 601.0);
+        assert_eq!(report.mode, Some(HomeMode::Absent));
+        assert_eq!(r.state_of("sam"), Some(Whereabouts::Away));
+    }
+
+    #[test]
+    fn several_phones_per_person_are_capped_exclusive_and_removed_one_by_one() {
+        let r = rig("wifi-several");
+        r.fake.set(&[
+            (SAM, true),
+            (LEA, true),
+            ("iPhone-2", true),
+            ("iPhone-3", true),
+            ("iPhone-4", true),
+        ]);
+        r.poll(0.0);
+        let who = Who::server_app();
+        // Le téléphone d'un autre compte ne s'ajoute pas.
+        assert_eq!(
+            r.hub.wifi_add_phone("sam", LEA, false, &who, "Sam"),
+            Err(AssignError::Taken)
+        );
+        // Ajouter celui qu'on a déjà ne change rien.
+        assert_eq!(
+            r.hub.wifi_add_phone("sam", SAM, false, &who, "Sam"),
+            Ok(false)
+        );
+        assert!(r
+            .hub
+            .wifi_add_phone("sam", "iPhone-2", false, &who, "Sam")
+            .unwrap());
+        assert!(r
+            .hub
+            .wifi_add_phone("sam", "iPhone-3", false, &who, "Sam")
+            .unwrap());
+        assert_eq!(
+            r.hub.wifi_add_phone("sam", "iPhone-4", false, &who, "Sam"),
+            Err(AssignError::TooMany)
+        );
+        // Pris par Sam : plus à Léa.
+        assert_eq!(
+            r.hub
+                .wifi_assign("lea", Some("iPhone-2"), false, &who, "Léa"),
+            Err(AssignError::Taken)
+        );
+        // Un membre (app web) qui choisit de nouveau un des siens ne perd pas les autres.
+        assert_eq!(
+            r.hub
+                .wifi_assign("sam", Some("iPhone-2"), true, &who, "Sam"),
+            Ok(false)
+        );
+        assert_eq!(r.hub.wifi().phones_of("sam").len(), 3);
+        // Retirer un seul : les autres restent, ce que le Wi-Fi a dit de Sam aussi.
+        r.poll(10.0);
+        assert_eq!(
+            r.hub.wifi_remove_phone("sam", LEA, &who, "Sam"),
+            Err(AssignError::NotMine)
+        );
+        assert!(r
+            .hub
+            .wifi_remove_phone("sam", "iPhone-3", &who, "Sam")
+            .unwrap());
+        assert_eq!(
+            r.hub.wifi().phones_of("sam"),
+            vec![SAM.to_string(), "iPhone-2".to_string()]
+        );
+        assert_eq!(r.state_of("sam"), Some(Whereabouts::Home));
+        // Le comptage des comptes sans téléphone vu ne compte Sam qu'une fois.
+        assert_eq!(
+            r.hub
+                .wifi()
+                .sightings()
+                .iter()
+                .filter(|(id, _)| id == "sam")
+                .count(),
+            1
+        );
+        // Choisir un autre téléphone (sans « ajouter ») les remplace tous, comme avant.
+        assert!(r
+            .hub
+            .wifi_assign("sam", Some("iPhone-4"), false, &who, "Sam")
+            .unwrap());
+        assert_eq!(r.hub.wifi().phones_of("sam"), vec!["iPhone-4".to_string()]);
+        // Retirer le dernier : comme « aucun téléphone », le Wi-Fi n'en dit plus rien.
+        assert!(r
+            .hub
+            .wifi_remove_phone("sam", "iPhone-4", &who, "Sam")
+            .unwrap());
+        assert!(r.hub.wifi().phones_of("sam").is_empty());
+        assert_eq!(r.state_of("sam"), None);
+    }
+
+    /// Un `telephones.json` d'une version précédente (une ligne par personne, avec ou sans adresse)
+    /// se lit tel quel ; il est réécrit en version 2 au premier changement.
+    #[test]
+    fn a_phones_file_from_a_previous_version_still_works() {
+        let r = rig("wifi-v1");
+        let sdir = r.dir.join("serveur");
+        std::fs::write(
+            sdir.join("telephones.json"),
+            format!(
+                r#"{{"version":1,"phones":[{{"user_id":"sam","host":"{SAM}","mac":"02:00:5e:00:53:01"}},{{"user_id":"lea","host":"{LEA}"}}]}}"#
+            ),
+        )
+        .unwrap();
+        let wifi = Wifi::open(&sdir, vec![Arc::new(r.fake.clone())]);
+        assert_eq!(wifi.phones_of("sam"), vec![SAM.to_string()]);
+        assert_eq!(wifi.phones_of("lea"), vec![LEA.to_string()]);
+        // Sam est retrouvé par son adresse même renommé.
+        r.fake.set_macs(&[("host-009", SAM_MAC), (LEA, LEA_MAC)]);
+        assert!(matches!(wifi.observe(r.t0, true), Observed::Fresh));
+        assert!(wifi
+            .sightings()
+            .iter()
+            .all(|(_, s)| s.active_since.is_some()));
+        assert!(wifi.add_phone("lea", "host-009", false).is_err());
+        let text = std::fs::read_to_string(sdir.join("telephones.json")).unwrap();
+        assert!(text.contains("\"version\": 2"), "{text}");
     }
 
     #[test]

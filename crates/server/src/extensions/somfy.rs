@@ -287,6 +287,23 @@ pub enum OrderError {
     Offline,
 }
 
+impl OrderError {
+    /// Pour une règle qui attend l'ordre (#40).
+    fn failure(self) -> crate::cover_reply::Failure {
+        let (why, retry) = match self {
+            OrderError::Disabled => ("l'extension Somfy est éteinte ou sans mot de passe", false),
+            OrderError::Unknown => ("ce volet n'est plus dans l'extension Somfy", false),
+            OrderError::Rejected => ("Somfy refuse l'identifiant ou le mot de passe", false),
+            OrderError::Busy => ("trop d'ordres en attente pour Somfy", true),
+            OrderError::Offline => ("Somfy ne répond pas", true),
+        };
+        crate::cover_reply::Failure {
+            why: why.to_string(),
+            retry,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefreshError {
     Disabled,
@@ -301,6 +318,9 @@ struct Job {
     order: Order,
     /// Ce que l'ordre devient dans Ostal (« dernier ordre ») une fois parti.
     state: LastOrder,
+    /// Une règle attend de savoir si l'ordre est parti (#40). Abandonné (ordre remplacé, file
+    /// vidée) : elle le voit.
+    reply: Option<crate::cover_reply::Reply>,
 }
 
 struct Inner {
@@ -703,6 +723,33 @@ impl Somfy {
     /// Un ordre à un volet : mis en file (jamais d'appel ici), montré aussitôt comme donné, envoyé
     /// par le fil des ordres. `true` : ouvrir.
     pub fn order(this: &Arc<Self>, id: u64, order: Order, now: f64) -> Result<(), OrderError> {
+        Self::order_replying(this, id, order, now, None)
+    }
+
+    /// Comme [`Somfy::order`] ; `reply` reçoit le résultat de l'envoi (règle qui attend), ou tout de
+    /// suite le refus de la file.
+    pub fn order_replying(
+        this: &Arc<Self>,
+        id: u64,
+        order: Order,
+        now: f64,
+        reply: Option<crate::cover_reply::Reply>,
+    ) -> Result<(), OrderError> {
+        let mut reply = reply;
+        let result = Self::enqueue(this, id, order, now, &mut reply);
+        if let Err(e) = result {
+            crate::cover_reply::answer(reply.take(), Err(e.failure()));
+        }
+        result
+    }
+
+    fn enqueue(
+        this: &Arc<Self>,
+        id: u64,
+        order: Order,
+        now: f64,
+        reply: &mut Option<crate::cover_reply::Reply>,
+    ) -> Result<(), OrderError> {
         let mut inner = this.lock();
         if !Self::live(&inner) || inner.stopping {
             return Err(OrderError::Disabled);
@@ -737,6 +784,7 @@ impl Somfy {
             name: device.name,
             order,
             state,
+            reply: reply.take(),
         });
         if !inner.worker_running {
             inner.worker_running = true;
@@ -801,7 +849,23 @@ impl Somfy {
         }
     }
 
-    fn record_order(&self, creds: &Credentials, job: Job, result: Result<(), OverkizError>) {
+    fn record_order(&self, creds: &Credentials, mut job: Job, result: Result<(), OverkizError>) {
+        // La règle qui attend apprend ce qu'il est advenu de l'ordre, quoi qu'on note ensuite.
+        crate::cover_reply::answer(
+            job.reply.take(),
+            match result {
+                Ok(()) => Ok(()),
+                Err(e) => Err(crate::cover_reply::Failure {
+                    why: match e {
+                        OverkizError::Rejected => "Somfy refuse l'identifiant ou le mot de passe",
+                        OverkizError::BadReply => "réponse inattendue de Somfy",
+                        OverkizError::Unreachable => "Somfy ne répond pas",
+                    }
+                    .to_string(),
+                    retry: e != OverkizError::Rejected,
+                }),
+            },
+        );
         let mut inner = self.lock();
         // Éteinte (ou compte changé) pendant l'appel : rien à noter.
         if inner.creds.as_ref() != Some(creds) {
@@ -1199,6 +1263,45 @@ mod tests {
         wait_idle(&somfy);
         assert_eq!(somfy.status(true, &setup.config)["last_error"], Value::Null);
         assert_eq!(somfy.exposed()[0].last_order, Some((false, 130.0)));
+    }
+
+    /// #40 : une règle qui attend l'ordre apprend s'il est vraiment parti.
+    #[test]
+    fn a_rule_waiting_for_an_order_learns_whether_it_left() {
+        use crate::cover_reply::{self, Failure};
+        let fake = Arc::new(Fake::default());
+        let (somfy, setup) = enabled(&fake, None);
+        somfy.tick(10.0, &setup.settings());
+        let ids: Vec<u64> = somfy.exposed().iter().map(|e| e.id).collect();
+        // Un ordre, et ce que la règle en apprend une fois la file vide.
+        let order = |id, order, at| {
+            let (request, mut rx) = cover_reply::register();
+            let queued = Somfy::order_replying(&somfy, id, order, at, cover_reply::take(request));
+            wait_idle(&somfy);
+            (queued, rx.try_recv())
+        };
+        // Parti.
+        assert_eq!(order(ids[0], Order::Open, 50.0), (Ok(()), Ok(Ok(()))));
+        // Somfy ne répond pas : l'échec revient, et un nouvel essai a du sens.
+        *fake.fail.lock().unwrap() = Some(OverkizError::Unreachable);
+        let failure = Failure {
+            why: "Somfy ne répond pas".into(),
+            retry: true,
+        };
+        assert_eq!(
+            order(ids[0], Order::Close, 60.0),
+            (Ok(()), Ok(Err(failure.clone())))
+        );
+        // Refusé par la file (Somfy vient de ne pas répondre) : dit tout de suite.
+        *fake.fail.lock().unwrap() = None;
+        assert_eq!(
+            order(ids[0], Order::Close, 70.0),
+            (Err(OrderError::Offline), Ok(Err(failure)))
+        );
+        // Un mot de passe refusé : pas de nouvel essai.
+        *fake.fail.lock().unwrap() = Some(OverkizError::Rejected);
+        let (_, outcome) = order(ids[1], Order::Open, 200.0);
+        assert!(matches!(outcome, Ok(Err(Failure { retry: false, .. }))));
     }
 
     #[test]

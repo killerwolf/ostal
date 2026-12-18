@@ -15,6 +15,8 @@ pub struct Journal {
     seen: HashMap<String, bool>,
     /// Comptes dont le téléphone n'est dans aucun relevé alors que la box répond.
     unlisted: HashSet<String>,
+    /// Une maison vide gardée en Présent parce qu'il a été choisi à la main : déjà dit.
+    empty_house_held: bool,
 }
 
 impl Journal {
@@ -57,6 +59,12 @@ impl Journal {
 
     /// Le téléphone de ce compte vient-il de changer d'état (vu / plus vu) ? Le premier relevé
     /// compte comme un changement.
+    /// La maison vide est gardée en Présent (choisi à la main) ou non ; rend ce qui était retenu,
+    /// pour ne le dire au journal qu'une fois.
+    pub fn empty_house_held(&mut self, held: bool) -> bool {
+        std::mem::replace(&mut self.empty_house_held, held)
+    }
+
     pub fn phone_seen(&mut self, user_id: &str, seen: bool) -> bool {
         self.seen.insert(user_id.to_string(), seen) != Some(seen)
     }

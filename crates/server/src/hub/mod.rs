@@ -170,6 +170,12 @@ pub struct Hub {
     commands: Mutex<Option<mpsc::UnboundedSender<Command>>>,
     /// Sérialise les modifications du plan, des règles et des caméras (mémoire + disque + diffusion).
     write_lock: Mutex<()>,
+    /// Le dernier changement de mode : la date du dernier mot de présence connu à ce moment-là (le
+    /// plus récent « Je pars », « Je rentre » ou relevé du Wi-Fi, voir `Declared::last_word`), et
+    /// s'il a été décidé par la maison elle-même (règle de présence, automatisation) plutôt que
+    /// choisi par quelqu'un. Au démarrage : « choisi », par prudence (voir
+    /// `Hub::recheck_empty_house`).
+    mode_set: Mutex<(f64, bool)>,
     /// Une mise d'accord des volets d'extension à la fois (le fil des extensions, les requêtes et
     /// la pompe l'appellent) : sinon un calcul fait avant une extinction pourrait s'appliquer après.
     extension_sync: Mutex<()>,
@@ -216,6 +222,21 @@ fn try_change(store: &UserTokens) -> ApiResult<Change<'_>> {
 }
 
 /// Un volet d'extension se règle dans l'extension (nom du compte Somfy, choix des appareils).
+/// Ce changement de mode est-il décidé par la maison elle-même (règle de présence, automatisation),
+/// et non choisi par quelqu'un (app, fenêtre du serveur, raccourci de mode, widget, agent) ?
+fn decided_by_the_house(source: &ModeSource) -> bool {
+    matches!(source, ModeSource::Presence | ModeSource::Rule { .. })
+}
+
+/// La date du dernier mot de présence de qui que ce soit (0 : personne n'a rien dit).
+fn latest_word(presence: &crate::presence::Presence) -> f64 {
+    presence
+        .all()
+        .iter()
+        .map(crate::presence::Declared::last_word)
+        .fold(0.0, f64::max)
+}
+
 fn refuse_extension_device(node_id: u64) -> ApiResult<()> {
     if protocol::events::is_extension_id(node_id) {
         return Err(ApiError::with_detail(
@@ -299,6 +320,7 @@ impl Hub {
             Ok(dir) => crate::presence::Presence::open(dir),
             Err(_) => crate::presence::Presence::in_memory(),
         };
+        let latest_word = latest_word(&presence);
         // Open-Meteo et le cloud Somfy sont les seules sorties vers Internet des extensions (la
         // Bbox, elle, est sur le réseau local) : la démonstration n'appelle jamais rien, sa « box »
         // est fictive.
@@ -367,6 +389,7 @@ impl Hub {
             tx,
             commands: Mutex::new(Some(config.commands)),
             write_lock: Mutex::new(()),
+            mode_set: Mutex::new((latest_word, false)),
             extension_sync: Mutex::new(()),
             camera_wake: Mutex::new(None),
             viewers: Arc::new(ViewerRegistry::default()),
@@ -806,7 +829,8 @@ impl Hub {
     }
 
     fn change_mode(&self, mode: HomeMode, source: ModeSource) -> ApiResult<bool> {
-        self.change_mode_with(|_| Some(mode), source)
+        let automatic = decided_by_the_house(&source);
+        self.change_mode_with(|_| Some(mode), source, automatic)
     }
 
     /// Comme [`Hub::set_mode_as`], mais le nouveau mode se décide **sous le verrou**, d'après le mode
@@ -818,6 +842,20 @@ impl Hub {
         source: ModeSource,
         cause: crate::audit::ModeCause,
     ) -> ApiResult<Option<HomeMode>> {
+        let automatic = decided_by_the_house(&source);
+        self.set_mode_if_as(decide, source, cause, automatic)
+    }
+
+    /// Comme [`Hub::set_mode_if`] ; `automatic` : c'est la règle de présence qui décide (un « Je
+    /// rentre » avec le mode automatique allumé arrive comme un raccourci, mais n'est pas un choix
+    /// de mode fait à la main).
+    pub(crate) fn set_mode_if_as(
+        &self,
+        decide: impl FnOnce(HomeMode) -> Option<HomeMode>,
+        source: ModeSource,
+        cause: crate::audit::ModeCause,
+        automatic: bool,
+    ) -> ApiResult<Option<HomeMode>> {
         let mut chosen = None;
         let changed = self.change_mode_with(
             |current| {
@@ -825,6 +863,7 @@ impl Hub {
                 chosen
             },
             source,
+            automatic,
         )?;
         let Some(mode) = chosen.filter(|_| changed) else {
             return Ok(None);
@@ -843,6 +882,7 @@ impl Hub {
         &self,
         decide: impl FnOnce(HomeMode) -> Option<HomeMode>,
         source: ModeSource,
+        automatic: bool,
     ) -> ApiResult<bool> {
         let _write = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let Some(mode) = decide(self.mode()) else {
@@ -858,6 +898,8 @@ impl Hub {
                 return Err(internal("enregistrement du mode", &e));
             }
         }
+        *self.mode_set.lock().unwrap_or_else(|e| e.into_inner()) =
+            (latest_word(&self.presence), automatic);
         let mut st = self.lock();
         let previous = std::mem::replace(&mut st.mode, mode);
         self.publish(
@@ -1175,7 +1217,7 @@ impl Hub {
         } else {
             // Le journal attribue le changement à celui qui a dit partir ou rentrer ; avec la règle
             // allumée, l'origine est « automatique », sinon c'est le raccourci lui-même.
-            self.set_mode_if(
+            self.set_mode_if_as(
                 |current| {
                     if auto
                         && movement == Movement::LastDeparture
@@ -1195,6 +1237,7 @@ impl Hub {
                     },
                     detail: None,
                 },
+                auto,
             )?
             .is_some()
         };
@@ -1364,6 +1407,56 @@ impl Hub {
     /// Un ordre à un volet d'extension (Somfy) : mis en file (jamais d'appel réseau ici), montré
     /// aussitôt comme « dernier ordre ». Un volet RTS ne sait qu'ouvrir et fermer.
     fn extension_cover(&self, node_id: u64, command: CoverCommand) -> ApiResult<()> {
+        self.extension_cover_replying(node_id, command, &mut None)
+    }
+
+    /// Un ordre de volet demandé par une règle (`Event::CoverRequested`) : `reply` apprend si
+    /// l'ordre est vraiment parti, ou pourquoi non (#40). Toujours répondu, même si l'ordre est
+    /// refusé ici.
+    pub fn set_cover_for_rule(
+        &self,
+        node_id: u64,
+        command: CoverCommand,
+        reply: Option<crate::cover_reply::Reply>,
+    ) -> ApiResult<()> {
+        if !protocol::events::is_extension_id(node_id) {
+            let result = self.set_cover(node_id, command);
+            crate::cover_reply::answer(
+                reply,
+                result
+                    .as_ref()
+                    .map(|_| ())
+                    .map_err(|e| crate::cover_reply::Failure {
+                        why: e.detail.clone().unwrap_or_else(|| "refusé".into()),
+                        retry: false,
+                    }),
+            );
+            return result;
+        }
+        let mut reply = reply;
+        let result = self
+            .device_info(node_id)
+            .and_then(|_| self.extension_cover_replying(node_id, command, &mut reply));
+        // Refusé avant d'atteindre la file : on le dit (sinon la file a répondu, ou répondra).
+        if let Err(e) = &result {
+            crate::cover_reply::answer(
+                reply,
+                Err(crate::cover_reply::Failure {
+                    why: e.detail.clone().unwrap_or_else(|| "refusé".into()),
+                    retry: false,
+                }),
+            );
+        }
+        result
+    }
+
+    /// `reply` n'est pris (et répondu par la file) que si l'ordre atteint l'extension.
+    fn extension_cover_replying(
+        &self,
+        node_id: u64,
+        command: CoverCommand,
+        reply: &mut Option<crate::cover_reply::Reply>,
+    ) -> ApiResult<()> {
         use crate::extensions::overkiz::Order;
         use crate::extensions::somfy::{OrderError, Somfy};
         let order = match command {
@@ -1379,7 +1472,13 @@ impl Hub {
         if self.stopping.load(Ordering::SeqCst) {
             return Err(ApiError::new(ErrorCode::Unavailable));
         }
-        let queued = Somfy::order(self.extensions.somfy(), node_id, order, now_unix());
+        let queued = Somfy::order_replying(
+            self.extensions.somfy(),
+            node_id,
+            order,
+            now_unix(),
+            reply.take(),
+        );
         self.sync_extension_devices();
         queued.map_err(|e| match e {
             OrderError::Disabled => ApiError::with_detail(

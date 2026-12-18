@@ -844,6 +844,8 @@ pub fn describe(entry: &Entry) -> (Tone, String) {
             format!("{} : « {said} »", who_label(entry))
         }
         Action::Phone if detail == "cleared" => format!("Téléphone de {target} retiré"),
+        Action::Phone if detail == "added" => format!("Autre téléphone de {target} relié"),
+        Action::Phone if detail == "removed" => format!("Un téléphone de {target} retiré"),
         Action::Phone => format!("Téléphone de {target} relié"),
         Action::BoxSetting => match detail {
             "linked" => "Box de la maison reliée".to_string(),

@@ -129,6 +129,25 @@ pub struct Firing {
     pub passage: Option<Box<protocol::wire::DetectionEventView>>,
 }
 
+/// Ce que [`run`] relit après chaque attente (« Attendre … ») : la règle telle qu'elle est
+/// **maintenant** dans le moteur. Sans moteur (essais de `run`), rien n'est relu.
+#[derive(Clone, Default)]
+pub struct Watch {
+    engine: Option<Arc<std::sync::Mutex<Engine>>>,
+    /// « Essayer la règle » : partie à la demande, sans regarder si elle est active ni ses
+    /// conditions ; seule une règle supprimée ou modifiée l'arrête.
+    trial: bool,
+}
+
+impl Watch {
+    /// Pourquoi ne pas continuer, ou `None` : la règle est toujours voulue.
+    fn stop_reason(&self, rule: &Rule) -> Option<&'static str> {
+        let engine = self.engine.as_ref()?;
+        let engine = engine.lock().unwrap_or_else(|e| e.into_inner());
+        engine.still_wanted(rule, &Clock::local(), self.trial).err()
+    }
+}
+
 #[derive(Default)]
 pub struct Engine {
     rules: Vec<Rule>,
@@ -387,8 +406,60 @@ impl Engine {
             .unwrap_or_else(|| format!("Nœud {node_id:016X}"))
     }
 
+    /// Après une attente : la règle existe toujours, n'a pas changé et est toujours active, et la
+    /// maison est toujours dans un des modes de sa condition « mode ». Les autres conditions ne sont
+    /// pas revues : les actions de la règle elle-même les changent souvent (« si la lampe est
+    /// éteinte : allumer, attendre 5 min, éteindre »), et les plages horaires ont été vérifiées au
+    /// départ. Pour la même raison, une règle qui change elle-même le mode ne revoit pas sa
+    /// condition « mode ». `trial` : un essai à la demande ne regarde ni l'interrupteur ni le mode.
+    pub fn still_wanted(
+        &self,
+        rule: &Rule,
+        clock: &Clock,
+        trial: bool,
+    ) -> Result<(), &'static str> {
+        let Some(now) = self.rules.iter().find(|r| r.id == rule.id) else {
+            return Err("la règle a été supprimée pendant l'attente");
+        };
+        if !trial && !now.enabled {
+            return Err("la règle a été désactivée pendant l'attente");
+        }
+        // L'interrupteur mis à part : il vient d'être regardé (et un essai peut partir d'une règle
+        // désactivée).
+        let unchanged = Rule {
+            enabled: rule.enabled,
+            ..now.clone()
+        } == *rule;
+        if !unchanged {
+            return Err("la règle a été modifiée pendant l'attente");
+        }
+        if trial {
+            return Ok(());
+        }
+        let sets_mode = now
+            .actions
+            .iter()
+            .any(|a| matches!(a, Action::SetMode { .. }));
+        let mode_holds = sets_mode
+            || now
+                .conditions
+                .iter()
+                .filter(|c| matches!(c, Condition::Mode { .. }))
+                .all(|c| self.condition_holds(c, clock));
+        if !mode_holds {
+            return Err("la maison a changé de mode");
+        }
+        Ok(())
+    }
+
     fn conditions_hold(&self, rule: &Rule, clock: &Clock) -> bool {
-        rule.conditions.iter().all(|c| match c {
+        rule.conditions
+            .iter()
+            .all(|c| self.condition_holds(c, clock))
+    }
+
+    fn condition_holds(&self, c: &Condition, clock: &Clock) -> bool {
+        match c {
             Condition::TimeBetween { from, to } => {
                 let f = from.0 as u32 * 60 + from.1 as u32;
                 let t = to.0 as u32 * 60 + to.1 as u32;
@@ -418,7 +489,7 @@ impl Engine {
             Condition::Mode { is } => is.contains(&self.mode),
             // Refusée par la validation ; jamais vraie si elle arrivait quand même.
             Condition::Unknown => false,
-        })
+        }
     }
 
     /// Vérifie conditions et anti-rafale, puis prépare l'exécution.
@@ -778,6 +849,71 @@ async fn webhook(url: String, body: String) -> Result<String> {
     Ok(code)
 }
 
+/// Attente maximale de la réponse d'un ordre de volet d'extension : la file de Somfy envoie un
+/// ordre à la fois, chacun en quelques secondes.
+fn cover_reply_wait() -> Duration {
+    if cfg!(test) {
+        Duration::from_millis(300)
+    } else {
+        Duration::from_secs(60)
+    }
+}
+
+/// Délai avant de réessayer un ordre que Somfy n'a pas reçu : un peu plus que l'attente que
+/// l'extension s'impose après un échec (1 min), pour que l'ordre reste récent.
+fn cover_retry_after() -> Duration {
+    if cfg!(test) {
+        Duration::from_millis(10)
+    } else {
+        Duration::from_secs(65)
+    }
+}
+
+/// Un ordre à un volet d'extension, demandé au hub par `Event::CoverRequested`, et son vrai
+/// résultat. Un seul nouvel essai, seulement si Somfy ne répondait pas, et si la règle est toujours
+/// voulue (voir [`Watch`]). `Err` : pourquoi, en français.
+async fn extension_cover(
+    ui: &EventSink,
+    node_id: u64,
+    command: protocol::automation::CoverCommand,
+    watch: &Watch,
+    rule: &Rule,
+) -> Result<(), String> {
+    let mut retried = false;
+    loop {
+        let (request, answer) = crate::cover_reply::register();
+        ui.send(Event::CoverRequested {
+            node_id,
+            command,
+            request,
+        });
+        let outcome = match tokio::time::timeout(cover_reply_wait(), answer).await {
+            Ok(Ok(outcome)) => outcome,
+            // Personne n'a répondu : l'ordre a été remplacé par un plus récent, ou la file vidée
+            // (extension éteinte, serveur qui s'arrête).
+            Ok(Err(_)) => return Err("ordre abandonné, remplacé ou extension arrêtée".into()),
+            Err(_) => {
+                drop(crate::cover_reply::take(request));
+                return Err("pas de réponse de l'extension à temps".into());
+            }
+        };
+        match outcome {
+            Ok(()) => return Ok(()),
+            Err(failure) if failure.retry && !retried => {
+                retried = true;
+                tokio::time::sleep(cover_retry_after()).await;
+                if let Some(why) = watch.stop_reason(rule) {
+                    return Err(format!("{}, pas de nouvel essai : {why}", failure.why));
+                }
+            }
+            Err(failure) if retried => {
+                return Err(format!("{}, même au second essai", failure.why))
+            }
+            Err(failure) => return Err(failure.why),
+        }
+    }
+}
+
 /// Exécute les actions d'une règle dans l'ordre et rend compte à l'interface.
 async fn run(
     firing: Firing,
@@ -785,6 +921,7 @@ async fn run(
     ui: EventSink,
     device_names: HashMap<u64, String>,
     lights: HashSet<u64>,
+    watch: Watch,
 ) {
     let mut lines = Vec::new();
     let mut ok = true;
@@ -828,7 +965,8 @@ async fn run(
                     .with_context(|| format!("{} : {}", name, command.label().to_lowercase()))
             }
             // Un volet d'extension (Somfy) : le hub le pilote (la pompe d'événements met l'ordre en
-            // file) ; le moteur ne sait que « demandé », pas « arrivé ».
+            // file, l'extension l'envoie). La règle attend de savoir s'il est vraiment parti, le
+            // réessaie une fois si Somfy ne répondait pas, et prévient en cas d'échec (#40).
             Action::SetCover { node_id, command }
                 if protocol::events::is_extension_id(*node_id) =>
             {
@@ -836,15 +974,19 @@ async fn run(
                     .get(node_id)
                     .cloned()
                     .unwrap_or_else(|| format!("{node_id:016X}"));
-                ui.send(Event::CoverRequested {
-                    node_id: *node_id,
-                    command: *command,
-                });
-                Ok(format!(
-                    "{} : {} (demandé)",
-                    name,
-                    command.label().to_lowercase()
-                ))
+                let what = format!("{} : {}", name, command.label().to_lowercase());
+                match extension_cover(&ui, *node_id, *command, &watch, &firing.rule).await {
+                    Ok(()) => Ok(what),
+                    Err(why) => {
+                        ui.send(Event::Notification {
+                            title: "Volet non commandé".to_string(),
+                            message: format!("Règle « {} » : {} ({why}).", firing.rule.name, what),
+                            at: now_unix(),
+                            passage: None,
+                        });
+                        Err(anyhow::anyhow!("{what} : {why}"))
+                    }
+                }
             }
             Action::SetCover { node_id, command } => {
                 let name = device_names
@@ -878,11 +1020,20 @@ async fn run(
                 Ok(format!("attente {s} s"))
             }
         };
+        let waited = matches!(action, Action::Delay { .. });
         match result {
             Ok(line) => lines.push(line),
             Err(e) => {
                 ok = false;
                 lines.push(format!("échec : {e:#}"));
+            }
+        }
+        // Pendant l'attente, la règle a pu être désactivée, modifiée ou supprimée, ou la maison
+        // changer de mode : la suite n'est plus voulue.
+        if waited {
+            if let Some(why) = watch.stop_reason(&firing.rule) {
+                lines.push(format!("arrêtée : {why}"));
+                break;
             }
         }
     }
@@ -928,45 +1079,58 @@ pub fn spawn(
     actuator: Arc<dyn Actuator>,
 ) {
     tokio::spawn(async move {
-        let mut engine = Engine::new(rules);
+        let shared = Arc::new(std::sync::Mutex::new(Engine::new(rules)));
+        let engine_of = || shared.lock().unwrap_or_else(|p| p.into_inner());
         // Le mode enregistré, tel que le hub l'a lu : retenu sans rien déclencher.
-        engine.init_mode(mode);
+        engine_of().init_mode(mode);
         let mut tick = tokio::time::interval(TICK);
         loop {
+            let mut trial = false;
             let firings = tokio::select! {
                 ev = events.recv() => match ev {
-                    Some(ev) => engine.on_event(&ev, &Clock::local()),
+                    Some(ev) => engine_of().on_event(&ev, &Clock::local()),
                     None => break,
                 },
                 cmd = commands.recv() => match cmd {
-                    Some(EngineCommand::SetRules(rules)) => { engine.set_rules(rules); Vec::new() }
-                    Some(EngineCommand::Mode(mode, source)) => engine.on_mode(mode, &source, &Clock::local()),
-                    Some(EngineCommand::Detection(event, opening, awaiting, faces)) => engine.on_detection_with(&event, opening, awaiting, faces, &Clock::local()),
-                    Some(EngineCommand::Faces(event, who)) => engine.on_faces(&event, &who, &Clock::local()),
-                    Some(EngineCommand::Described(event)) => engine.on_described(&event, &Clock::local()),
-                    Some(EngineCommand::Test(id)) => engine
-                        .rule(id)
-                        .cloned()
-                        .map(|rule| Firing { rule, device: "test".into(), value: "test".into(), time: Clock::local().hhmm(), description: "Une personne se tient devant la porte.".into(), niveau: "suspect".into(), who: "Anna".into(), source: "test".into(), passage: None })
-                        .into_iter()
-                        .collect(),
+                    Some(EngineCommand::SetRules(rules)) => { engine_of().set_rules(rules); Vec::new() }
+                    Some(EngineCommand::Mode(mode, source)) => engine_of().on_mode(mode, &source, &Clock::local()),
+                    Some(EngineCommand::Detection(event, opening, awaiting, faces)) => engine_of().on_detection_with(&event, opening, awaiting, faces, &Clock::local()),
+                    Some(EngineCommand::Faces(event, who)) => engine_of().on_faces(&event, &who, &Clock::local()),
+                    Some(EngineCommand::Described(event)) => engine_of().on_described(&event, &Clock::local()),
+                    Some(EngineCommand::Test(id)) => {
+                        trial = true;
+                        engine_of()
+                            .rule(id)
+                            .cloned()
+                            .map(|rule| Firing { rule, device: "test".into(), value: "test".into(), time: Clock::local().hhmm(), description: "Une personne se tient devant la porte.".into(), niveau: "suspect".into(), who: "Anna".into(), source: "test".into(), passage: None })
+                            .into_iter()
+                            .collect()
+                    }
                     None => break,
                 },
-                _ = tick.tick() => engine.on_tick(&Clock::local()),
+                _ = tick.tick() => engine_of().on_tick(&Clock::local()),
             };
             for f in firings {
-                let names = engine
-                    .nodes
-                    .iter()
-                    .map(|(id, n)| (*id, n.name.clone()))
-                    .collect();
-                let lights = engine
-                    .nodes
-                    .iter()
-                    .filter(|(_, n)| n.light)
-                    .map(|(id, _)| *id)
-                    .collect();
-                tokio::spawn(run(f, actuator.clone(), ui.clone(), names, lights));
+                let (names, lights) = {
+                    let engine = engine_of();
+                    let names = engine
+                        .nodes
+                        .iter()
+                        .map(|(id, n)| (*id, n.name.clone()))
+                        .collect();
+                    let lights = engine
+                        .nodes
+                        .iter()
+                        .filter(|(_, n)| n.light)
+                        .map(|(id, _)| *id)
+                        .collect();
+                    (names, lights)
+                };
+                let watch = Watch {
+                    engine: Some(Arc::clone(&shared)),
+                    trial,
+                };
+                tokio::spawn(run(f, actuator.clone(), ui.clone(), names, lights, watch));
             }
         }
     });
@@ -1659,6 +1823,294 @@ mod tests {
         }
     }
 
+    /// #39 : après une attente, une règle désactivée, supprimée ou modifiée, ou dont une condition
+    /// ne tient plus (le mode a changé), ne fait plus la suite.
+    #[tokio::test]
+    async fn a_rule_changed_during_its_wait_stops_there() {
+        let mut rule = Rule::new(7);
+        rule.name = "Volets 30 min après la porte".into();
+        rule.conditions = vec![
+            Condition::Mode {
+                is: vec![HomeMode::Absent],
+            },
+            // Vraie au départ ; une attente peut en sortir : jamais revue après l'attente.
+            Condition::TimeBetween {
+                from: (0, 0),
+                to: (0, 0),
+            },
+        ];
+        rule.actions = vec![
+            Action::Delay { seconds: 0 },
+            Action::Notify {
+                title: "suite".into(),
+                message: "suite".into(),
+            },
+        ];
+        let firing = |rule: &Rule| Firing {
+            rule: rule.clone(),
+            device: String::new(),
+            value: String::new(),
+            time: "12:00".into(),
+            description: String::new(),
+            niveau: String::new(),
+            who: String::new(),
+            source: String::new(),
+            passage: None,
+        };
+        // Ce que le moteur tient pendant l'attente → ce que le journal de la règle doit dire.
+        let mut disabled = rule.clone();
+        disabled.enabled = false;
+        let mut edited = rule.clone();
+        edited.name = "Autre nom".into();
+        let cases: Vec<(Vec<Rule>, HomeMode, bool, Option<&str>)> = vec![
+            (vec![rule.clone()], HomeMode::Absent, false, None),
+            (
+                vec![disabled.clone()],
+                HomeMode::Absent,
+                false,
+                Some("désactivée"),
+            ),
+            (vec![], HomeMode::Absent, false, Some("supprimée")),
+            (vec![edited], HomeMode::Absent, false, Some("modifiée")),
+            (
+                vec![rule.clone()],
+                HomeMode::Present,
+                false,
+                Some("changé de mode"),
+            ),
+            // « Essayer la règle » : ni l'interrupteur ni les conditions.
+            (vec![disabled], HomeMode::Present, true, None),
+        ];
+        for (rules, mode, trial, stop) in cases {
+            // Un essai part de la règle telle qu'elle est (désactivée ici).
+            let started = if trial {
+                rules[0].clone()
+            } else {
+                rule.clone()
+            };
+            let mut engine = Engine::new(rules);
+            engine.init_mode(mode);
+            let watch = Watch {
+                engine: Some(Arc::new(std::sync::Mutex::new(engine))),
+                trial,
+            };
+            let (tx, rx) = std::sync::mpsc::channel();
+            run(
+                firing(&started),
+                Arc::new(NoActuator),
+                EventSink::new(tx),
+                HashMap::new(),
+                HashSet::new(),
+                watch,
+            )
+            .await;
+            let events: Vec<Event> = rx.try_iter().collect();
+            let notified = events
+                .iter()
+                .any(|e| matches!(e, Event::Notification { .. }));
+            let detail = events
+                .iter()
+                .find_map(|e| match e {
+                    Event::RuleRun { detail, ok, .. } => {
+                        assert!(*ok, "{detail}");
+                        Some(detail.clone())
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            match stop {
+                None => assert!(notified && !detail.contains("arrêtée"), "{detail}"),
+                Some(why) => {
+                    assert!(!notified, "{detail}");
+                    assert!(
+                        detail.contains("arrêtée") && detail.contains(why),
+                        "{detail}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Les actions de la règle changent souvent ses propres conditions : elles ne l'arrêtent pas.
+    #[tokio::test]
+    async fn a_rule_whose_own_actions_change_its_conditions_runs_to_the_end() {
+        // « Si la lampe est éteinte : allumer, attendre, prévenir » (la lampe est allumée pendant
+        // l'attente) ; « si Présent : passer en Nuit, attendre, prévenir » (le mode a changé).
+        let mut lamp = Rule::new(8);
+        lamp.conditions = vec![Condition::Switch {
+            node_id: 4,
+            on: false,
+        }];
+        lamp.actions = vec![
+            Action::Delay { seconds: 0 },
+            Action::Notify {
+                title: "suite".into(),
+                message: "suite".into(),
+            },
+        ];
+        let mut night = Rule::new(9);
+        night.conditions = vec![Condition::Mode {
+            is: vec![HomeMode::Present],
+        }];
+        night.actions = vec![
+            Action::SetMode {
+                mode: HomeMode::Nuit,
+            },
+            Action::Delay { seconds: 0 },
+            Action::Notify {
+                title: "suite".into(),
+                message: "suite".into(),
+            },
+        ];
+        for rule in [lamp, night] {
+            let mut engine = Engine::new(vec![rule.clone()]);
+            engine.init_mode(HomeMode::Nuit);
+            engine.on_event(
+                &Event::State {
+                    node_id: 4,
+                    kind: StateKind::OnOff,
+                    value: true,
+                    at: now_unix(),
+                },
+                &Clock::local(),
+            );
+            let watch = Watch {
+                engine: Some(Arc::new(std::sync::Mutex::new(engine))),
+                trial: false,
+            };
+            let (tx, rx) = std::sync::mpsc::channel();
+            run(
+                Firing {
+                    rule,
+                    device: String::new(),
+                    value: String::new(),
+                    time: "12:00".into(),
+                    description: String::new(),
+                    niveau: String::new(),
+                    who: String::new(),
+                    source: String::new(),
+                    passage: None,
+                },
+                Arc::new(NoActuator),
+                EventSink::new(tx),
+                HashMap::new(),
+                HashSet::new(),
+                watch,
+            )
+            .await;
+            let events: Vec<Event> = rx.try_iter().collect();
+            assert!(
+                events
+                    .iter()
+                    .any(|e| matches!(e, Event::Notification { .. })),
+                "{events:?}"
+            );
+        }
+    }
+
+    /// #40 : un volet Somfy commandé par une règle n'est « réussi » que si l'ordre est vraiment
+    /// parti ; Somfy qui ne répond pas : un seul nouvel essai, puis l'échec est dit et notifié.
+    #[tokio::test]
+    async fn an_extension_cover_rule_waits_for_the_real_result_and_retries_once() {
+        use crate::cover_reply::{self, Failure};
+        let shutter = protocol::events::EXTENSION_ID_MIN + 5;
+        let mut rule = Rule::new(3);
+        rule.name = "Volets du soir".into();
+        rule.actions = vec![Action::SetCover {
+            node_id: shutter,
+            command: CoverCommand::Close,
+        }];
+        let unreachable = || {
+            Some(Err(Failure {
+                why: "Somfy ne répond pas".into(),
+                retry: true,
+            }))
+        };
+        let refused = || {
+            Some(Err(Failure {
+                why: "Somfy refuse l'identifiant ou le mot de passe".into(),
+                retry: false,
+            }))
+        };
+        // Les réponses successives de « l'extension » (`None` : l'ordre est abandonné) → la règle
+        // a-t-elle réussi, combien d'ordres sont partis vers le hub, et ce que dit son journal.
+        let cases: Vec<(Vec<Option<cover_reply::Outcome>>, bool, usize, &str)> = vec![
+            (vec![Some(Ok(()))], true, 1, "Volet salon : fermer"),
+            (
+                vec![unreachable(), Some(Ok(()))],
+                true,
+                2,
+                "Volet salon : fermer",
+            ),
+            (vec![unreachable(), unreachable()], false, 2, "second essai"),
+            (vec![refused()], false, 1, "refuse"),
+            (vec![None], false, 1, "abandonné"),
+        ];
+        for (answers, ok, sent, says) in cases {
+            let (tx, rx) = std::sync::mpsc::channel::<Event>();
+            // La pompe d'événements et l'extension : répondent dans l'ordre prévu.
+            let pump = std::thread::spawn(move || {
+                let mut answers = answers.into_iter();
+                let mut seen = Vec::new();
+                while let Ok(event) = rx.recv_timeout(Duration::from_secs(2)) {
+                    if let Event::CoverRequested { request, .. } = &event {
+                        let reply = cover_reply::take(*request);
+                        match answers.next().flatten() {
+                            Some(outcome) => cover_reply::answer(reply, outcome),
+                            None => drop(reply),
+                        }
+                    }
+                    let done = matches!(event, Event::RuleRun { .. });
+                    seen.push(event);
+                    if done {
+                        break;
+                    }
+                }
+                seen
+            });
+            let names = HashMap::from([(shutter, "Volet salon".to_string())]);
+            run(
+                Firing {
+                    rule: rule.clone(),
+                    device: String::new(),
+                    value: String::new(),
+                    time: "21:30".into(),
+                    description: String::new(),
+                    niveau: String::new(),
+                    who: String::new(),
+                    source: String::new(),
+                    passage: None,
+                },
+                Arc::new(NoActuator),
+                EventSink::new(tx),
+                names,
+                HashSet::new(),
+                Watch::default(),
+            )
+            .await;
+            let events = pump.join().unwrap();
+            let requests = events
+                .iter()
+                .filter(|e| matches!(e, Event::CoverRequested { .. }))
+                .count();
+            assert_eq!(requests, sent, "{says}");
+            let (run_ok, detail) = events
+                .iter()
+                .find_map(|e| match e {
+                    Event::RuleRun { ok, detail, .. } => Some((*ok, detail.clone())),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(run_ok, ok, "{detail}");
+            assert!(detail.contains(says), "{detail}");
+            assert!(!detail.contains("demandé"), "{detail}");
+            let notified = events.iter().any(
+                |e| matches!(e, Event::Notification { title, .. } if title == "Volet non commandé"),
+            );
+            assert_eq!(notified, !ok, "{detail}");
+        }
+    }
+
     /// « Changer le mode » : l'action demande le mode au serveur (même chemin qu'une demande
     /// d'API) et le journal des règles le dit.
     #[tokio::test]
@@ -1691,6 +2143,7 @@ mod tests {
             EventSink::new(tx),
             HashMap::new(),
             HashSet::new(),
+            Watch::default(),
         )
         .await;
         let events: Vec<Event> = rx.try_iter().collect();
@@ -1981,6 +2434,7 @@ mod tests {
             EventSink::new(tx),
             HashMap::new(),
             HashSet::new(),
+            Watch::default(),
         )
         .await;
         let events: Vec<Event> = rx.try_iter().collect();

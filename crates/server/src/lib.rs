@@ -10,6 +10,7 @@ pub mod automation;
 pub mod backup;
 pub mod cameras;
 pub mod confirmations;
+pub mod cover_reply;
 pub(crate) mod curl;
 pub mod demo;
 pub mod descriptions;

@@ -416,8 +416,19 @@ fn pump_events(rx: mpsc::Receiver<Event>, hub: &Hub, stop: &AtomicBool, fatal: &
         }
         // Une règle commande un volet d'extension (Somfy) : même chemin qu'une demande d'API
         // (`Hub::set_cover` met l'ordre en file ; rien de long ici).
-        if let Event::CoverRequested { node_id, command } = &event {
-            if let Err(e) = hub.set_cover(*node_id, *command) {
+        if let Event::CoverRequested {
+            node_id,
+            command,
+            request,
+        } = &event
+        {
+            // La règle qui attend apprend le résultat (#40) ; sans elle, le journal le dit.
+            let reply = crate::cover_reply::take(*request);
+            let waited = reply.is_some();
+            if let Err(e) = hub.set_cover_for_rule(*node_id, *command, reply) {
+                if waited {
+                    return;
+                }
                 let name = hub
                     .device_name(*node_id)
                     .unwrap_or_else(|| format!("{node_id:#x}"));

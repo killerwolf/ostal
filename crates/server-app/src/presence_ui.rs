@@ -26,19 +26,21 @@ use crate::ui::{sheet, widgets};
 
 const RELOAD_EVERY: Duration = Duration::from_secs(2);
 
-/// La feuille « Téléphone de X » : un choix parmi ceux vus sur le Wi-Fi, ou aucun.
+/// La feuille « Téléphones de X » : ses appareils (chacun peut être retiré), et un appareil vu sur
+/// le Wi-Fi à lui ajouter. Un iPhone a une adresse différente sur chaque réseau Wi-Fi de la box : on
+/// l'ajoute depuis chacun.
 #[derive(Default)]
 pub struct PhonePicker {
     user_id: Option<String>,
-    /// `None` : aucun téléphone.
+    /// L'appareil libre à ajouter.
     choice: Option<String>,
     error: Option<String>,
 }
 
 impl PhonePicker {
-    pub fn open(&mut self, user_id: &str, current: Option<String>) {
+    pub fn open(&mut self, user_id: &str) {
         self.user_id = Some(user_id.to_string());
-        self.choice = current;
+        self.choice = None;
         self.error = None;
     }
 
@@ -47,60 +49,99 @@ impl PhonePicker {
         if self.user_id.as_deref() != Some(user.id.as_str()) {
             return;
         }
-        let current = hub.wifi().phone_of(&user.id);
-        let mut names = hub.wifi().free_hosts(false);
-        if let Some(c) = &current {
-            names.insert(0, c.clone());
-        }
-        let title = format!("Téléphone de {}", user.display_name);
+        let mine = hub.wifi().phones_of(&user.id);
+        let names = hub.wifi().free_hosts(false);
+        let full = mine.len() >= ostal_server::wifi::MAX_PHONES_PER_USER;
+        let title = format!("Téléphones de {}", user.display_name);
         let spec = sheet::Sheet {
-            primary: Some("Enregistrer"),
-            dirty: self.choice != current,
+            primary: Some("Ajouter"),
+            enabled: self.choice.is_some() && !full,
+            dirty: self.choice.is_some(),
             ..sheet::Sheet::new(&title)
         };
         let (choice, error) = (&mut self.choice, self.error.clone());
+        let mut remove: Option<String> = None;
         let event = sheet::show(ctx, spec, |ui| {
-            ui.label("Choisissez son téléphone parmi ceux vus sur le Wi-Fi.");
-            if names.is_empty() {
-                widgets::hint(
-                    ui,
-                    "Aucun téléphone non attribué vu sur le Wi-Fi pour l'instant.",
-                );
+            if mine.is_empty() {
+                ui.label("Aucun téléphone pour l'instant.");
             }
-            for name in &names {
-                let selected = choice
-                    .as_deref()
-                    .is_some_and(|c| c.eq_ignore_ascii_case(name));
-                if ui.radio(selected, name).clicked() {
-                    *choice = Some(name.clone());
+            for name in &mine {
+                if widgets::value_row(ui, name, "", Some("Retirer")) {
+                    remove = Some(name.clone());
                 }
             }
-            if ui.radio(choice.is_none(), "Aucun téléphone").clicked() {
-                *choice = None;
+            ui.separator();
+            if full {
+                widgets::hint(
+                    ui,
+                    "Nombre maximal de téléphones atteint : retirez-en un pour en ajouter un autre.",
+                );
+            } else {
+                ui.label("Ajouter un appareil vu sur le Wi-Fi :");
+                widgets::hint(
+                    ui,
+                    "Un iPhone change d'adresse et de nom sur chaque réseau Wi-Fi de la box : ajoutez-le une fois depuis chacun.",
+                );
+                if names.is_empty() {
+                    widgets::hint(
+                        ui,
+                        "Aucun téléphone non attribué vu sur le Wi-Fi pour l'instant.",
+                    );
+                }
+                for name in &names {
+                    let selected = choice
+                        .as_deref()
+                        .is_some_and(|c| c.eq_ignore_ascii_case(name));
+                    if ui.radio(selected, name).clicked() {
+                        *choice = Some(name.clone());
+                    }
+                }
             }
             if let Some(e) = &error {
                 widgets::error_line(ui, e);
             }
         });
+        if let Some(name) = remove {
+            self.error = hub
+                .wifi_remove_phone(&user.id, &name, &Who::server_app(), &user.display_name)
+                .err()
+                .map(|_| "Ce téléphone n'a pas pu être retiré.".to_string());
+            return;
+        }
         match event {
             sheet::Event::Open => {}
             sheet::Event::Cancel => *self = Self::default(),
             sheet::Event::Primary => {
-                match hub.wifi_assign(
+                let Some(name) = self.choice.clone() else {
+                    return;
+                };
+                match hub.wifi_add_phone(
                     &user.id,
-                    self.choice.as_deref(),
+                    &name,
                     false,
                     &Who::server_app(),
                     &user.display_name,
                 ) {
-                    Ok(_) => *self = Self::default(),
-                    Err(_) => {
-                        self.error =
-                            Some("Ce téléphone n'est plus libre ou plus vu sur le Wi-Fi.".into())
+                    Ok(_) => {
+                        self.choice = None;
+                        self.error = None;
                     }
+                    Err(e) => self.error = Some(phone_error(e).into()),
                 }
             }
         }
+    }
+}
+
+/// La phrase d'un téléphone qui n'a pas pu être attribué.
+fn phone_error(e: ostal_server::wifi::AssignError) -> &'static str {
+    use ostal_server::wifi::AssignError;
+    match e {
+        AssignError::TooMany => {
+            "Cette personne a déjà le nombre maximal de téléphones : retirez-en un d'abord."
+        }
+        AssignError::Storage => "Le réglage n'a pas pu être enregistré.",
+        _ => "Ce téléphone n'est plus libre ou plus vu sur le Wi-Fi.",
     }
 }
 
@@ -397,25 +438,26 @@ impl PresenceUi {
         snap: &Snapshot,
     ) {
         let p = theme::palette(ui);
-        let mut change: Option<(String, Option<String>)> = None;
+        let mut change: Option<String> = None;
         let mut pick: Option<String> = None;
         widgets::section(ui, "Téléphones", |ui| {
             if snap.rows.is_empty() {
                 ui.label(RichText::new("Aucun compte.").color(p.text_secondary));
             }
             for row in &snap.rows {
-                let value = format!(
-                    "{} · {}",
-                    row.phone.as_deref().unwrap_or("pas de téléphone"),
-                    row.state
-                );
-                let action = snap.status.linked.then_some(if row.phone.is_some() {
-                    "Changer…"
+                let phones = if row.phones.is_empty() {
+                    "pas de téléphone".to_string()
                 } else {
+                    row.phones.join(", ")
+                };
+                let value = format!("{phones} · {}", row.state);
+                let action = snap.status.linked.then_some(if row.phones.is_empty() {
                     "Attribuer…"
+                } else {
+                    "Modifier…"
                 });
                 if widgets::value_row(ui, &row.name, &value, action) {
-                    change = Some((row.user_id.clone(), row.phone.clone()));
+                    change = Some(row.user_id.clone());
                 }
             }
             if !snap.free.is_empty() {
@@ -428,8 +470,8 @@ impl PresenceUi {
             }
             widgets::hint(ui, presence::PRIVACY_NOTE);
         });
-        if let Some((id, current)) = change {
-            self.picker.open(&id, current);
+        if let Some(id) = change {
+            self.picker.open(&id);
         }
         if pick.is_some() {
             self.assigning = pick;
@@ -445,7 +487,8 @@ impl PresenceUi {
         self.assign_sheet(ctx, hub);
     }
 
-    /// « À qui est ce téléphone ? »
+    /// « À qui est ce téléphone ? » : il s'ajoute aux appareils de la personne choisie (le même
+    /// téléphone vu sur l'autre réseau Wi-Fi de la box), sans retirer les autres.
     fn assign_sheet(&mut self, ctx: &egui::Context, hub: &Hub) {
         let Some(name) = self.assigning.clone() else {
             return;
@@ -461,19 +504,14 @@ impl PresenceUi {
             }
         });
         if let Some(user) = chosen {
-            if hub
-                .wifi_assign(
-                    &user.id,
-                    Some(&name),
-                    false,
-                    &Who::server_app(),
-                    &user.display_name,
-                )
-                .is_err()
-            {
-                self.notice = Some(Notice::Err(
-                    "Ce téléphone n'est plus libre ou plus vu sur le Wi-Fi.".into(),
-                ));
+            if let Err(e) = hub.wifi_add_phone(
+                &user.id,
+                &name,
+                false,
+                &Who::server_app(),
+                &user.display_name,
+            ) {
+                self.notice = Some(Notice::Err(phone_error(e).into()));
             }
             self.assigning = None;
         } else if event == sheet::Event::Cancel {

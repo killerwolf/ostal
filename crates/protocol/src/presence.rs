@@ -83,6 +83,10 @@ pub struct PhonesView {
     /// Les noms des téléphones vus sur le Wi-Fi et pas encore attribués. Jamais d'adresse.
     #[serde(default)]
     pub free: Vec<String>,
+    /// Les autres appareils de la personne qui demande (le même téléphone vu sur l'autre réseau
+    /// Wi-Fi de la box, par exemple), après `mine`. Noms seulement.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<String>,
 }
 
 /// Corps de `PUT /api/wifi/phone`.
@@ -91,6 +95,10 @@ pub struct PhoneChoice {
     /// Obligatoire (même `null`) : un corps sans ce champ ne retire jamais le téléphone.
     #[serde(deserialize_with = "required")]
     pub phone: Option<String>,
+    /// `true` : ajouter ce téléphone aux siens (le même téléphone vu sur l'autre réseau Wi-Fi de la
+    /// box) au lieu de remplacer ceux qu'on a. Sans effet avec `phone: null`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub add: bool,
 }
 
 fn required<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
