@@ -272,6 +272,7 @@ pub fn spawn(config: Config, first_lock: (LockOutcome, Option<DataLock>)) -> Han
         desktop_verdicts: startup::VerdictCache::default(),
         retry_at: None,
         retries: 0,
+        notice_since: None,
     };
     std::thread::Builder::new()
         .name("chef-orchestre".into())
@@ -296,6 +297,21 @@ struct Controller {
     /// Prochain essai automatique après un port pris, et nombre d'essais déjà programmés.
     retry_at: Option<Instant>,
     retries: u32,
+    /// Depuis quand le message de réussite est affiché, serveur en marche.
+    notice_since: Option<Instant>,
+}
+
+/// Un message de réussite ne reste pas affiché : il s'efface une minute après, serveur en
+/// marche. Une erreur reste.
+const NOTICE_TTL: Duration = Duration::from_secs(60);
+
+/// `true` quand le message est à effacer ; `since` retient depuis quand on le compte.
+fn notice_expired(notice: Option<&Notice>, since: &mut Option<Instant>, now: Instant) -> bool {
+    if !matches!(notice, Some(Notice::Ok(_))) {
+        *since = None;
+        return false;
+    }
+    now.duration_since(*since.get_or_insert(now)) >= NOTICE_TTL
 }
 
 /// L'attente avant le n-ième essai automatique : 5 s, doublée à chaque fois, 60 s au plus.
@@ -577,6 +593,13 @@ impl Controller {
                     self.after_outcome(outcome);
                     continue;
                 }
+                {
+                    let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    let now = Instant::now();
+                    if notice_expired(state.notice.as_ref(), &mut self.notice_since, now) {
+                        state.notice = None;
+                    }
+                }
                 if last_health.elapsed() >= Duration::from_secs(2) {
                     last_health = Instant::now();
                     let health = health_of(server);
@@ -707,6 +730,10 @@ impl Controller {
             s.notice = None;
         });
         let result = run(self);
+        // Le message s'efface de l'écran : le journal le garde (dossier des anciennes données).
+        if let Ok(message) = &result {
+            log::info!("{message}");
+        }
         let ok = result.is_ok();
         self.set(|s| {
             s.busy = None;
@@ -879,6 +906,24 @@ mod tests {
             .map(|n| retry_delay(*n).as_secs())
             .collect();
         assert_eq!(secs, [5, 10, 20, 40, 60, 60, 60]);
+    }
+
+    #[test]
+    fn a_success_message_goes_after_a_minute_and_an_error_stays() {
+        let t = Instant::now();
+        let ok = Notice::Ok("Compte créé.".into());
+        let mut since = None;
+        assert!(!notice_expired(Some(&ok), &mut since, t));
+        assert!(!notice_expired(
+            Some(&ok),
+            &mut since,
+            t + NOTICE_TTL - Duration::from_secs(1)
+        ));
+        assert!(notice_expired(Some(&ok), &mut since, t + NOTICE_TTL));
+        let err = Notice::Err("non".into());
+        assert!(!notice_expired(Some(&err), &mut since, t + NOTICE_TTL * 9));
+        // Un nouveau message repart de zéro.
+        assert!(!notice_expired(Some(&ok), &mut since, t + NOTICE_TTL * 10));
     }
 
     #[test]
