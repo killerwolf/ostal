@@ -94,6 +94,11 @@ abandonne ce brouillon. Une règle **désactivée** peut garder une adresse inco
 ce que fait l'import d'une sauvegarde de la v0.2.1 pour ses brouillons (voir
 [migration.md](migration.md)).
 
+Une règle **activée** qui ne partirait jamais n'est pas enregistrée non plus : une heure **sans aucun
+jour coché**, ou une plage horaire **qui commence et finit à la même heure**. Le message nomme la règle.
+Une règle déjà enregistrée ainsi par une ancienne version ne bloque rien : ni le démarrage, ni l'import
+d'une sauvegarde, ni l'enregistrement des autres règles.
+
 Si le Mac ne peut pas écrire les règles (disque plein), rien ne change : les anciennes règles restent en
 service, chez tout le monde, et l'app dit que l'enregistrement a échoué. Il en va de même pour le plan.
 

@@ -1634,6 +1634,7 @@ impl Hub {
 
     pub fn set_rules(&self, rules: RuleSet) -> ApiResult<()> {
         let _write = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        validate::possible_rules(&rules, &self.rules())?;
         {
             // Une lumière est un appareil que son propriétaire a rangé comme tel (icône « Lumière »).
             let st = self.lock();
@@ -2692,6 +2693,24 @@ pub(crate) mod tests {
         assert!(hub.rules().rules.is_empty());
         assert!(commands.try_recv().is_err());
         assert!(sub.rx.try_recv().is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_rule_that_can_never_run_is_not_saved() {
+        let dir = temp("regle-impossible");
+        let (hub, mut commands) = hub_with(&dir, 16);
+        let mut rule = Rule::new(9);
+        rule.trigger = protocol::automation::Trigger::Time {
+            hour: 8,
+            minute: 0,
+            days: [false; 7],
+        };
+        let mut rules = RuleSet::default();
+        rules.rules.push(rule);
+        let error = hub.set_rules(rules).unwrap_err();
+        assert_eq!(error.code, ErrorCode::BadRequest);
+        assert!(commands.try_recv().is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

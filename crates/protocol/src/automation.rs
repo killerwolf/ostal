@@ -361,6 +361,17 @@ impl Rule {
         )
     }
 
+    /// Pourquoi cette règle ne partirait jamais, même activée, ou `None`.
+    pub fn never_fires(&self) -> Option<&'static str> {
+        if matches!(self.trigger, Trigger::Time { days, .. } if days == [false; 7]) {
+            return Some("aucun jour n'est coché");
+        }
+        self.conditions
+            .iter()
+            .any(|c| matches!(c, Condition::TimeBetween { from, to } if from == to))
+            .then_some("sa plage horaire commence et finit à la même heure")
+    }
+
     pub fn new(id: u64) -> Self {
         Self {
             id,
@@ -397,6 +408,21 @@ impl Default for RuleSet {
 }
 
 impl RuleSet {
+    /// La première règle **activée** qui ne partirait jamais ([`Rule::never_fires`]), et pourquoi. Une
+    /// règle déjà ainsi dans `stored` (enregistrée par une version qui laissait faire) passe : elle ne
+    /// doit pas empêcher d'enregistrer les autres.
+    pub fn impossible_rule(&self, stored: Option<&RuleSet>) -> Option<(&Rule, &'static str)> {
+        self.rules.iter().filter(|r| r.enabled).find_map(|rule| {
+            let why = rule.never_fires()?;
+            let known = stored.is_some_and(|s| {
+                s.rules
+                    .iter()
+                    .any(|o| o.id == rule.id && o.enabled && o.never_fires().is_some())
+            });
+            (!known).then_some((rule, why))
+        })
+    }
+
     pub fn next_id(&self) -> u64 {
         self.rules.iter().map(|r| r.id).max().unwrap_or(0) + 1
     }

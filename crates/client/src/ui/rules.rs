@@ -55,7 +55,10 @@ pub struct RulesView {
 ///
 /// Une règle **désactivée** peut garder une adresse incomplète (le serveur l'accepte, c'est ce que
 /// l'import d'une sauvegarde de la v0.2.1 produit) : elle ne bloque pas l'envoi des autres.
-fn rules_problem(set: &RuleSet) -> Option<String> {
+///
+/// `stored` : les règles du serveur. Une règle qui ne partirait jamais mais qu'il garde déjà ne bloque pas
+/// l'envoi des autres.
+fn rules_problem(set: &RuleSet, stored: Option<&RuleSet>) -> Option<String> {
     // Un élément d'une version plus récente du serveur (`Unknown`) n'est jamais envoyé : ce
     // serveur le refuserait. Vaut pour toute règle, activée ou non.
     if let Some(why) = set.rules.iter().find_map(unknown_part_problem) {
@@ -74,6 +77,12 @@ fn rules_problem(set: &RuleSet) -> Option<String> {
         })
     }) {
         return Some(why);
+    }
+    if let Some((rule, why)) = set.impossible_rule(stored) {
+        return Some(format!(
+            "la règle « {} » ne partirait jamais : {why}",
+            rule.name
+        ));
     }
     set.rules
         .iter()
@@ -1673,9 +1682,9 @@ mod tests {
         set.rules
             .push(webhook_rule(3, false, "exemple.fr/sans-http"));
         set.rules.push(webhook_rule(4, false, "http://a b"));
-        assert_eq!(rules_problem(&set), None);
+        assert_eq!(rules_problem(&set, None), None);
         set.rules[1].enabled = true;
-        let why = rules_problem(&set).expect("une règle activée doit être complète");
+        let why = rules_problem(&set, None).expect("une règle activée doit être complète");
         assert!(why.contains(&set.rules[1].name), "{why}");
     }
 
@@ -1694,6 +1703,32 @@ mod tests {
             trigger_kind_label(UNKNOWN_TRIGGER_KIND),
             UNKNOWN_TRIGGER_LABEL
         );
+    }
+
+    /// Une règle qui ne partirait jamais reste un brouillon, sauf si le serveur la garde déjà ainsi :
+    /// elle ne doit pas empêcher d'enregistrer les autres.
+    #[test]
+    fn a_rule_that_can_never_run_stays_a_draft_unless_already_saved() {
+        let mut stuck = Rule::new(1);
+        stuck.trigger = Trigger::Time {
+            hour: 8,
+            minute: 0,
+            days: [false; 7],
+        };
+        let saved = RuleSet {
+            version: 1,
+            rules: vec![stuck],
+        };
+        for (server, sent) in [(RuleSet::default(), false), (saved.clone(), true)] {
+            let mut view = RulesView::new();
+            view.on_server(server);
+            view.set = saved.clone();
+            view.set.rules.push(Rule::new(2));
+            view.sync.mark_changed(Instant::now());
+            let later = Instant::now() + std::time::Duration::from_secs(60);
+            assert_eq!(view.poll_save(later, false).is_some(), sent);
+            assert_eq!(view.sync.notice(&view.set).is_none(), sent);
+        }
     }
 
     /// Un déclencheur, une condition ou une action `Unknown` garde l'ensemble en brouillon.
@@ -1715,7 +1750,7 @@ mod tests {
                 version: 1,
                 rules: vec![rule],
             };
-            let why = rules_problem(&set).expect("Unknown doit bloquer");
+            let why = rules_problem(&set, None).expect("Unknown doit bloquer");
             assert!(why.contains(word) && why.contains(&name), "{why}");
             let mut view = RulesView::new();
             view.on_server(RuleSet::default());
@@ -1743,13 +1778,13 @@ mod tests {
             version: 1,
             rules: vec![r.clone()],
         };
-        assert!(rules_problem(&set).is_some_and(|p| p.contains("délai")));
+        assert!(rules_problem(&set, None).is_some_and(|p| p.contains("délai")));
         r.cooldown_s = 60;
         let set = RuleSet {
             version: 1,
             rules: vec![r],
         };
-        assert!(rules_problem(&set).is_none());
+        assert!(rules_problem(&set, None).is_none());
         let mut rule = Rule::new(1);
         rule.trigger = default_trigger(5, &BTreeMap::new());
         assert_eq!(trigger_kind(&rule.trigger), 5);
