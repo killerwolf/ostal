@@ -24,6 +24,8 @@ pub struct Reading {
 pub struct Device {
     pub info: WireNode,
     pub status: WireStatus,
+    /// En panne, et le serveur essaie de le joindre en ce moment (l'état reste « injoignable »).
+    pub retrying: bool,
     pub last_seen: Option<f64>,
     pub mode: Option<WireMode>,
     latest: BTreeMap<Metric, Reading>,
@@ -39,6 +41,7 @@ impl Device {
         Self {
             info,
             status: WireStatus::Connecting,
+            retrying: false,
             last_seen: None,
             mode: None,
             latest: BTreeMap::new(),
@@ -52,6 +55,7 @@ impl Device {
         Self {
             info: view.device,
             status: view.status,
+            retrying: false,
             last_seen: view.last_seen,
             mode: view.mode,
             latest: view
@@ -276,6 +280,7 @@ impl Model {
             .map(|mut d| {
                 d.cover_slider = sliders.get(&d.info.node_id).copied();
                 if let Some(known) = down.get(&d.info.node_id) {
+                    d.retrying = d.status == WireStatus::Connecting;
                     d.status = held(known, d.status);
                 }
                 (d.info.node_id, d)
@@ -331,6 +336,8 @@ impl Model {
                     }
                     _ => None,
                 };
+                d.retrying = matches!(d.status, WireStatus::Unreachable { .. })
+                    && status == WireStatus::Connecting;
                 d.status = held(&d.status, status);
                 line.map_or(Change::Nothing, Change::Journal)
             }
@@ -659,20 +666,29 @@ mod tests {
             Change::Nothing
         );
         assert!(failed(&m), "pendant l'essai");
+        assert!(m.devices[&1].retrying, "l'essai en cours se voit");
         // La panne suivante n'est pas annoncée une seconde fois.
         assert_eq!(event(&mut m, status(down.clone())), Change::Nothing);
         // Un état complet reçu au milieu d'un essai (resynchronisation) ne l'efface pas non plus.
         let mut retrying = view(1, "Salon", Capabilities::default(), vec![]);
         retrying.status = WireStatus::Connecting;
         m.apply_snapshot(snapshot(2, vec![retrying.clone()]));
-        assert!(failed(&m), "après la resynchronisation");
+        assert!(
+            failed(&m) && m.devices[&1].retrying,
+            "après la resynchronisation"
+        );
         // Le retour réel l'efface ; un essai qui suit un retour n'est pas une panne.
         assert_eq!(
             event(&mut m, status(WireStatus::Online)),
             Change::Journal("Salon de nouveau joignable".into())
         );
+        assert!(!m.devices[&1].retrying);
         event(&mut m, status(WireStatus::Connecting));
         assert_eq!(m.devices[&1].status, WireStatus::Connecting);
+        assert!(
+            !m.devices[&1].retrying,
+            "pas en panne : une simple connexion"
+        );
     }
 
     #[test]

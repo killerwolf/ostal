@@ -148,7 +148,10 @@ composants.
   réseau est proposé seul (« Ostal Server trouvé »). Dès la première frappe dans une adresse, les
   champs restent et le serveur trouvé est proposé à côté (« Utiliser ce serveur »). Recherche
   finie sans résultat : « Aucun serveur trouvé » et « Chercher à nouveau ». Le certificat se
-  compare par son **code de vérification**, qu'affiche Ostal Server › Ordinateurs.
+  compare par son **code de vérification**, qu'affiche Ostal Server › Ordinateurs. La carte défile
+  dans une fenêtre basse.
+- **Fiche d'un appareil en panne** (app de bureau) : pendant un essai, « Connexion… (nouvel essai
+  en cours) » remplace le délai, sans que l'appareil cesse d'être « injoignable ».
 - **Bouton principal** (`primary_button`) : fond `accent`, texte `on_accent`, rayon `radius.md`. Un
   seul par écran (« + Ajouter »).
 - **Onglets** (`tab`) : texte seul ; l'onglet choisi a le fond `accent` et le texte `on_accent`.

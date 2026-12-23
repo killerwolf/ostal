@@ -2587,7 +2587,12 @@ impl MatterApp {
                         if let Some(why) = unreachable_text(&device.status) {
                             ui.label(why);
                         }
-                        if *retry_in_s > 0 {
+                        if device.retrying {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(RETRYING);
+                            });
+                        } else if *retry_in_s > 0 {
                             ui.label(format!("Nouvel essai automatique sous {retry_in_s} s."));
                         }
                     });
@@ -2718,7 +2723,9 @@ impl MatterApp {
                                     if let WireStatus::Unreachable { retry_in_s, .. } =
                                         &device.status
                                     {
-                                        if *retry_in_s > 0 {
+                                        if device.retrying {
+                                            ui.label(format!("— {RETRYING}"));
+                                        } else if *retry_in_s > 0 {
                                             ui.label(format!(
                                                 "— nouvel essai automatique sous {retry_in_s} s"
                                             ));
@@ -3050,6 +3057,9 @@ fn status_badge(p: &theme::Palette, status: &WireStatus) -> (Color32, &'static s
         WireStatus::Unreachable { .. } => (p.error, "Injoignable"),
     }
 }
+
+/// Sur la fiche d'un appareil en panne, pendant que le serveur essaie de le joindre.
+const RETRYING: &str = "Connexion… (nouvel essai en cours)";
 
 /// Raison affichée pour un appareil injoignable.
 fn unreachable_text(status: &WireStatus) -> Option<String> {

@@ -51,15 +51,11 @@ pub struct ConnectScreen {
     show_security: bool,
     /// La recherche d'Ostal Server sur le réseau de la maison (Bonjour), lancée à la première
     /// ouverture, quand aucun serveur n'est encore connu.
-    finder: Option<Finder>,
+    finder: Option<Box<dyn Search>>,
     /// L'adresse est saisie à la main : plus de serveur trouvé proposé.
     manual: bool,
     /// Lequel des serveurs trouvés est choisi (s'il y en a plusieurs).
     found_choice: usize,
-    /// Essais : ce que la recherche aurait trouvé, et si elle cherche encore. Les essais ne
-    /// lancent jamais de vraie recherche (elle pourrait trouver le serveur de la maison).
-    #[cfg(test)]
-    injected: (Vec<Found>, bool),
     /// Le prochain retour à l'écran de connexion vient de « Changer de serveur » : la session
     /// est restée ouverte, on peut y revenir.
     resume_armed: bool,
@@ -101,6 +97,36 @@ fn alts_for_submit(
     } else {
         remote.to_string()
     }
+}
+
+/// La recherche du serveur sur le réseau : la vraie, ou celle des essais.
+trait Search {
+    fn found(&self) -> Vec<Found>;
+    fn searching(&self) -> bool;
+}
+
+impl Search for Finder {
+    fn found(&self) -> Vec<Found> {
+        Finder::found(self)
+    }
+    fn searching(&self) -> bool {
+        Finder::searching(self)
+    }
+}
+
+#[cfg(not(test))]
+fn start_search(ctx: &egui::Context) -> Box<dyn Search> {
+    let ctx = ctx.clone();
+    Box::new(Finder::start(std::sync::Arc::new(move || {
+        ctx.request_repaint()
+    })))
+}
+
+/// Les essais ne lancent jamais de vraie recherche : elle pourrait trouver le serveur de la
+/// maison.
+#[cfg(test)]
+fn start_search(_: &egui::Context) -> Box<dyn Search> {
+    tests::start_fake_search()
 }
 
 /// Phrase sous un champ d'adresses quand l'une d'elles est jugée par un certificat public (nom de
@@ -168,8 +194,6 @@ impl ConnectScreen {
             finder: None,
             manual: false,
             found_choice: 0,
-            #[cfg(test)]
-            injected: (Vec::new(), true),
             resume_armed: false,
             resume: false,
         }
@@ -273,51 +297,59 @@ impl ConnectScreen {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(p.bg))
             .show(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(122.0);
-                    // La carte : 420 px pour le formulaire, 480 px pour les écrans de
-                    // certificat et de versions (maquettes Bureau-*.dc.html).
-                    let wide = matches!(
-                        link,
-                        Link::CertificateChanged { .. } | Link::Incompatible { .. }
-                    ) || matches!(self.stage, Stage::Confirm { .. });
-                    let width = if wide { 480.0 } else { 420.0 };
-                    let pad = if wide { (24, 22) } else { (28, 24) };
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(width, 0.0),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            theme::card_frame(ui)
-                                .inner_margin(egui::Margin::symmetric(pad.0, pad.1))
-                                .show(ui, |ui| {
-                                    ui.set_width(width - 2.0 * pad.0 as f32);
-                                    ui.spacing_mut().item_spacing.y = 6.0;
-                                    // Les champs sur fond blanc gardent un trait fin visible.
-                                    let line = egui::Stroke::new(1.0, p.line);
-                                    let w = &mut ui.visuals_mut().widgets;
-                                    w.inactive.bg_stroke = line;
-                                    w.hovered.bg_stroke = line;
-                                    match link {
-                                        Link::CertificateChanged {
-                                            url,
-                                            expected,
-                                            found,
-                                        } => {
-                                            self.show_message(ui);
-                                            self.certificate_changed(
-                                                ui, backend, url, expected, found,
-                                            );
-                                        }
-                                        Link::Incompatible { message } => {
-                                            self.show_message(ui);
-                                            Self::incompatible(ui, backend, message);
-                                        }
-                                        _ => self.form(ui, backend),
-                                    }
-                                });
-                        },
-                    );
-                });
+                // Une fenêtre basse : la carte défile, « Se connecter » reste atteignable.
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.vertical_centered(|ui| {
+                            // Moins de marge quand la fenêtre est basse.
+                            ui.add_space(
+                                (ui.ctx().content_rect().height() - 640.0).clamp(16.0, 122.0),
+                            );
+                            // La carte : 420 px pour le formulaire, 480 px pour les écrans de
+                            // certificat et de versions (maquettes Bureau-*.dc.html).
+                            let wide = matches!(
+                                link,
+                                Link::CertificateChanged { .. } | Link::Incompatible { .. }
+                            ) || matches!(self.stage, Stage::Confirm { .. });
+                            let width = if wide { 480.0 } else { 420.0 };
+                            let pad = if wide { (24, 22) } else { (28, 24) };
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(width, 0.0),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    theme::card_frame(ui)
+                                        .inner_margin(egui::Margin::symmetric(pad.0, pad.1))
+                                        .show(ui, |ui| {
+                                            ui.set_width(width - 2.0 * pad.0 as f32);
+                                            ui.spacing_mut().item_spacing.y = 6.0;
+                                            // Les champs sur fond blanc gardent un trait fin visible.
+                                            let line = egui::Stroke::new(1.0, p.line);
+                                            let w = &mut ui.visuals_mut().widgets;
+                                            w.inactive.bg_stroke = line;
+                                            w.hovered.bg_stroke = line;
+                                            match link {
+                                                Link::CertificateChanged {
+                                                    url,
+                                                    expected,
+                                                    found,
+                                                } => {
+                                                    self.show_message(ui);
+                                                    self.certificate_changed(
+                                                        ui, backend, url, expected, found,
+                                                    );
+                                                }
+                                                Link::Incompatible { message } => {
+                                                    self.show_message(ui);
+                                                    Self::incompatible(ui, backend, message);
+                                                }
+                                                _ => self.form(ui, backend),
+                                            }
+                                        });
+                                },
+                            );
+                        });
+                    });
             });
     }
 
@@ -607,19 +639,8 @@ impl ConnectScreen {
 
     /// Ce que la recherche a trouvé jusqu'ici, et si elle cherche encore ; la lance au besoin.
     fn search(&mut self, ctx: &egui::Context) -> (Vec<Found>, bool) {
-        #[cfg(test)]
-        {
-            let _ = ctx;
-            self.injected.clone()
-        }
-        #[cfg(not(test))]
-        {
-            let finder = self.finder.get_or_insert_with(|| {
-                let ctx = ctx.clone();
-                Finder::start(std::sync::Arc::new(move || ctx.request_repaint()))
-            });
-            (finder.found(), finder.searching())
-        }
+        let finder = self.finder.get_or_insert_with(|| start_search(ctx));
+        (finder.found(), finder.searching())
     }
 
     /// La recherche est finie sans rien trouver : le dire, et pouvoir la relancer.
@@ -897,6 +918,33 @@ mod tests {
     use super::super::headless::Screen;
     use eframe::egui::accesskit::Action;
 
+    thread_local! {
+        /// Ce que dit la fausse recherche, et combien de fois elle a été lancée.
+        static SEARCH: std::cell::RefCell<(Vec<Found>, bool)> = Default::default();
+        static STARTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
+    struct Fake;
+
+    impl Search for Fake {
+        fn found(&self) -> Vec<Found> {
+            SEARCH.with_borrow(|s| s.0.clone())
+        }
+        fn searching(&self) -> bool {
+            SEARCH.with_borrow(|s| s.1)
+        }
+    }
+
+    pub(super) fn start_fake_search() -> Box<dyn Search> {
+        STARTS.set(STARTS.get() + 1);
+        set_search(Vec::new(), true);
+        Box::new(Fake)
+    }
+
+    fn set_search(found: Vec<Found>, searching: bool) {
+        SEARCH.set((found, searching));
+    }
+
     fn found_server() -> Found {
         Found {
             name: "Mac de la maison".into(),
@@ -940,7 +988,7 @@ mod tests {
             vec![egui::Event::Text("autre.local".into())],
         );
         assert_eq!(screen.url, "autre.local");
-        screen.injected = (vec![found_server()], true);
+        set_search(vec![found_server()], true);
         for _ in 0..3 {
             draw(&mut view, &mut screen, vec![]);
         }
@@ -970,7 +1018,7 @@ mod tests {
                 &mut screen,
                 vec![egui::Event::Text("autre".into())],
             );
-            screen.injected = after;
+            set_search(after.0, after.1);
             draw(&mut view, &mut screen, vec![]);
             draw(&mut view, &mut screen, vec![]);
             draw(
@@ -987,10 +1035,44 @@ mod tests {
         let (mut view, mut screen) = (Screen::new(), ConnectScreen::new());
         draw(&mut view, &mut screen, vec![]);
         assert!(!view.has("Aucun serveur trouvé"), "elle cherche encore");
-        screen.injected = (Vec::new(), false);
+        set_search(Vec::new(), false);
+        draw(&mut view, &mut screen, vec![]);
         draw(&mut view, &mut screen, vec![]);
         assert!(view.has("Aucun serveur trouvé"));
-        assert!(view.has("Chercher à nouveau"));
+        assert_eq!(STARTS.get(), 1);
+        // Un vrai clic de souris relance une recherche.
+        let click = view.mouse("Chercher à nouveau");
+        draw(&mut view, &mut screen, click);
+        draw(&mut view, &mut screen, vec![]);
+        draw(&mut view, &mut screen, vec![]);
+        assert_eq!(STARTS.get(), 2);
+        assert!(!view.has("Aucun serveur trouvé"), "elle cherche de nouveau");
+    }
+
+    #[test]
+    fn connect_stays_reachable_in_a_low_window_when_nothing_is_found() {
+        let (mut view, mut screen) = (Screen::new(), ConnectScreen::new());
+        view.size = egui::vec2(600.0, 520.0);
+        draw(&mut view, &mut screen, vec![]);
+        set_search(Vec::new(), false);
+        draw(&mut view, &mut screen, vec![]);
+        for _ in 0..30 {
+            let wheel = vec![
+                egui::Event::PointerMoved(egui::pos2(300.0, 260.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -100.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: Default::default(),
+                },
+            ];
+            // egui étale le défilement dans le temps.
+            view.time += 0.1;
+            draw(&mut view, &mut screen, wheel);
+        }
+        let button = view.rect("Se connecter");
+        assert!(button.max.y <= 520.0, "{button:?}");
     }
 
     #[test]

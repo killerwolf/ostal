@@ -3244,3 +3244,28 @@ fn a_late_answer_stays_on_screen_after_its_card_is_gone() {
     band(&mut f, &mut view, vec![]);
     assert!(!view.has(message));
 }
+
+#[test]
+fn a_failed_device_shows_the_attempt_in_progress_on_its_sheet() {
+    let mut f = lamp_and_shutter_fixture();
+    let status = |status| WireEvent::Status { node_id: 1, status };
+    f.live(status(WireStatus::Unreachable {
+        code: ErrorCode::DeviceUnreachable,
+        detail: None,
+        retry_in_s: 8,
+    }));
+    f.app.select(1);
+    let mut view = Screen::new();
+    let sheet = |f: &mut Fixture, view: &mut Screen| {
+        let layout = devices::groups(&f.app.model.devices, f.app.plan.plan());
+        view.frame(vec![], |ui| f.app.details(ui, &layout));
+    };
+    sheet(&mut f, &mut view);
+    assert!(view.has("Nouvel essai automatique sous 8 s."));
+    f.live(status(WireStatus::Connecting));
+    sheet(&mut f, &mut view);
+    sheet(&mut f, &mut view);
+    assert!(view.has("Connexion… (nouvel essai en cours)"));
+    assert!(view.has("Appareil injoignable"), "toujours en panne");
+    assert!(!view.has("Nouvel essai automatique sous 8 s."));
+}
