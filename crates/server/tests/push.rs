@@ -263,14 +263,19 @@ fn a_subscribed_device_gets_encrypted_clean_notifications_and_can_be_revoked() {
 // Un abonnement vit autant que sa connexion, et un accès retiré ne revient pas tout seul
 // ---------------------------------------------------------------------------
 
+const SAM_PASSWORD: &str = "autre-mot-de-passe-du-test";
 const PHONE: &str = "https://web.push.apple.com/telephone";
 const PHONE_RENEWED: &str = "https://web.push.apple.com/telephone-renouvele";
 const MAC: &str = "https://web.push.apple.com/ordinateur";
 const TABLET: &str = "https://web.push.apple.com/tablette";
 
 async fn login_from(client: &Client, password: &str, id: &str) -> String {
+    login_user(client, in_process::USER, password, id).await
+}
+
+async fn login_user(client: &Client, username: &str, password: &str, id: &str) -> String {
     let body = json!({
-        "username": in_process::USER, "password": password,
+        "username": username, "password": password,
         "protocol_version": PROTOCOL_VERSION,
         "installation": {"id": id, "name": id, "kind": "browser", "device": "iphone"},
     });
@@ -656,6 +661,81 @@ fn an_expired_session_does_not_stop_the_notifications() {
         assert_eq!(cut(&client, &mac, "iphone-b-002").await, 204);
     });
     assert_eq!(reached(&rig, &fake), [MAC]);
+}
+
+/// Une autre personne ouvre l'app dans le même navigateur : l'abonnement (même adresse) devient le sien,
+/// avec les choix par défaut, que la première se soit déconnectée ou non. Ce qui est pour la première
+/// n'arrive plus ici, et elle ne peut rien retirer à la seconde.
+#[test]
+fn another_person_in_the_same_browser_takes_the_subscription_over() {
+    for logout in [false, true] {
+        let dir = common::temp_dir("push-reprise");
+        std::fs::create_dir_all(&dir).unwrap();
+        let server_dir = ostal_server::security::server_dir(&dir).unwrap();
+        let add = |user, password| {
+            ostal_server::security::account::add(&server_dir, user, None, password).unwrap()
+        };
+        add(in_process::USER, PASSWORD);
+        let sam_id = add("sam", SAM_PASSWORD).id;
+        let rig = start(&dir);
+        let fake = Arc::new(FakeService::default());
+        let push = rig.hub.push().clone();
+        push.set_transport(fake.clone());
+        let client = Client::new(rig.server.addr, &rig.fingerprint);
+        let rt = common::runtime();
+        let mac = rt.block_on(async {
+            let mac = login_from(&client, PASSWORD, "mac-demo-0001").await;
+            assert_eq!(post(&client, &mac, MAC, true).await.status, 200);
+            let first = login_from(&client, PASSWORD, "navigateur-01").await;
+            let sub = post(&client, &first, PHONE, true).await.json();
+            let path = format!("/api/push/subscriptions/{}", sub["id"].as_str().unwrap());
+            let choices = json!({"categories": {"rules": false, "battery": false}});
+            let r = send(&client, "PUT", &path, &first, choices).await;
+            assert_eq!(r.status, 200, "{}", r.text());
+            if logout {
+                let r = client.request("POST", "/api/logout", Some(&first), None);
+                assert_eq!(r.await.status, 204);
+            }
+            mac
+        });
+        assert_eq!(reached(&rig, &fake), [MAC], "règles décochées");
+
+        let sam = rt.block_on(async {
+            let sam = login_user(&client, "sam", SAM_PASSWORD, "navigateur-01").await;
+            // Le renvoi de l'app à son démarrage, sans geste.
+            let r = post(&client, &sam, PHONE, false).await;
+            assert_eq!(r.status, 200, "{}", r.text());
+            let sub = r.json();
+            assert_eq!(sub["categories"]["rules"], true, "{sub}");
+            assert_eq!(sub["categories"]["battery"], true, "{sub}");
+            assert_eq!(subscriptions(&client, &sam).await.len(), 1);
+            let left = subscriptions(&client, &mac).await;
+            assert_eq!(left.len(), 1, "la première ne le voit plus");
+            sam
+        });
+        assert_eq!(reached(&rig, &fake), [MAC, PHONE], "un seul message");
+
+        // Un message personnel va aux appareils de sa personne, et à eux seuls.
+        let personal = |user: &str| {
+            let before = fake.sent.lock().unwrap().len();
+            let ask = ostal_server::push::content::test_message();
+            push.notify_user(user, ostal_server::push::Category::Rules, ask);
+            fake.wait_for(before + 1);
+            std::thread::sleep(Duration::from_millis(300));
+            let sent = fake.sent.lock().unwrap();
+            let to: Vec<String> = sent[before..].iter().map(|r| r.endpoint.clone()).collect();
+            to
+        };
+        assert_eq!(personal(&rig.user_id), [MAC]);
+        assert_eq!(personal(&sam_id), [PHONE]);
+
+        // La connexion de Sam a remplacé celle de la première : elle ne peut plus la couper.
+        rt.block_on(async {
+            assert_eq!(cut(&client, &mac, "navigateur-01").await, 404);
+            assert_eq!(client.get("/api/push", &sam).await.status, 200);
+        });
+        assert_eq!(reached(&rig, &fake), [MAC, PHONE]);
+    }
 }
 
 /// Disque plein : la coupure le dit, l'appareil ne reçoit plus rien, et recommencer l'oublie pour de bon.
