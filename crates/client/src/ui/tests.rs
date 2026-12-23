@@ -3209,6 +3209,57 @@ fn a_double_click_on_approve_never_reaches_the_next_request() {
     assert_eq!(decisions(&f), 1);
 }
 
+/// La demande expire pendant que la décision est en route : la réponse arrive sans carte.
+#[test]
+fn an_answer_that_arrives_after_the_card_left_still_names_the_agent() {
+    // Le second nom est celui qu'on donne à un agent sans libellé.
+    for (agent, of) in [
+        ("Claude Code", "de Claude Code"),
+        ("Un agent d'IA", "d'un agent d'IA"),
+    ] {
+        let mut f = with_request();
+        f.app.requests.cards[0].agent = agent.into();
+        let mut view = Screen::new();
+        armed_band(&mut f, &mut view);
+        let click = view.mouse(&format!("Autoriser la demande {of}"));
+        band(&mut f, &mut view, click);
+        f.app.requests.cards[0].expires = 0.0;
+        band(&mut f, &mut view, vec![]);
+        answer(
+            &mut f,
+            |p| matches!(p, Pending::AgentDecision { .. }),
+            Err(NetError::Timeout),
+        );
+        band(&mut f, &mut view, vec![]);
+        band(&mut f, &mut view, vec![]);
+        let text = ostal_client::requests::decision_error(&NetError::Timeout);
+        assert!(view.has(&format!("Demande {of} : {text}")), "{of}");
+        assert!(!view.has("Demande à valider"), "plus rien à valider");
+    }
+}
+
+#[test]
+fn a_retry_that_succeeds_leaves_no_error_behind() {
+    let mut f = with_request();
+    let mut view = Screen::new();
+    armed_band(&mut f, &mut view);
+    for result in [
+        Err(NetError::Timeout),
+        ok(serde_json::json!({"accepted": true})),
+    ] {
+        let click = view.mouse("Autoriser la demande de Claude Code");
+        band(&mut f, &mut view, click);
+        answer(
+            &mut f,
+            |p| matches!(p, Pending::AgentDecision { .. }),
+            result,
+        );
+        // Le message déplace le bouton : le délai repart.
+        armed_band(&mut f, &mut view);
+    }
+    assert!(!view.has("Fermer"));
+}
+
 #[test]
 fn a_late_answer_stays_on_screen_after_its_card_is_gone() {
     let mut f = with_request();

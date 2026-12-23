@@ -29,10 +29,11 @@ pub(super) struct AgentRequests {
     /// Serveur plus ancien, sans la route.
     unsupported: bool,
     /// Décisions envoyées, sans réponse.
-    busy: BTreeSet<String>,
+    /// Les décisions en route, avec « Demande de … » : la carte peut partir avant la réponse.
+    busy: BTreeMap<String, String>,
     /// Déjà décidées : une liste demandée avant la décision ne les ramène pas.
     decided: BTreeSet<String>,
-    /// Les décisions refusées, avec le nom de l'agent. Le message reste quand la carte part
+    /// Les décisions refusées, avec « Demande de … ». Le message reste quand la carte part
     /// (accord arrivé trop tard), jusqu'à « Fermer ».
     errors: BTreeMap<String, (String, String)>,
     /// Où est chaque bouton « Autoriser », et depuis quand.
@@ -83,6 +84,10 @@ impl MatterApp {
 
     fn decide(&mut self, id: String, approve: bool) {
         self.requests.errors.remove(&id);
+        let who = self.requests.cards.iter().find(|c| c.id == id).map_or_else(
+            || "Demande d'un agent d'IA".to_string(),
+            |c| format!("Demande {}", c.of_agent()),
+        );
         // Une variante à part, jamais `Pending::Command` : une décision ne se rejoue pas depuis
         // le bandeau d'erreur.
         let request = Request::new("POST", requests::decision_path(&id, approve));
@@ -90,12 +95,12 @@ impl MatterApp {
             .request(Pending::AgentDecision { id: id.clone() }, request)
             .is_some()
         {
-            self.requests.busy.insert(id);
+            self.requests.busy.insert(id, who);
         }
     }
 
     pub(super) fn on_decision(&mut self, id: String, result: Result<Response, NetError>) {
-        self.requests.busy.remove(&id);
+        let who = self.requests.busy.remove(&id);
         match result {
             Ok(_) => {
                 self.requests.cards.retain(|c| c.id != id);
@@ -103,13 +108,8 @@ impl MatterApp {
             }
             Err(e) => {
                 let text = requests::decision_error(&e).to_string();
-                let agent = self
-                    .requests
-                    .cards
-                    .iter()
-                    .find(|c| c.id == id)
-                    .map_or_else(|| "un agent d'IA".to_string(), |c| c.agent.clone());
-                self.requests.errors.insert(id, (agent, text));
+                let who = who.unwrap_or_else(|| "Demande d'un agent d'IA".to_string());
+                self.requests.errors.insert(id, (who, text));
             }
         }
         // La liste se relit au prochain passage.
@@ -130,7 +130,7 @@ impl MatterApp {
             .errors
             .iter()
             .filter(|(id, _)| !cards.iter().any(|c| &&c.id == id))
-            .map(|(id, (agent, text))| (id.clone(), agent.clone(), text.clone()))
+            .map(|(id, (who, text))| (id.clone(), who.clone(), text.clone()))
             .collect();
         if cards.is_empty() && late.is_empty() {
             return;
@@ -147,27 +147,26 @@ impl MatterApp {
                     .inner_margin(egui::Margin::symmetric(24, 8)),
             )
             .show(ui, |ui| {
-                ui.label(
-                    RichText::new(if cards.len() > 1 {
-                        "Demandes à valider"
-                    } else {
-                        "Demande à valider"
-                    })
-                    .strong(),
-                );
+                if !cards.is_empty() {
+                    ui.label(
+                        RichText::new(if cards.len() > 1 {
+                            "Demandes à valider"
+                        } else {
+                            "Demande à valider"
+                        })
+                        .strong(),
+                    );
+                }
                 egui::ScrollArea::vertical()
                     .max_height(MAX_H)
                     // Sans cela, le bandeau reste à la hauteur de sa première image et rogne les boutons.
                     .min_scrolled_height(MAX_H)
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        for (id, agent, text) in &late {
+                        for (id, who, text) in &late {
                             ui.push_id(id, |ui| {
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.colored_label(
-                                        p.error,
-                                        format!("Demande de {agent} : {text}"),
-                                    );
+                                    ui.colored_label(p.error, format!("{who} : {text}"));
                                     if ui.button("Fermer").clicked() {
                                         self.requests.errors.remove(id);
                                     }
@@ -201,7 +200,7 @@ impl MatterApp {
                                 if let Some((_, error)) = self.requests.errors.get(&card.id) {
                                     ui.colored_label(p.error, error);
                                 }
-                                let free = !self.requests.busy.contains(&card.id);
+                                let free = !self.requests.busy.contains_key(&card.id);
                                 ui.horizontal(|ui| {
                                     let known = self.requests.approve_at.get(&card.id).copied();
                                     let armed = known.is_some_and(|(_, t)| time - t >= ARM_S);
@@ -223,7 +222,7 @@ impl MatterApp {
                                             egui::WidgetInfo::labeled(
                                                 egui::Role::Button,
                                                 enabled,
-                                                format!("{verb} la demande de {}", card.agent),
+                                                format!("{verb} la demande {}", card.of_agent()),
                                             )
                                         });
                                     }

@@ -11,14 +11,14 @@ Tailscale. Les exemples utilisent `mon-mac.tailnet-xxxx.ts.net`.
   adresses, séparées par un espace, une virgule ou un point-virgule). L'adresse du haut est la
   « maison » (la principale).
 - Le fichier de connexion garde `url` (maison), `alt_urls` (les autres) et **une seule
-  code de vérification**, celui du certificat du serveur, utilisée par les adresses directes. Les adresses
+  empreinte**, celle du certificat du serveur, utilisée par les adresses directes. Les adresses
   `https://nom/` (nom de domaine, port 443) ne s'y réfèrent pas (voir « Certificats »). `alt_urls` n'est
   écrit qu'après une connexion réussie, et vidé quand l'adresse principale change pour une
   adresse pas encore approuvée (autre serveur). Le champ `alt_urls` est absent quand il est
   vide : un ancien fichier se relit tel quel, et un ancien client ignore le champ.
 - À chaque connexion (et à chaque reconnexion après une coupure), le client essaie les adresses
   dans l'ordre, la maison d'abord (3 s par adresse), et prend la **première qui répond**
-  (code de vérification du serveur pour une adresse directe, certificat public valable pour un nom de
+  (empreinte du serveur pour une adresse directe, certificat public valable pour un nom de
   domaine sur le 443). Une adresse qui répond avec un autre certificat est ignorée. Si aucune ne
   répond, l'erreur est celle de l'adresse principale. Quitter le Wi-Fi de la maison bascule donc
   toute seule, et le retour à la maison aussi (au prochain rétablissement du lien).
@@ -39,16 +39,16 @@ le débit est lourd. L'app web fait de même (vignettes en `sub`, principal seul
 
 | Adresse | Certificat vu par le client | Validation |
 |---|---|---|
-| `mon-mac.tailnet-xxxx.ts.net:8443` (accès direct), IP `100.x`, IP locale | celui du serveur (auto-signé) | **code de vérification épinglé** ; le nom n'est pas contrôlé (il ne figure pas dans le certificat), la signature de la poignée de main l'est |
-| `https://mon-mac.tailnet-xxxx.ts.net/` ou `https://maison.exemple.fr/` (nom de domaine, port 443) | celui de Tailscale ou du relais (Let's Encrypt), de code changeant | **chaîne de confiance publique** (autorités Mozilla embarquées), nom et dates contrôlés, **sans épinglage** |
-| IP (même sur 443), nom `.local`, nom sans point, tout autre port | celui du serveur (auto-signé) | code de vérification épinglé ; un autre certificat est refusé |
+| `mon-mac.tailnet-xxxx.ts.net:8443` (accès direct), IP `100.x`, IP locale | celui du serveur (auto-signé) | **empreinte SHA-256 épinglée** ; le nom n'est pas contrôlé (il ne figure pas dans le certificat), la signature de la poignée de main l'est |
+| `https://mon-mac.tailnet-xxxx.ts.net/` ou `https://maison.exemple.fr/` (nom de domaine, port 443) | celui de Tailscale ou du relais (Let's Encrypt), d'empreinte changeante | **chaîne de confiance publique** (autorités Mozilla embarquées), nom et dates contrôlés, **sans épinglage** |
+| IP (même sur 443), nom `.local`, nom sans point, tout autre port | celui du serveur (auto-signé) | empreinte épinglée ; un autre certificat est refusé |
 
 **Qui décide, et sur quoi.** Le mode se décide sur l'**adresse seule** (`net::tls::mode_for`), pas
 sur ce que le serveur présente : un **nom de domaine public** (au moins deux étiquettes, pas une IP,
 pas `.local`, `.lan`, `.internal`, `.home`, `.localhost`, `.test`, `.arpa`…) **sur le port 443** est
-toujours jugé par la chaîne publique ; tout le reste reste épinglé sur le code de vérification. Il n'y a **aucun
+toujours jugé par la chaîne publique ; tout le reste reste épinglé sur l'empreinte. Il n'y a **aucun
 repli** : une chaîne invalide, un nom qui ne correspond pas au certificat, un certificat expiré ou
-auto-signé sur un tel nom est refusé, jamais « accepté quand même » ni rattrapé par un code de vérification.
+auto-signé sur un tel nom est refusé, jamais « accepté quand même » ni rattrapé par une empreinte.
 Si le certificat n'est pas valable, le message dit de vérifier le nom, le relais et l'HTTPS.
 
 **Port par défaut.** `https://nom/` sans port veut dire **443 pour tout nom de domaine public**
@@ -82,7 +82,7 @@ n'est qu'une alternative.
 ## Limites de sécurité derrière `tailscale serve` ou un relais
 
 - Un nom de domaine sur le port 443 (`….ts.net`, `maison.exemple.fr`) est vérifié par le **nom**
-  et une autorité publique, **pas par le code de vérification du serveur** : quiconque obtient un certificat
+  et une autorité publique, **pas par l'empreinte du serveur** : quiconque obtient un certificat
   valable pour ce nom, ou un autre nœud du tailnet qui porte un nom `.ts.net` saisi, serait
   accepté. Le formulaire le rappelle ; vérifiez le nom. Une faute de frappe dans un nom de domaine
   qui existe envoie le mot de passe à son propriétaire : relisez le nom affiché à l'approbation.

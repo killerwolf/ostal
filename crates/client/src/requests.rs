@@ -16,6 +16,7 @@ pub const PATH: &str = "/api/agent-requests";
 
 /// Le libellé de l'agent est choisi librement : coupé, avec « … », au-delà.
 const AGENT_MAX: usize = 300;
+const UNKNOWN_AGENT: &str = "Un agent d'IA";
 
 /// Une carte.
 #[derive(Debug, Clone, PartialEq)]
@@ -36,6 +37,15 @@ impl AgentRequest {
     /// « Claude Code demande ».
     pub fn title(&self) -> String {
         format!("{} demande", self.agent)
+    }
+
+    /// « de Claude Code », ou « d'un agent d'IA » quand il n'a pas de nom.
+    pub fn of_agent(&self) -> String {
+        if self.agent == UNKNOWN_AGENT {
+            "d'un agent d'IA".to_string()
+        } else {
+            format!("de {}", self.agent)
+        }
     }
 }
 
@@ -86,7 +96,7 @@ pub fn cards(response: &Value, now: f64) -> Vec<AgentRequest> {
             Some(AgentRequest {
                 id: id.to_string(),
                 agent: if agent.is_empty() {
-                    "Un agent d'IA".to_string()
+                    UNKNOWN_AGENT.to_string()
                 } else {
                     agent
                 },
@@ -218,6 +228,7 @@ mod tests {
             "details": ["ok", 3, null, "<b>"], "rules": names, "expires": 400}]});
         let c = &cards(&response, 0.0)[0];
         assert_eq!(c.title(), "Un agent d'IA demande");
+        assert_eq!(c.of_agent(), "d'un agent d'IA");
         assert_eq!(c.text.chars().count(), 1000);
         assert_eq!(c.details, ["ok", "<b>"]);
         let sentence = rules_text(&c.rules).unwrap();
