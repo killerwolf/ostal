@@ -100,7 +100,9 @@ ne change pas le mode et le jeton de mode ne lit rien. Des tests l'essaient rout
 - **Révoquer** : l'app web (`DELETE /api/tokens/{id}`, un jeton à la fois) ; la fenêtre du serveur
   gère le code secret et le widget du **premier compte** (« Supprimer le code » pour le code secret,
   « Révoquer » pour le widget). Un compte **désactivé** perd ses raccourcis et son widget (ils
-  reviennent s'il est réactivé). Pendant une préparation (quelques secondes de signature), tout autre
+  reviennent s'il est réactivé). Un **nouveau mot de passe** révoque pour de bon tous les jetons du
+  compte : les raccourcis et le widget sont à réinstaller. Couper une connexion révoque ceux qui ont
+  été préparés depuis elle. Pendant une préparation (quelques secondes de signature), tout autre
   changement répond « préparation en cours, réessayez ».
 - **Le code secret de la fenêtre du serveur** (onglet Connexion, « Changer de mode automatiquement ») se
   crée aussi : « Créer le code secret » ; il s'affiche **une seule fois** (bouton « Copier »), pour les

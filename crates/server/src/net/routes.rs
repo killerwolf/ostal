@@ -1180,8 +1180,18 @@ async fn logout(
     State(state): State<AppState>,
     Ctx(who): Ctx,
     Extension(session): Extension<SessionInfo>,
-) -> StatusCode {
-    state.auth.sessions.revoke(&session.id);
+) -> ApiResult<StatusCode> {
+    let auth = state.auth.clone();
+    let result = blocking(move || {
+        auth.sessions.revoke(&session.id).map_err(|e| {
+            log::error!("déconnexion non enregistrée : {e:#}");
+            ApiError::with_detail(
+                ErrorCode::Internal,
+                "la déconnexion n'a pas pu être enregistrée sur le serveur (disque plein ?)",
+            )
+        })
+    })
+    .await;
     let name = who
         .connection
         .as_ref()
@@ -1190,10 +1200,12 @@ async fn logout(
         &state,
         Entry::new(Action::ConnectionCut, &who)
             .target(name)
-            .detail("logout"),
+            .detail("logout")
+            .outcome(&result),
     )
     .await;
-    StatusCode::NO_CONTENT
+    result?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `GET /api/me/installations` : les connexions ouvertes sur le compte de la personne (jamais
@@ -1223,42 +1235,23 @@ async fn my_connections(
 }
 
 /// `DELETE /api/me/installations/{id}` : coupe une connexion de la personne. Son jeton de session,
-/// ses raccourcis et son widget cessent de marcher tout de suite ; ses flux ouverts se ferment. Les connexions des
-/// autres comptes ne se coupent pas d'ici (404, comme si elles n'existaient pas).
+/// ses raccourcis, son widget et les agents d'IA qu'elle a créés cessent de marcher tout de suite ;
+/// ses flux ouverts se ferment (voir `net::cut`). Les connexions des autres comptes ne se coupent
+/// pas d'ici (404, comme si elles n'existaient pas).
 async fn cut_connection(
     State(state): State<AppState>,
     Ctx(who): Ctx,
     Extension(session): Extension<SessionInfo>,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
-    // Son nom, pris avant la coupure : après, la connexion n'existe plus.
-    let name = state
-        .auth
-        .sessions
-        .connections()
-        .into_iter()
-        .find(|c| c.id == id && c.user_id == session.user_id)
-        .map(|c| c.name);
-    // Les sessions d'abord : plus aucune ne peut préparer de nouveaux raccourcis pour cette
-    // connexion. Puis ses raccourcis et son widget, même si la session avait déjà expiré :
-    // couper un téléphone perdu le coupe vraiment.
-    let cut = state
-        .auth
-        .sessions
-        .cut_connection(Some(&session.user_id), &id);
-    let hub = state.hub.clone();
-    let user_id = session.user_id.clone();
-    let connection = id.clone();
-    let revoked =
-        blocking(move || hub.revoke_installation_tokens(Some(&user_id), &connection)).await?;
-    if cut == 0 && revoked == 0 {
+    let (auth, hub) = (state.auth.clone(), state.hub.clone());
+    let cut = blocking(move || {
+        super::cut::cut_connection(&auth, Some(&hub), Some(&session.user_id), &id, &who)
+    })
+    .await?;
+    if !cut {
         return Err(ApiError::new(ErrorCode::NotFound).into());
     }
-    audit(
-        &state,
-        Entry::new(Action::ConnectionCut, &who).target(name.unwrap_or_default()),
-    )
-    .await;
     log::info!("connexion coupée par son propriétaire");
     Ok(StatusCode::NO_CONTENT)
 }

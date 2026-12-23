@@ -54,6 +54,16 @@ struct Stored {
     seen: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     via: Option<Via>,
+    /// Coupée, mais pas encore effacée du disque (écriture impossible) : refusée partout, plus
+    /// jamais écrite, et toujours listée pour qu'on puisse recommencer. En mémoire seulement.
+    #[serde(skip)]
+    blocked: bool,
+}
+
+impl Stored {
+    fn is_open(&self, t: f64) -> bool {
+        !self.blocked && self.expires > t && self.max_expires > t
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -199,14 +209,35 @@ impl SessionStore {
         self.sessions.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn save(&self, sessions: &[Stored]) {
+    fn try_save(&self, sessions: &[Stored]) -> anyhow::Result<()> {
         let data = FileData {
-            sessions: sessions.to_vec(),
+            sessions: sessions.iter().filter(|s| !s.blocked).cloned().collect(),
         };
-        if let Err(e) = persistence::save_json(&self.path, &data) {
+        persistence::save_json(&self.path, &data)
+    }
+
+    fn save(&self, sessions: &[Stored]) {
+        if let Err(e) = self.try_save(sessions) {
             // Le jeton reste valable en mémoire ; il serait perdu au redémarrage.
             log::error!("sessions non enregistrées : {e:#}");
         }
+    }
+
+    /// Coupe les sessions que `hit` désigne : refusées tout de suite, puis effacées du disque et de
+    /// la mémoire. `Err` : le disque n'a pas pu être écrit ; elles restent refusées et listées, mais
+    /// reviendraient au redémarrage : la coupure est à refaire.
+    fn cut(&self, hit: impl Fn(&Stored) -> bool) -> anyhow::Result<usize> {
+        let mut sessions = self.lock();
+        let mut n = 0;
+        for s in sessions.iter_mut().filter(|s| hit(s)) {
+            s.blocked = true;
+            n += 1;
+        }
+        if n > 0 {
+            self.try_save(&sessions)?;
+            sessions.retain(|s| !hit(s));
+        }
+        Ok(n)
     }
 
     /// Ouvre une session pour `user_id`, à l'époque `epoch` de cet utilisateur, sans dire d'où.
@@ -239,6 +270,7 @@ impl SessionStore {
             installation,
             seen: t,
             via: Some(via),
+            blocked: false,
         };
         let out = NewSession {
             token,
@@ -288,7 +320,7 @@ impl SessionStore {
         }
         let i = found?;
         let s = &mut sessions[i];
-        if s.expires <= t || s.max_expires <= t {
+        if !s.is_open(t) {
             return None;
         }
         let info = SessionInfo {
@@ -312,9 +344,7 @@ impl SessionStore {
     /// La session `id` existe-t-elle encore (non révoquée, non expirée) ?
     pub fn is_valid(&self, id: &str) -> bool {
         let t = now();
-        self.lock()
-            .iter()
-            .any(|s| s.id == id && s.expires > t && s.max_expires > t)
+        self.lock().iter().any(|s| s.id == id && s.is_open(t))
     }
 
     /// Comme [`SessionStore::is_valid`], pour un flux ouvert : tant qu'il l'est, la connexion
@@ -322,10 +352,7 @@ impl SessionStore {
     pub fn is_live(&self, id: &str) -> bool {
         let t = now();
         let mut sessions = self.lock();
-        match sessions
-            .iter_mut()
-            .find(|s| s.id == id && s.expires > t && s.max_expires > t)
-        {
+        match sessions.iter_mut().find(|s| s.id == id && s.is_open(t)) {
             Some(s) => {
                 s.seen = t;
                 true
@@ -347,21 +374,42 @@ impl SessionStore {
         out
     }
 
+    /// La connexion de cette session (voir [`ConnectionRecord::id`]), tant qu'elle vit.
+    pub fn connection_of(&self, session_id: &str) -> Option<String> {
+        let t = now();
+        self.lock()
+            .iter()
+            .find(|s| s.id == session_id && s.is_open(t))
+            .map(|s| s.connection().id)
+    }
+
+    fn is_connection(s: &Stored, user_id: Option<&str>, connection_id: &str) -> bool {
+        s.connection().id == connection_id && user_id.is_none_or(|u| u == s.user_id)
+    }
+
+    /// Premier temps d'une coupure : les sessions de cette connexion sont refusées tout de suite,
+    /// sans rien écrire. [`SessionStore::cut_connection`] les efface ensuite. Rend leur nombre.
+    pub fn block_connection(&self, user_id: Option<&str>, connection_id: &str) -> usize {
+        let mut sessions = self.lock();
+        let mut n = 0;
+        for s in sessions.iter_mut() {
+            if Self::is_connection(s, user_id, connection_id) {
+                s.blocked = true;
+                n += 1;
+            }
+        }
+        n
+    }
+
     /// Coupe une connexion : ses sessions sont révoquées, son jeton cesse de marcher tout de
     /// suite. `user_id` : limite à un utilisateur (l'API d'une personne ne touche jamais les
-    /// connexions des autres). Rend le nombre de sessions retirées.
-    pub fn cut_connection(&self, user_id: Option<&str>, connection_id: &str) -> usize {
-        let mut sessions = self.lock();
-        let before = sessions.len();
-        sessions.retain(|s| {
-            let c = s.connection();
-            !(c.id == connection_id && user_id.is_none_or(|u| u == c.user_id))
-        });
-        let removed = before - sessions.len();
-        if removed > 0 {
-            self.save(&sessions);
-        }
-        removed
+    /// connexions des autres). Rend le nombre de sessions retirées ; `Err` : pas enregistré.
+    pub fn cut_connection(
+        &self,
+        user_id: Option<&str>,
+        connection_id: &str,
+    ) -> anyhow::Result<usize> {
+        self.cut(|s| Self::is_connection(s, user_id, connection_id))
     }
 
     /// Retire les sessions dont `keep(user_id, époque)` dit non (utilisateur supprimé ou
@@ -377,16 +425,9 @@ impl SessionStore {
         removed
     }
 
-    /// Révoque une session (déconnexion).
-    pub fn revoke(&self, id: &str) -> bool {
-        let mut sessions = self.lock();
-        let before = sessions.len();
-        sessions.retain(|s| s.id != id);
-        let removed = sessions.len() != before;
-        if removed {
-            self.save(&sessions);
-        }
-        removed
+    /// Révoque une session (déconnexion). `Err` : refusée, mais pas effacée du disque.
+    pub fn revoke(&self, id: &str) -> anyhow::Result<bool> {
+        Ok(self.cut(|s| s.id == id)? > 0)
     }
 
     pub fn count(&self) -> usize {
@@ -427,7 +468,7 @@ mod tests {
         assert_eq!(again.validate(&s.token), Some(info.clone()));
 
         // Révocation, persistante elle aussi.
-        assert!(again.revoke(&info.id));
+        assert!(again.revoke(&info.id).unwrap());
         assert!(again.validate(&s.token).is_none());
         assert!(!again.is_valid(&info.id));
         assert!(SessionStore::open(&dir)
@@ -599,11 +640,11 @@ mod tests {
         assert_eq!(store.connections().len(), 3);
 
         // Couper : limité à l'utilisateur demandé, jamais une connexion d'un autre.
-        assert_eq!(store.cut_connection(Some("b"), "iphone-a-01"), 0);
-        assert_eq!(store.cut_connection(Some("a"), "iphone-a-01"), 1);
+        assert_eq!(store.cut_connection(Some("b"), "iphone-a-01").unwrap(), 0);
+        assert_eq!(store.cut_connection(Some("a"), "iphone-a-01").unwrap(), 1);
         assert!(store.validate(&again.token).is_none());
-        assert_eq!(store.cut_connection(Some("a"), &unknown.id), 1);
-        assert_eq!(store.cut_connection(None, "mac-b-0001"), 1);
+        assert_eq!(store.cut_connection(Some("a"), &unknown.id).unwrap(), 1);
+        assert_eq!(store.cut_connection(None, "mac-b-0001").unwrap(), 1);
         assert_eq!(store.connections().len(), 0);
         std::fs::remove_dir_all(dir).unwrap();
     }

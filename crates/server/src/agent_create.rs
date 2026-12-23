@@ -180,17 +180,28 @@ pub fn plan(
 /// Écrit l'agent dans `agents.json` (`dir` : le dossier `serveur/`). Rend l'agent et son jeton en
 /// clair, **cette seule fois**. Les refus du fichier (16 agents, libellé déjà pris, appareil
 /// « jamais ») sont des phrases françaises sans secret ; une panne de disque ne se détaille pas.
-pub fn commit(dir: &Path, user_id: &str, plan: &Plan) -> Result<(AgentInfo, String), Refusal> {
-    agent_tokens::add_with(
+///
+/// `origin` : la session de l'app web qui le crée ; `None` depuis la fenêtre d'Ostal Server.
+pub fn commit(
+    dir: &Path,
+    user_id: &str,
+    plan: &Plan,
+    origin: Option<agent_tokens::Origin<'_>>,
+) -> Result<(AgentInfo, String), Refusal> {
+    agent_tokens::add_from(
         dir,
         user_id,
         &plan.label,
         plan.days,
         &plan.scopes,
         &plan.devices,
+        origin,
     )
     .map_err(|e| {
         let text = format!("{e:#}");
+        if text == agent_tokens::ORIGIN_GONE {
+            return forbidden(text);
+        }
         log::warn!("agent d'IA non créé : {text}");
         if is_user_error(&text) {
             bad(text)
@@ -353,18 +364,18 @@ mod tests {
         let dir = temp("commit");
         let rights = Rights::new();
         let plan = plan_in(&dir, &request("Claude Code", &[], &[]), &rights, &[]).unwrap();
-        let (agent, token) = commit(&dir, "u1", &plan).unwrap();
+        let (agent, token) = commit(&dir, "u1", &plan, None).unwrap();
         assert!(token.starts_with(agent_tokens::PREFIX));
         // Le même nom, la même personne : refusé en français.
-        let e = commit(&dir, "u1", &plan).unwrap_err();
+        let e = commit(&dir, "u1", &plan, None).unwrap_err();
         assert_eq!(e.kind, Kind::BadRequest);
         assert!(!e.text.contains(&token));
         for i in 1..MAX_PER_USER_FOR_TEST {
             let p = plan_in(&dir, &request(&format!("A{i}"), &[], &[]), &rights, &[]).unwrap();
-            commit(&dir, "u1", &p).unwrap();
+            commit(&dir, "u1", &p, None).unwrap();
         }
         let p = plan_in(&dir, &request("Une de trop", &[], &[]), &rights, &[]).unwrap();
-        let e = commit(&dir, "u1", &p).unwrap_err();
+        let e = commit(&dir, "u1", &p, None).unwrap_err();
         assert!(e.text.contains("agents au plus"), "{}", e.text);
         // Le journal : le nom de l'agent et du compte, jamais le jeton.
         let who = Who::server_app();

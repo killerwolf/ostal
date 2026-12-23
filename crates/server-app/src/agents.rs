@@ -518,8 +518,8 @@ pub fn create_with(
     };
     let plan = agent_create::plan(&form.request(), user_id, rights, commandable, store)
         .map_err(|r| sentence(&r.text))?;
-    let (agent, token) =
-        agent_create::commit(&dir(data_dir), user_id, &plan).map_err(|r| sentence(&r.text))?;
+    let (agent, token) = agent_create::commit(&dir(data_dir), user_id, &plan, None)
+        .map_err(|r| sentence(&r.text))?;
     record(
         data_dir,
         agent_create::audit_entry(&Who::server_app(), &agent, Some(owner)),
@@ -1024,6 +1024,7 @@ mod tests {
             active,
             created: 0.0,
             session_epoch: 0,
+            access_epoch: 0,
         };
         let owners = active_owners(&[user("a", true), user("b", false)]);
         assert_eq!(owners, vec![("a".to_string(), "A".to_string())]);

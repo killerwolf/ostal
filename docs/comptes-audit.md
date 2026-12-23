@@ -10,8 +10,8 @@ dans cette version.
 |---|---|
 | `login` | connexion réussie, ou refusée (`result: refused`) ; « trop d'essais » porte `detail: lockout` |
 | `new_connection` | première connexion depuis un téléphone ou un ordinateur |
-| `connection_cut` | connexion coupée (par son propriétaire, par Ostal Server) ou déconnexion (`detail: logout`) |
-| `password_changed`, `user_created`, `user_disabled`, `user_enabled` | comptes, depuis la ligne de commande ou Ostal Server |
+| `connection_cut` | connexion coupée (par son propriétaire, par Ostal Server) ou déconnexion (`detail: logout`) ; `result: error` si cela n'a pas pu être enregistré |
+| `password_changed`, `user_created`, `user_disabled`, `user_enabled` | comptes, depuis la ligne de commande ou Ostal Server. `password_changed` dit aussi que tous les accès du compte sont coupés (raccourcis, widget, agents), sans une ligne pour chacun |
 | `mode_changed` | seulement quand le mode change vraiment ; `target` est le mode, `source` dit d'où il vient |
 | `device_command` | marche/arrêt d'une prise, volet ; `target` est le nom de l'équipement, `detail` la commande. Un agent d'IA écrit la sienne avec `source: "agent"` et son libellé |
 | `automation_changed`, `automation_tested` | automatisations |

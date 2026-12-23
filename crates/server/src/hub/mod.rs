@@ -967,12 +967,14 @@ impl Hub {
     ) -> ApiResult<Vec<String>> {
         let change = try_change(&self.tokens)?;
         let token = Change::draw();
+        // Lue avant la sonde : un mot de passe changé après elle rend le jeton caduc.
+        let epoch = change.epoch_of(user_id).map_err(install_error)?;
         let files = build(&token)?;
         if !still_wanted() {
             return Err(abandoned());
         }
         change
-            .install(user_id, Kind::Mode, label, installation_id, &token)
+            .install_at(epoch, user_id, Kind::Mode, label, installation_id, &token)
             .map_err(install_error)?;
         Ok(self.shortcut_downloads.replace(user_id, files))
     }
@@ -989,12 +991,14 @@ impl Hub {
     ) -> ApiResult<T> {
         let change = try_change(&self.tokens)?;
         let token = Change::draw();
+        // Lue avant la sonde : un mot de passe changé après elle rend le jeton caduc.
+        let epoch = change.epoch_of(user_id).map_err(install_error)?;
         let built = build(&token)?;
         if !still_wanted() {
             return Err(abandoned());
         }
         change
-            .install(user_id, Kind::Read, label, installation_id, &token)
+            .install_at(epoch, user_id, Kind::Read, label, installation_id, &token)
             .map_err(install_error)?;
         Ok(built)
     }
@@ -1034,6 +1038,14 @@ impl Hub {
             self.shortcut_downloads.clear(&user);
         }
         Ok(n)
+    }
+
+    /// Oublie les jetons périmés par un nouveau mot de passe (déjà refusés) et les liens de
+    /// raccourcis de ces personnes. Chaque minute, et tout de suite depuis la fenêtre du serveur.
+    pub fn purge_stale_tokens(&self) {
+        for user in self.tokens.purge_stale() {
+            self.shortcut_downloads.clear(&user);
+        }
     }
 
     /// Révoque tous les jetons de mode (raccourcis) ou tous ceux de lecture (widgets) de cette

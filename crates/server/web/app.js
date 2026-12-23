@@ -2624,7 +2624,7 @@ async function loadConnections() {
 const THIS_DEVICE = { iphone: "Cet iPhone", ipad: "Cet iPad", android: "Ce téléphone", computer: "Cet ordinateur" };
 
 async function cutConnection(c) {
-  const text = `« ${c.name} » est déconnecté tout de suite, et les raccourcis et le widget installés depuis cette connexion cessent de marcher.`;
+  const text = `« ${c.name} » est déconnecté tout de suite, et les raccourcis, le widget et les agents créés depuis cette connexion cessent de marcher.`;
   if (!await askConfirm({ title: `Retirer l'accès de « ${c.name} » ?`, text, action: "Retirer l'accès" })) return;
   connUi.busy = true;
   connUi.error = "";

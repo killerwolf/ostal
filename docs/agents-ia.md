@@ -48,7 +48,11 @@ ostal-server agent disable     # éteint tout : /mcp n'existe plus
   par défaut, 365 au plus. 16 agents au plus par personne, un libellé par agent.
 - Ces commandes agissent aussi sur un serveur qui tourne, sans redémarrage : le serveur relit
   `serveur/agents.json` dès qu'il change. Une révocation prend effet à la requête suivante.
-- Un compte désactivé coupe ses agents. Un jeton expiré est refusé.
+- Un compte désactivé coupe ses agents, le temps qu'il l'est. Un jeton expiré est refusé.
+- **Un nouveau mot de passe révoque tous les agents du compte** : ils sont à recréer.
+- Un agent créé par une session de l'app web (`POST /api/agents`) est lié à cette connexion : couper le
+  téléphone le révoque (une ligne `agent_revoked` par agent). Un agent créé depuis Ostal Server ou en
+  ligne de commande, ou avant cette version, n'a pas de lien : il se révoque à la main.
 - Rangez le jeton dans une variable d'environnement ou le Trousseau, **pas** dans un fichier de
   configuration (voir [Brancher Claude Code et Cursor](#brancher-claude-code-et-cursor)).
 

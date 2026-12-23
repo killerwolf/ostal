@@ -8,6 +8,7 @@ mod agents;
 mod body;
 mod camera_snapshot;
 mod camera_stream;
+pub mod cut;
 mod events;
 mod extensions;
 mod faces;
@@ -137,7 +138,9 @@ impl Auth {
             Some(info)
         } else {
             // Coupée : on la retire pour de bon.
-            self.sessions.revoke(&info.id);
+            if let Err(e) = self.sessions.revoke(&info.id) {
+                log::error!("session coupée non effacée du disque : {e:#}");
+            }
             None
         }
     }
@@ -326,6 +329,9 @@ async fn sweep_agent_reads(hub: Arc<Hub>, auth: Arc<Auth>, mut shutdown: watch::
                 write(&hub, auth.agent_reads.flush_due(crate::events::now_unix())).await;
                 // Les demandes d'agent restées sans réponse : une ligne « expirée » chacune.
                 write(&hub, auth.confirmations.sweep()).await;
+                // Un mot de passe changé en ligne de commande ou depuis la fenêtre.
+                let hub = hub.clone();
+                let _ = tokio::task::spawn_blocking(move || hub.purge_stale_tokens()).await;
             }
             _ = shutdown.changed() => return,
         }
