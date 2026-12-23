@@ -114,6 +114,10 @@ impl Summary {
     }
 }
 
+/// Le repère des règles mises à l'arrêt : une app qui efface ses messages de réussite garde
+/// celui-ci, qui demande un geste.
+pub const DISABLED_AT_IMPORT: &str = "désactivée(s) à l'import";
+
 /// « Règle désactivée… » : la phrase qui nomme les brouillons mis à l'arrêt par l'import.
 pub fn describe_disabled(names: &[String]) -> String {
     let list = names
@@ -122,7 +126,7 @@ pub fn describe_disabled(names: &[String]) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "{} {} désactivée(s) à l'import, adresse de webhook incomplète (contenu conservé, \
+        "{} {} {DISABLED_AT_IMPORT}, adresse de webhook incomplète (contenu conservé, \
          à corriger puis réactiver) : {list}",
         names.len(),
         if names.len() > 1 { "règles" } else { "règle" }

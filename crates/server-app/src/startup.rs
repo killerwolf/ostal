@@ -408,7 +408,7 @@ fn why(kind: Option<ErrorKind>) -> Option<(&'static str, &'static str)> {
 }
 
 /// La première erreur du système dans la chaîne.
-fn io_kind(e: &anyhow::Error) -> Option<ErrorKind> {
+pub fn io_kind(e: &anyhow::Error) -> Option<ErrorKind> {
     e.chain()
         .find_map(|c| c.downcast_ref::<std::io::Error>())
         .map(std::io::Error::kind)

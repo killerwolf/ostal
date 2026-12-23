@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use ostal_server::app::{Outcome, Server, ServerConfig};
 use ostal_server::audit::{Action, AuditLog, Entry, Who};
-use ostal_server::backup::{self, PendingKind};
+use ostal_server::backup::{self, PendingKind, DISABLED_AT_IMPORT};
 use ostal_server::hub::Hub;
 use ostal_server::persistence::{self, DataLock, LockHeld};
 use ostal_server::security::{self, account};
@@ -22,7 +22,7 @@ use protocol::wire::WireStatus;
 
 use crate::sleep::SleepGuard;
 use crate::startup::{
-    self, Blocker, Decision, Failure, Inputs, LockFailure, LockOutcome, SetupNeed,
+    self, io_kind, Blocker, Decision, Failure, Inputs, LockFailure, LockOutcome, SetupNeed,
 };
 use crate::status::{Health, Listed, Phase, Unreachable};
 use crate::{agent, system};
@@ -302,12 +302,13 @@ struct Controller {
 }
 
 /// Un message de réussite ne reste pas affiché : il s'efface une minute après, serveur en
-/// marche. Une erreur reste.
+/// marche. Une erreur reste, comme la liste des règles à corriger après une reprise.
 const NOTICE_TTL: Duration = Duration::from_secs(60);
 
 /// `true` quand le message est à effacer ; `since` retient depuis quand on le compte.
 fn notice_expired(notice: Option<&Notice>, since: &mut Option<Instant>, now: Instant) -> bool {
-    if !matches!(notice, Some(Notice::Ok(_))) {
+    let fades = matches!(notice, Some(Notice::Ok(m)) if !m.contains(DISABLED_AT_IMPORT));
+    if !fades {
         *since = None;
         return false;
     }
@@ -517,7 +518,13 @@ impl Controller {
             }
             Err(e) => {
                 log::error!("démarrage impossible : {e:#}");
-                self.set_phase(Phase::Problem(Failure::start(&e, port)));
+                let mut failure = Failure::start(&e, port);
+                // Le port a été pris entre l'essai et l'ouverture : même attente.
+                if io_kind(&e) == Some(std::io::ErrorKind::AddrInUse) {
+                    self.plan_retry();
+                    failure = failure.waiting();
+                }
+                self.set_phase(Phase::Problem(failure));
             }
         }
     }
@@ -922,6 +929,14 @@ mod tests {
         assert!(notice_expired(Some(&ok), &mut since, t + NOTICE_TTL));
         let err = Notice::Err("non".into());
         assert!(!notice_expired(Some(&err), &mut since, t + NOTICE_TTL * 9));
+        // Des règles à corriger demandent un geste : ce message reste aussi.
+        let rules = Notice::Ok(backup::describe_disabled(&["Volets".into()]));
+        assert!(!notice_expired(Some(&rules), &mut since, t));
+        assert!(!notice_expired(
+            Some(&rules),
+            &mut since,
+            t + NOTICE_TTL * 9
+        ));
         // Un nouveau message repart de zéro.
         assert!(!notice_expired(Some(&ok), &mut since, t + NOTICE_TTL * 10));
     }

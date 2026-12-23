@@ -41,7 +41,7 @@ Contenu : paragraphe d'intro ; carte **Avant de commencer** (4 prérequis + prom
 | E02.a Aucune donnée | « Aucune donnée n'a été trouvée… Choisissez votre situation » ; 3 cartes | 30, 30b |
 | E02.b Données illisibles | phrase rouge « illisibles (raison)… Vous pouvez reprendre une sauvegarde » ; **la carte « première installation » disparaît** | pas capturé |
 | E02.c Lecture de la sauvegarde en cours | le bouton est remplacé par spinner « Lecture de la sauvegarde… » | pas capturé |
-| E02.d Import interrompu en attente | ligne « Un import précédent n'est pas terminé. » + bouton rouge **Renoncer à l'import en attente…** (→ A04) | pas capturé |
+| E02.d Import interrompu en attente | ligne « Un import précédent n'est pas terminé. » + bouton rouge **Abandonner la reprise de sauvegarde…** (→ A04) | pas capturé |
 | E02.e Fichier inutilisable | notice rouge « Ce fichier n'est pas une sauvegarde Ostal utilisable. » (sans Réessayer) | pas capturé |
 | E02.f Erreur du serveur | `st.notice` (rouge ou vert) au-dessus des cartes | pas capturé |
 | E02.g Démo : essai ouvert | texte « La démonstration est ouverte : son icône est dans la barre de menus. » + **Fermer la démonstration** | pas capturé |
@@ -273,7 +273,7 @@ Relecture automatique toutes les 2 s (l'édition en cours n'est pas écrasée).
 | A01 | Quitter Ostal Server ? (pendant l'installation : Quitter avant la fin de l'installation ?) | Annuler / Quitter | menu « Quitter Ostal Server… » (⌘Q), serveur en marche, au démarrage ou en installation ; aucune alerte à l'arrêt | `confirm.rs` | pas capturé |
 | A02 | Supprimer le code ? | Annuler / Supprimer | E12.4 « Supprimer le code… » | `confirm.rs` | pas capturé |
 | A03 | Révoquer le jeton de lecture ? | Annuler / Révoquer | E12.4 | idem | pas capturé |
-| A04 | Renoncer à l'import en attente ? | Annuler / Renoncer | E02.d | idem | pas capturé |
+| A04 | Abandonner la reprise de sauvegarde ? | Annuler / Abandonner | E02.d | idem | pas capturé |
 | A05 | Révoquer cet appareil ? | Annuler / Révoquer | E12.3 | idem | pas capturé |
 | A06 | Supprimer la caméra X ? | Annuler / Supprimer | E10 | idem | 10 |
 | A07 | Retirer la clé ? | Annuler / Retirer | E11 | idem | pas capturé |
@@ -374,7 +374,7 @@ Notation : `source → cible : déclencheur`. « auto » = sans action de l'util
 18. E02 → A13 : « Reprendre une sauvegarde… »
 19. A13 → E02 (annulation) ; A13 → E02.c (lecture) → E03 : fichier valide, auto ; → E02.e : fichier inutilisable, auto
 20. E02 → E04 : « Créer une nouvelle maison… »
-21. E02 → A04 → E01.b → E02 : « Renoncer à l'import en attente… »
+21. E02 → A04 → E01.b → E02 : « Abandonner la reprise de sauvegarde… »
 22. E02 → (autre processus, démo) : « Essayer avec des appareils simulés » ; E02 → ferme la démo : « Fermer la démonstration »
 23. E03 → E02 : « Retour »
 24. E03 → E01.a → (relance de la décision de démarrage) : « Reprendre cette sauvegarde » (case(s) cochées) ; puis E03 se referme sur E02
