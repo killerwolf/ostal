@@ -243,6 +243,13 @@ pub fn start(
             .push()
             .set_owner_filter(Arc::new(move |user| auth.accounts.is_active(user)));
     }
+    // Une demande d'agent déjà traitée ne donne plus de notification.
+    {
+        let auth = state.auth.clone();
+        state.hub.push().set_request_filter(Arc::new(move |user| {
+            auth.confirmations.has_pending_for(user)
+        }));
+    }
     // Le nom d'un compte, pour les notifications de visages (« Personne · Anna »).
     {
         let auth = state.auth.clone();

@@ -324,6 +324,13 @@ impl Confirmations {
         }
     }
 
+    /// Cette personne a-t-elle encore une demande à valider ?
+    pub fn has_pending_for(&self, user_id: &str) -> bool {
+        !self
+            .list_for_at(user_id, crate::events::now_unix(), &|_| true)
+            .is_empty()
+    }
+
     /// Les demandes à valider de cette personne, les plus anciennes d'abord. `live` dit si l'agent
     /// existe encore (révoqué ou expiré : sa demande ne se montre plus).
     pub fn list_for_at(

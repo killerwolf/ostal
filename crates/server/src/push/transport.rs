@@ -12,7 +12,7 @@ use std::io::Write as _;
 use std::process::Stdio;
 use std::time::Duration;
 
-use crate::descriptions::api::{curl_command, parse_http, quoted, TempBody, CURL_BEFORE_SEND};
+use crate::descriptions::api::{curl_command, parse_http, quoted, TempBody};
 
 /// Préfixe des corps en attente dans le dossier temporaire (effacés au démarrage s'ils traînent).
 pub const BODY_PREFIX: &str = "mh-push-";
@@ -25,6 +25,18 @@ const SERVICES: &[(&str, &str)] = &[
     ("updates.push.services.mozilla.com", "Mozilla"),
     (".notify.windows.com", "Microsoft"),
 ];
+
+/// Codes de sortie de `curl` quand Internet ou la box manquent : hôte introuvable (5, 6), connexion
+/// impossible (7), délai dépassé (28), poignée de main TLS (35), certificat d'un autre (60 : page de la
+/// box pendant une coupure), connexion coupée en route (16, 18, 52, 55, 56, 92).
+///
+/// Plus large que `CURL_BEFORE_SEND` des descriptions : là-bas, un envoi en double se paie.
+const CURL_NETWORK: [i32; 12] = [5, 6, 7, 16, 18, 28, 35, 52, 55, 56, 60, 92];
+
+/// Un échec de `curl` avec ce code passera-t-il avec le temps ?
+pub fn is_network_failure(code: Option<i32>) -> bool {
+    code.is_some_and(|c| CURL_NETWORK.contains(&c))
+}
 
 /// Le service d'une adresse d'abonnement, si elle est acceptée : https, port par défaut, sans
 /// identifiants, hôte connu (exact, ou sous-domaine pour les entrées en `.`), et rien qu'un
@@ -88,7 +100,10 @@ pub struct PushReply {
     pub retry_after: Option<Duration>,
 }
 
-/// Un échec avant toute réponse. `retryable` : la requête n'est sûrement pas partie.
+/// Un échec avant toute réponse. `retryable` : le réseau a manqué, un nouvel essai peut réussir.
+/// La requête a pu partir quand même (connexion coupée avant la réponse) : mieux vaut un message reçu
+/// deux fois qu'une alerte perdue, et l'étiquette du message (`tag`) fait que l'appareil n'en montre
+/// qu'un.
 #[derive(Debug, Clone)]
 pub struct SendError {
     pub retryable: bool,
@@ -197,7 +212,7 @@ impl Transport for CurlTransport {
             // `curl -sS` écrit une ligne courte ; on n'en garde pas l'adresse.
             let code = output.status.code();
             return Err(SendError {
-                retryable: code.is_some_and(|c| CURL_BEFORE_SEND.contains(&c)),
+                retryable: is_network_failure(code),
                 why: format!("échec réseau (curl {})", code.unwrap_or(-1)),
             });
         }
