@@ -246,7 +246,10 @@ pub fn build(i: &MenuInput<'_>) -> Vec<Entry> {
             if let Some(cause) = i.cause {
                 m.push(info(cause));
             }
-            m.push(item(Action::RetryServer, "Réessayer maintenant"));
+            // Après un échec qui demande de quitter, rien à réessayer.
+            if !matches!(i.phase, Phase::Problem(f) if !f.retry) {
+                m.push(item(Action::RetryServer, "Réessayer maintenant"));
+            }
             m.push(item(overview, "Voir comment le relancer…"));
             m.push(item(Action::OpenLog, "Ouvrir le journal technique"));
         }
@@ -441,6 +444,24 @@ mod tests {
                 assert_eq!(*enabled, !matches!(action, Action::Open(_)), "{action:?}");
             }
         }
+    }
+
+    #[test]
+    fn retry_is_offered_only_when_it_can_help() {
+        let offers = |failure| {
+            let phase = Phase::Problem(failure);
+            build(&input(&phase, &[])).iter().any(|e| {
+                matches!(
+                    e,
+                    Entry::Item {
+                        action: Action::RetryServer,
+                        ..
+                    }
+                )
+            })
+        };
+        assert!(offers(crate::startup::Failure::stopped()));
+        assert!(!offers(crate::startup::Failure::relaunch()));
     }
 
     #[test]

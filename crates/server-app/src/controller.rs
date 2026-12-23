@@ -21,13 +21,9 @@ use ostal_server::setup::{self, IdentityState};
 use protocol::wire::WireStatus;
 
 use crate::sleep::SleepGuard;
-use crate::startup::{self, Blocker, Decision, Inputs, LockOutcome, SetupNeed};
+use crate::startup::{self, Blocker, Decision, Failure, Inputs, LockOutcome, SetupNeed};
 use crate::status::{Health, Listed, Phase, Unreachable};
 use crate::{agent, system};
-
-/// La cause affichée quand le serveur s'est arrêté sur une erreur (le détail va au journal).
-pub const STOPPED_AFTER_ERROR: &str =
-    "Le serveur s'est arrêté après une erreur. Réessayez, ou rouvrez Ostal Server.";
 
 pub struct Config {
     pub data_dir: PathBuf,
@@ -399,7 +395,7 @@ impl Controller {
                         // l'ancienne application ne pourrait pas, par exemple, terminer l'import
                         // interrompu qui bloque la copie.
                         self.lock = None;
-                        self.set_phase(Phase::Problem(prologue_problem(&e)));
+                        self.set_phase(Phase::Problem(Failure::prologue(&e)));
                         return;
                     }
                 }
@@ -433,7 +429,7 @@ impl Controller {
             }
             Decision::Problem(e) => {
                 log::error!("{e}");
-                self.set_phase(Phase::Problem(e));
+                self.set_phase(Phase::Problem(Failure::data()));
             }
         }
     }
@@ -470,9 +466,8 @@ impl Controller {
             }
             Err(e) => {
                 log::error!("démarrage impossible : {e:#}");
-                self.set_phase(Phase::Problem(format!(
-                    "Le serveur n'a pas pu démarrer : {e:#}. Si une autre application utilise déjà ce port, fermez-la."
-                )));
+                let port = self.cfg.listen.port();
+                self.set_phase(Phase::Problem(Failure::start(&e, port)));
             }
         }
     }
@@ -600,7 +595,7 @@ impl Controller {
             AfterStop::StayInProblem => {
                 log::error!("erreur fatale du serveur");
                 self.stop_or_exit();
-                self.set_phase(Phase::Problem(STOPPED_AFTER_ERROR.into()));
+                self.set_phase(Phase::Problem(Failure::stopped()));
             }
             AfterStop::Relaunch => {
                 log::warn!("import en attente : arrêt propre puis relance pour l'appliquer");
@@ -618,13 +613,12 @@ impl Controller {
             Ok(exe) => {
                 let err = std::process::Command::new(exe).args(&self.cfg.args).exec();
                 log::error!("relance impossible : {err}");
-                self.set_phase(Phase::Problem(format!(
-                    "Relance impossible : {err}. Rouvrez Ostal Server."
-                )));
+                self.set_phase(Phase::Problem(Failure::relaunch()));
             }
-            Err(e) => self.set_phase(Phase::Problem(format!(
-                "Relance impossible : {e}. Rouvrez Ostal Server."
-            ))),
+            Err(e) => {
+                log::error!("relance impossible : {e}");
+                self.set_phase(Phase::Problem(Failure::relaunch()));
+            }
         }
     }
 
@@ -681,13 +675,6 @@ impl Controller {
         // Un succès ouvre la suite (compte, puis démarrage) ; un échec laisse l'écran tel quel.
         ok.then_some(Next::Reboot)
     }
-}
-
-/// Le texte du problème quand le prologue (reprise d'import, copie des données de l'ancien nom)
-/// a échoué. Les verrous sont alors relâchés : il faut quitter l'application avant d'agir
-/// (sinon un « Réessayer » les reprendrait).
-fn prologue_problem(e: &anyhow::Error) -> String {
-    format!("Quittez Ostal Server, puis suivez ces indications avant de le rouvrir : {e:#}")
 }
 
 fn retry_allowed(server_running: bool) -> bool {
@@ -832,17 +819,6 @@ mod tests {
             "le compte existe déjà"
         );
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_failed_prologue_says_to_quit_first() {
-        let e = anyhow::anyhow!("un import de sauvegarde interrompu attend");
-        let text = super::prologue_problem(&e);
-        assert!(text.starts_with("Quittez Ostal Server, puis"), "{text}");
-        assert!(
-            text.ends_with("un import de sauvegarde interrompu attend"),
-            "{text}"
-        );
     }
 
     use super::*;

@@ -46,11 +46,14 @@ fn a_failed_prologue_releases_the_locks_and_says_to_quit() {
         },
         lock,
     );
+    // Jamais libérée : sans elle, le contrôleur quitte le processus (code 0), et un test raté
+    // passerait pour réussi.
+    let handle = std::mem::ManuallyDrop::new(handle);
     let deadline = Instant::now() + Duration::from_secs(30);
     let problem = loop {
         let st = handle.snapshot();
-        if let Phase::Problem(text) = &st.phase {
-            break text.clone();
+        if let Phase::Problem(failure) = &st.phase {
+            break failure.clone();
         }
         assert!(
             Instant::now() < deadline,
@@ -62,11 +65,12 @@ fn a_failed_prologue_releases_the_locks_and_says_to_quit() {
     let released = persistence::acquire_instance_lock(&persistence::instance_lock_path());
     std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
     if !writable {
+        assert!(!problem.retry, "{problem:?}");
         assert!(
-            problem.starts_with("Quittez Ostal Server, puis"),
-            "{problem}"
+            problem.cause.starts_with("La reprise d'une sauvegarde"),
+            "{problem:?}"
         );
-        assert!(problem.contains("import interrompu"), "{problem}");
+        assert!(!problem.cause.contains('/'), "{problem:?}");
         // Le verrou d'instance est libre : quelqu'un d'autre peut terminer l'import.
         assert!(released.is_ok(), "{:?}", released.err());
     }

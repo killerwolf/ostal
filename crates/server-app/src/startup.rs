@@ -2,6 +2,7 @@
 //! tient-il déjà les données ? Pure : toutes les observations (verrou, processus, fichiers) sont
 //! passées en argument, donc testables sans toucher au système.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -254,6 +255,132 @@ pub fn decide(i: &Inputs) -> Decision {
     Decision::Run
 }
 
+/// Pourquoi le serveur ne tourne pas, en mots simples, et le geste qui va avec. Le détail brut
+/// (chemins, messages du système) ne va qu'au journal technique.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    /// La cause, en une phrase.
+    pub cause: String,
+    /// La cause pour une ligne de menu (40 caractères au plus).
+    pub menu: String,
+    /// Quoi faire.
+    pub advice: &'static str,
+    /// `true` : « Réessayer maintenant ». `false` : il faut quitter Ostal Server avant d'agir.
+    pub retry: bool,
+}
+
+const DISK_FULL: &str = "Libérez de la place sur le disque de ce Mac.";
+const DENIED: &str = "Vérifiez les droits du dossier que nomme le journal technique.";
+
+impl Failure {
+    fn new(cause: &str, menu: &str, advice: &'static str, retry: bool) -> Failure {
+        Failure {
+            cause: cause.into(),
+            menu: menu.into(),
+            advice,
+            retry,
+        }
+    }
+
+    /// Le serveur n'a pas pu démarrer sur le port `port`.
+    pub fn start(e: &anyhow::Error, port: u16) -> Failure {
+        match io_kind(e) {
+            Some(ErrorKind::AddrInUse) => Failure::new(
+                &format!("Le port {port} est déjà pris par un autre programme."),
+                &format!("Le port {port} est déjà pris"),
+                "Fermez le programme qui utilise ce port, puis réessayez.",
+                true,
+            ),
+            Some(ErrorKind::StorageFull) => Failure::new(
+                "Le disque est plein.",
+                "Le disque est plein",
+                "Libérez de la place sur le disque de ce Mac, puis réessayez.",
+                true,
+            ),
+            _ => Failure::new(
+                "Le serveur n'a pas pu démarrer.",
+                "Le serveur n'a pas démarré",
+                "Réessayez. Si cela recommence, ouvrez le journal technique.",
+                true,
+            ),
+        }
+    }
+
+    /// Le dossier de données n'a pas pu être préparé ni verrouillé.
+    pub fn data() -> Failure {
+        Failure::new(
+            "Les données d'Ostal Server sont inaccessibles.",
+            "Les données sont inaccessibles",
+            "Vérifiez qu'il reste de la place sur le disque de ce Mac, puis réessayez. Le journal technique donne le détail.",
+            true,
+        )
+    }
+
+    /// La reprise d'une sauvegarde, ou la copie des données de l'ancienne application, a échoué.
+    /// Les verrous sont alors relâchés : il faut quitter avant d'agir.
+    pub fn prologue(e: &anyhow::Error) -> Failure {
+        // Les messages du serveur disent l'étape ; ils portent des chemins, on ne les montre pas.
+        let text = format!("{e:#}");
+        let restore = !text.contains("copie des données de") && text.contains("import");
+        let (cause, menu) = if restore {
+            (
+                "La reprise d'une sauvegarde n'a pas pu se terminer",
+                "La reprise de sauvegarde a échoué",
+            )
+        } else {
+            (
+                "La copie des données de Matter Home n'a pas abouti",
+                "La copie des données a échoué",
+            )
+        };
+        let kind = io_kind(e);
+        let (why, advice) =
+            if kind == Some(ErrorKind::StorageFull) || text.contains("pas assez d'espace libre") {
+                (" : le disque est plein.", DISK_FULL)
+            } else if matches!(
+                kind,
+                Some(ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem)
+            ) {
+                (" : l'accès à un dossier est refusé.", DENIED)
+            } else if text.contains("dans l'ancien dossier") {
+                (
+                    " : elle est restée inachevée dans l'ancienne application.",
+                    "Ouvrez une fois Matter Home Server pour qu'elle la termine, puis fermez-la.",
+                )
+            } else {
+                (".", "Lisez dans le journal technique ce qui bloque.")
+            };
+        Failure::new(&format!("{cause}{why}"), menu, advice, false)
+    }
+
+    /// Le serveur s'est arrêté sur une erreur alors qu'il tournait.
+    pub fn stopped() -> Failure {
+        Failure::new(
+            "Il s'est arrêté après une erreur.",
+            "Le serveur s'est arrêté sur une erreur",
+            "Réessayez, ou quittez puis rouvrez Ostal Server.",
+            true,
+        )
+    }
+
+    /// La relance (après une reprise de sauvegarde) a échoué.
+    pub fn relaunch() -> Failure {
+        Failure::new(
+            "Ostal Server n'a pas pu se relancer.",
+            "La relance a échoué",
+            "Quittez Ostal Server, puis rouvrez-le.",
+            false,
+        )
+    }
+}
+
+/// La première erreur du système dans la chaîne.
+fn io_kind(e: &anyhow::Error) -> Option<ErrorKind> {
+    e.chain()
+        .find_map(|c| c.downcast_ref::<std::io::Error>())
+        .map(std::io::Error::kind)
+}
+
 /// La version d'une application d'après son `Info.plist`.
 pub fn parse_bundle_version(plist: &str) -> Option<String> {
     let after = plist
@@ -417,6 +544,64 @@ pub fn info_plist_of(exe: &Path) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use ostal_server::backup::IdentityBrief;
+    use std::net::TcpListener;
+
+    #[test]
+    fn a_taken_port_is_named_and_another_failure_is_not_a_taken_port() {
+        let first = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = first.local_addr().unwrap();
+        let e = anyhow::Error::from(TcpListener::bind(addr).unwrap_err())
+            .context(format!("écoute sur {addr}"));
+        let f = Failure::start(&e, addr.port());
+        assert!(
+            f.cause.contains(&format!("Le port {}", addr.port())),
+            "{f:?}"
+        );
+        assert!(f.retry);
+        let f = Failure::start(&anyhow::anyhow!("autre chose"), addr.port());
+        assert!(!f.cause.contains("port"), "{f:?}");
+    }
+
+    #[test]
+    fn a_failure_never_shows_the_raw_detail_and_the_menu_line_stays_short() {
+        let secret = "/dossier/factice/controller.json";
+        let e = |text: &str| anyhow::anyhow!("{text} {secret}");
+        let all = [
+            Failure::start(&e("écriture de"), 65535),
+            Failure::data(),
+            Failure::prologue(&e("import interrompu : impossible de mettre")),
+            Failure::prologue(&e("copie des données vers")),
+            Failure::stopped(),
+            Failure::relaunch(),
+        ];
+        for f in all {
+            let shown = format!("{} {} {}", f.cause, f.menu, f.advice);
+            assert!(!shown.contains(secret), "{shown}");
+            assert!(f.menu.chars().count() <= 40, "{}", f.menu);
+        }
+    }
+
+    #[test]
+    fn a_failed_prologue_says_why_and_asks_to_quit() {
+        // Les débuts de phrase sont ceux du serveur (`legacy.rs`, `backup.rs`).
+        let space = anyhow::anyhow!("pas assez d'espace libre pour copier les données");
+        let f = Failure::prologue(&space);
+        assert!(f.cause.ends_with("le disque est plein."), "{f:?}");
+        assert!(!f.retry);
+        let old = anyhow::anyhow!(
+            "un import de sauvegarde interrompu attend d'être terminé dans l'ancien dossier x"
+        );
+        let f = Failure::prologue(&old);
+        assert!(f.advice.contains("Matter Home Server"), "{f:?}");
+        let denied = anyhow::Error::from(std::io::Error::from(ErrorKind::PermissionDenied))
+            .context("copie des données de a vers b impossible");
+        let f = Failure::prologue(&denied);
+        assert!(f.cause.starts_with("La copie des données"), "{f:?}");
+        assert!(
+            f.cause.ends_with("l'accès à un dossier est refusé."),
+            "{f:?}"
+        );
+    }
 
     fn present() -> IdentityState {
         IdentityState::Present(IdentityBrief {

@@ -83,20 +83,20 @@ impl App {
     /// Le serveur est à l'arrêt : un seul titre quelle que soit la cause, la cause en une phrase,
     /// des étapes numérotées et « Réessayer maintenant ».
     fn stopped_page(&mut self, ui: &mut egui::Ui, st: &State) {
-        let (cause, advice, commands) = match &st.phase {
-            Phase::Blocked(b) => (b.short(), b.advice().to_string(), b.commands()),
-            // La cause par famille n'est pas connue : on ne promet rien, le journal la dit.
-            _ => (
-                "Il s'est arrêté après une erreur.",
-                ostal_server_app::controller::STOPPED_AFTER_ERROR.to_string(),
-                Vec::new(),
-            ),
+        let (cause, advice, commands, retry) = match &st.phase {
+            Phase::Blocked(b) => (b.short(), b.advice().to_string(), b.commands(), true),
+            Phase::Problem(f) => (f.cause.as_str(), f.advice.to_string(), Vec::new(), f.retry),
+            _ => return,
         };
-        let mut retry = widgets::page_header(
+        let clicked = widgets::page_header(
             ui,
             "Le serveur est à l'arrêt",
             Some(cause),
-            Some("Réessayer maintenant"),
+            Some(if retry {
+                "Réessayer maintenant"
+            } else {
+                "Quitter Ostal Server"
+            }),
         );
         widgets::section(ui, "Pourquoi", |ui| {
             ui.add(egui::Label::new(advice).wrap());
@@ -107,7 +107,9 @@ impl App {
         });
         widgets::section(ui, "Quoi faire", |ui| {
             widgets::step(ui, 1, StepState::Current, |ui| {
-                ui.label(if commands.is_empty() {
+                ui.label(if !retry {
+                    "Retenez ce que dit « Pourquoi » : le journal technique donne aussi le détail."
+                } else if commands.is_empty() {
                     "Faites ce que dit « Pourquoi » ; au besoin, lisez le journal technique."
                 } else {
                     "Copiez ces commandes et collez-les dans Terminal."
@@ -124,7 +126,11 @@ impl App {
                 }
             });
             widgets::step(ui, 2, StepState::Todo, |ui| {
-                ui.label("Réessayez : Ostal Server démarre sans fermer cette fenêtre.");
+                ui.label(if retry {
+                    "Réessayez : Ostal Server démarre sans fermer cette fenêtre."
+                } else {
+                    "Quittez Ostal Server, suivez ce conseil, puis rouvrez-le."
+                });
             });
         });
         ui.horizontal(|ui| {
@@ -133,10 +139,10 @@ impl App {
             }
         });
         widgets::hint(ui, "L'Historique et Ce Mac restent ouverts.");
-        // Entrée vaut « Réessayer maintenant ».
-        retry |= !super::button_focused(ui.ctx()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        if retry {
-            let _ = self.handle.tx.send(Cmd::Retry);
+        let enter =
+            !super::button_focused(ui.ctx()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if let Some(cmd) = stopped_command(retry, clicked, enter) {
+            let _ = self.handle.tx.send(cmd);
         }
     }
 
@@ -254,6 +260,16 @@ impl App {
     }
 }
 
+/// Ce que fait la page d'arrêt. Entrée vaut « Réessayer maintenant », jamais « Quitter » : un
+/// bouton qui ferme l'application demande un clic.
+fn stopped_command(retry: bool, clicked: bool, enter: bool) -> Option<Cmd> {
+    match retry {
+        true if clicked || enter => Some(Cmd::Retry),
+        false if clicked => Some(Cmd::Quit),
+        _ => None,
+    }
+}
+
 /// Une rangée de « À faire » : le niveau, le titre et le détail, un chevron.
 fn todo_row(ui: &mut egui::Ui, t: &Todo) -> bool {
     let p = theme::palette(ui);
@@ -318,4 +334,22 @@ fn todo_row(ui: &mut egui::Ui, t: &Todo) -> bool {
     );
     ui.add_space(8.0);
     response.clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enter_retries_but_never_quits() {
+        assert!(matches!(
+            stopped_command(true, false, true),
+            Some(Cmd::Retry)
+        ));
+        assert!(stopped_command(false, false, true).is_none());
+        assert!(matches!(
+            stopped_command(false, true, false),
+            Some(Cmd::Quit)
+        ));
+    }
 }

@@ -1121,8 +1121,10 @@ impl App {
             _ => self.overview.headline.clone(),
         };
         let mut points = settle.clone();
-        if let Phase::Blocked(b) = &st.phase {
-            points.push(menu::cause(b).to_string());
+        match &st.phase {
+            Phase::Blocked(b) => points.push(menu::cause(b).to_string()),
+            Phase::Problem(f) => points.push(f.menu.clone()),
+            _ => {}
         }
         let tip = tooltip(&headline, &points);
         if tip != self.shown_tooltip {
@@ -1152,6 +1154,7 @@ impl App {
             input: input.as_deref(),
             cause: match &st.phase {
                 Phase::Blocked(b) => Some(menu::cause(b)),
+                Phase::Problem(f) => Some(&f.menu),
                 _ => None,
             },
             setup_left: match &st.setup {
@@ -1369,6 +1372,7 @@ impl eframe::App for App {
 mod tests {
     use super::*;
     use eframe::egui_wgpu::{wgpu, WgpuConfiguration, WgpuSetup};
+    use ostal_server_app::startup::Failure;
     use protocol::mode::HomeMode;
 
     fn connect_menu(address: &str, with_submenu: bool) -> Vec<Entry> {
@@ -1481,7 +1485,11 @@ mod tests {
 
     #[test]
     fn other_phases_do_not_touch_the_window() {
-        for p in [Phase::Starting, Phase::Stopping, Phase::Problem("x".into())] {
+        for p in [
+            Phase::Starting,
+            Phase::Stopping,
+            Phase::Problem(Failure::stopped()),
+        ] {
             assert_eq!(phase_effects(&p, true), PhaseEffects::default());
         }
     }

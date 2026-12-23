@@ -560,11 +560,11 @@ pub fn build_with_presence(
             Some(b.short().into()),
             fix("Voir pourquoi…", Tab::Overview),
         ),
-        Phase::Problem(_) => stopped(
+        Phase::Problem(f) => stopped(
             "Le serveur ne tourne pas",
             Level::Error,
-            "il s'est arrêté après une erreur".into(),
-            Some("Il s'est arrêté après une erreur.".into()),
+            f.menu.clone(),
+            Some(f.cause.clone()),
             fix("Voir le problème…", Tab::Overview),
         ),
         Phase::Running => {
@@ -925,7 +925,10 @@ mod tests {
             Some("Le service installé utilise encore les données.")
         );
         let o = build(
-            &Phase::Problem("détail technique".into()),
+            &Phase::Problem(crate::startup::Failure::start(
+                &anyhow::anyhow!("détail technique"),
+                1,
+            )),
             &h,
             None,
             &WebAccess::Checking,

@@ -115,7 +115,8 @@ est dans `ostal_server::hub` (`extension_update`, `weather_search`, `somfy_*`, `
 
 Serveur à l'arrêt : seules Vue d'ensemble, Historique et Ce Mac restent ouvertes ; la Vue
 d'ensemble a un seul titre, « Le serveur est à l'arrêt », la cause, les étapes et « Réessayer
-maintenant ». La démonstration a une bande de 24 px (« Accès… », « Quitter la démonstration »).
+maintenant ». Quand il faut d'abord quitter (reprise de sauvegarde ou copie des données ratée,
+relance ratée), le bouton est « Quitter Ostal Server » et le menu ne propose pas de réessayer. La démonstration a une bande de 24 px (« Accès… », « Quitter la démonstration »).
 La première installation, en pleine fenêtre, compte 4 étapes (maison, compte, ce Mac, c'est prêt)
 et finit sur la Vue d'ensemble.
 

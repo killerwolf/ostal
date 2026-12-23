@@ -2,7 +2,7 @@
 //! (le résumé lui-même est dans `overview`).
 
 use crate::overview::Overview;
-use crate::startup::Blocker;
+use crate::startup::{Blocker, Failure};
 
 /// Où en est le serveur.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,7 +13,7 @@ pub enum Phase {
     NeedsSetup,
     /// Un autre programme tient les données : le serveur n'est pas démarré.
     Blocked(Blocker),
-    Problem(String),
+    Problem(Failure),
     Stopping,
 }
 
@@ -149,7 +149,7 @@ mod tests {
             kind(&Phase::Blocked(Blocker::OtherServer)),
             IconKind::Problem
         );
-        assert_eq!(kind(&Phase::Problem("x".into())), IconKind::Problem);
+        assert_eq!(kind(&Phase::Problem(Failure::stopped())), IconKind::Problem);
     }
 
     #[test]
