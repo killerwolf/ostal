@@ -133,7 +133,11 @@ pub fn retire(
     n
 }
 
-/// Un abonnement arrive pour `user_id`. `Err(())` : une personne a retiré l'accès de cet appareil, et
+/// L'accès de cet appareil a été retiré, et personne n'a touché « Autoriser ».
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Refused;
+
+/// Un abonnement arrive pour `user_id`. `Err(Refused)` : une personne a retiré l'accès de cet appareil, et
 /// personne n'a touché « Autoriser » depuis. `Ok(Some)` : l'appareil revient, avec ce qu'il avait.
 pub fn admit(
     stored: &mut Stored,
@@ -141,7 +145,7 @@ pub fn admit(
     connection_id: Option<&str>,
     endpoint: &str,
     explicit: bool,
-) -> Result<Option<Former>, ()> {
+) -> Result<Option<Former>, Refused> {
     let endpoint_hash = hash(endpoint);
     let same = |f: &Former| {
         f.user_id == user_id
@@ -153,7 +157,7 @@ pub fn admit(
         .iter()
         .any(|s| s.endpoint == endpoint && s.user_id.as_deref() == Some(user_id));
     if !explicit && !already && stored.former.iter().any(|f| f.refused && same(f)) {
-        return Err(());
+        return Err(Refused);
     }
     let last = stored.former.iter().rev().find(|f| same(f)).cloned();
     stored.former.retain(|f| !same(f));
@@ -204,7 +208,7 @@ mod tests {
         assert_eq!(retire(&mut stored, true, 1.0, |s| s.id == "a"), 1);
         assert_eq!(
             admit(&mut stored, "lea", Some("tel-1"), "a", false),
-            Err(())
+            Err(Refused)
         );
         assert_eq!(
             admit(&mut stored, "lea", Some("tel-1"), "b", false),
@@ -217,7 +221,7 @@ mod tests {
         retire(&mut stored, true, 2.0, |s| s.id == "b");
         assert_eq!(
             admit(&mut stored, "lea", Some("tel-1"), "c", false),
-            Err(())
+            Err(Refused)
         );
         // Une autre personne sur le même téléphone n'est pas concernée.
         assert_eq!(

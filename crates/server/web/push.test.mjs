@@ -90,7 +90,7 @@ test("accès retiré : le renvoi automatique ne dit pas « explicit », et un re
   sub.unsubscribe = async () => { await undo(); sub = null; return true; };
   deps.registration.pushManager.getSubscription = async () => sub;
   const sent = [];
-  deps.request = async (method, path, body) => { sent.push(body); throw Object.assign(new Error("retiré"), { status: 403 }); };
+  deps.request = async (method, path, body) => { sent.push(body); throw Object.assign(new Error("retiré"), { status: 403, code: "forbidden" }); };
   assert.equal(await syncOnStart("granted", async () => deps), null);
   assert.equal("explicit" in sent[0], false);
   assert.ok(calls.includes("unsubscribe"));

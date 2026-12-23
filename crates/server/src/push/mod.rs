@@ -518,7 +518,7 @@ impl Push {
             }
             let former = match owner {
                 Some(owner) => links::admit(s, owner, connection_id, &endpoint, request.explicit)
-                    .map_err(|()| PushError::Refused)?,
+                    .map_err(|links::Refused| PushError::Refused)?,
                 None => None,
             };
             if let Some(existing) = s.subscriptions.iter_mut().find(|x| x.endpoint == endpoint) {

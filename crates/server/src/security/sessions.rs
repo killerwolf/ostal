@@ -501,13 +501,18 @@ mod tests {
     fn expired_sessions_are_refused_and_dropped() {
         let dir = temp("exp");
         let store = SessionStore::open(&dir).unwrap();
-        let s = store.create("c", 0);
+        let s = store.create("c", 3);
+        let session = store.validate(&s.token).unwrap();
+        let id = store.connection_of(&session.id).unwrap();
+        assert_eq!(store.epochs_of("c", &id), [3]);
         // On vieillit la session dans le fichier.
         {
             let mut sessions = store.lock();
             sessions[0].expires = now() - 1.0;
             store.save(&sessions);
         }
+        // Ses notifications s'arrêtent avec elle.
+        assert!(store.epochs_of("c", &id).is_empty());
         assert!(store.validate(&s.token).is_none());
         let reopened = SessionStore::open(&dir).unwrap();
         assert_eq!(reopened.count(), 0);

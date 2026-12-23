@@ -170,7 +170,7 @@ export async function currentSubscription(deps) {
   try {
     return await deps.request("POST", SUBSCRIPTIONS_PATH, subscriptionBody(subscription, deps.label));
   } catch (error) {
-    if (error?.status !== 403) throw error;
+    if (error?.code !== "forbidden") throw error;
     await forgetHere(deps.registration);
     return null;
   }

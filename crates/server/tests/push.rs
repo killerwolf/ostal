@@ -266,6 +266,7 @@ fn a_subscribed_device_gets_encrypted_clean_notifications_and_can_be_revoked() {
 const PHONE: &str = "https://web.push.apple.com/telephone";
 const PHONE_RENEWED: &str = "https://web.push.apple.com/telephone-renouvele";
 const MAC: &str = "https://web.push.apple.com/ordinateur";
+const TABLET: &str = "https://web.push.apple.com/tablette";
 
 async fn login_from(client: &Client, password: &str, id: &str) -> String {
     let body = json!({
@@ -496,6 +497,9 @@ fn a_subscription_from_before_the_link_keeps_working_until_the_app_links_it() {
         json!({"enabled": true, "subscriptions": [{
             "id": "0123456789abcdef", "endpoint": PHONE, "p256dh": UA_PUBLIC, "auth": AUTH,
             "label": "iPhone", "created_at": 1_700_000_000.0,
+        }, {
+            "id": "fedcba9876543210", "endpoint": TABLET, "p256dh": UA_PUBLIC, "auth": AUTH,
+            "label": "iPad", "created_at": 1_700_000_000.0,
         }], "battery_alerted": [], "battery_percent": []})
         .to_string(),
     )
@@ -519,9 +523,19 @@ fn a_subscription_from_before_the_link_keeps_working_until_the_app_links_it() {
         (phone, mac)
     });
     rig.hub.push().sweep_links();
-    assert_eq!(reached(&rig, &fake), [MAC, PHONE]);
+    assert_eq!(reached(&rig, &fake), [MAC, TABLET, PHONE]);
+    // Des comptes illisibles n'effacent aucun abonnement, lié ou non.
+    let accounts = dir.join("serveur/comptes.json");
+    let good = std::fs::read(&accounts).unwrap();
+    std::fs::write(&accounts, b"{").unwrap();
+    rig.hub.push().sweep_links();
+    std::fs::write(&accounts, good).unwrap();
+    assert_eq!(rig.hub.push().status().subscriptions.len(), 3);
     let saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     assert!(saved["unlinked_until"].as_f64().unwrap() > 1_700_000_000.0);
+    for sub in saved["subscriptions"].as_array().unwrap() {
+        assert!(sub["user_id"].is_string(), "{sub}");
+    }
     rt.block_on(async {
         let r = post(&client, &phone, PHONE, false).await;
         assert_eq!(r.json()["id"], "0123456789abcdef", "le même abonnement");
@@ -534,6 +548,15 @@ fn a_subscription_from_before_the_link_keeps_working_until_the_app_links_it() {
             )
             .await;
         assert_eq!(cut.status, 204);
+    });
+    assert_eq!(reached(&rig, &fake), [MAC, TABLET]);
+    // Jamais rattaché : le nouveau mot de passe l'arrête aussi.
+    let new = "un-nouveau-mot-de-passe-jetable";
+    let sdir = dir.join("serveur");
+    ostal_server::security::account::set_password(&sdir, in_process::USER, new).unwrap();
+    rt.block_on(async {
+        let mac = login_from(&client, new, "mac-demo-0001").await;
+        assert_eq!(post(&client, &mac, MAC, false).await.status, 200);
     });
     assert_eq!(reached(&rig, &fake), [MAC]);
 }
