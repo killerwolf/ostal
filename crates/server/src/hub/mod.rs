@@ -632,10 +632,7 @@ impl Hub {
         }
         if let (false, Event::NodeRemoved(id)) = (internal, event) {
             // Le plan ne garde pas un appareil oublié (c'est l'interface qui le faisait).
-            self.update_document(
-                |st| st.plan.remove_device(*id).then_some(()),
-                Document::Plan,
-            );
+            self.update_plan(|st| st.plan.remove_device(*id).then_some(()));
         }
     }
 
@@ -1621,17 +1618,22 @@ impl Hub {
 
     pub fn set_plan(&self, plan: HomePlan) -> ApiResult<()> {
         validate::plan(&plan)?;
-        self.replace_document(Document::Plan, move |st| {
-            // Un client plus ancien efface `opening` sans le savoir : on garde le réglage connu.
-            let mut plan = plan;
-            plan.keep_openings_from(&st.plan);
-            plan.keep_shutters_from(&st.plan);
-            plan.prune_shutters();
-            st.plan = plan;
-        })
+        let _write = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        // Un client plus ancien efface `opening` sans le savoir : on garde le réglage connu.
+        let mut plan = plan;
+        let known = self.plan();
+        plan.keep_openings_from(&known);
+        plan.keep_shutters_from(&known);
+        plan.prune_shutters();
+        self.save_document(PLAN_FILE, &plan)?;
+        let mut st = self.lock();
+        st.plan = plan;
+        self.publish_plan(&mut st);
+        Ok(())
     }
 
     pub fn set_rules(&self, rules: RuleSet) -> ApiResult<()> {
+        let _write = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         {
             // Une lumière est un appareil que son propriétaire a rangé comme tel (icône « Lumière »).
             let st = self.lock();
@@ -1642,79 +1644,56 @@ impl Hub {
             })?;
         }
         let list: Vec<Rule> = rules.rules.clone();
-        self.replace_document(Document::Rules, move |st| st.rules = rules)?;
+        self.save_document(RULES_FILE, &rules)?;
+        let mut st = self.lock();
+        st.rules = rules;
+        let event = WireEvent::RulesChanged {
+            rules: TextIds(st.rules.clone()),
+        };
+        self.publish(&mut st, event);
+        drop(st);
+        // Toujours sous `write_lock` : deux enregistrements de suite arrivent au moteur dans l'ordre.
         self.send(Command::SetRules(list))
     }
 
-    fn replace_document(
-        &self,
-        document: Document,
-        set: impl FnOnce(&mut HubState),
-    ) -> ApiResult<()> {
-        let _write = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut st = self.lock();
-        set(&mut st);
-        self.persist_and_publish(st, document).1
+    /// Écrit un document envoyé par un client, **avant** de le montrer : si l'écriture échoue, rien ne
+    /// change, ni en mémoire, ni chez les clients, ni dans le moteur (#45), comme pour le mode.
+    /// Appelé avec `write_lock` pris, et sans le verrou de l'état : l'écriture (fsync) est lente.
+    fn save_document<T: serde::Serialize>(&self, file: &str, document: &T) -> ApiResult<()> {
+        if self.demo {
+            return Ok(());
+        }
+        persistence::save_json(&self.data_dir.join(file), document)
+            .map_err(|e| internal("enregistrement du plan ou des règles", &e))
     }
 
-    /// Modifie un document si `change` retourne `Some` ; l'écrit et le diffuse.
-    fn update_document(
-        &self,
-        change: impl FnOnce(&mut HubState) -> Option<()>,
-        document: Document,
-    ) {
+    fn publish_plan(&self, st: &mut HubState) {
+        let event = WireEvent::PlanChanged {
+            plan: TextIds(st.plan.clone()),
+        };
+        self.publish(st, event);
+    }
+
+    /// Le serveur corrige lui-même le plan (appareil oublié) si `change` rend `Some` ; l'écrit et le
+    /// diffuse.
+    fn update_plan(&self, change: impl FnOnce(&mut HubState) -> Option<()>) {
         let _write = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut st = self.lock();
         if change(&mut st).is_some() {
-            let _ = self.persist_and_publish(st, document);
+            self.persist_and_publish_plan(st);
         }
     }
 
-    /// Enregistre puis diffuse un document. **Appelé avec `write_lock` pris** (il sérialise les
-    /// écrivains : personne d'autre ne change le plan ni les règles entre-temps).
-    ///
-    /// L'écriture (fsync) se fait **sans** le verrou de l'état, comme pour le mode
-    /// (`change_mode_with`) : les lectures des clients et du moteur ne l'attendent pas. Le verrou
-    /// est donc rendu, puis repris pour diffuser ; l'appelant récupère le garde rendu (le verrou
-    /// n'est jamais tenu pendant l'écriture) et le résultat de l'écriture.
-    fn persist_and_publish<'a>(
-        &'a self,
-        st: MutexGuard<'a, HubState>,
-        document: Document,
-    ) -> (MutexGuard<'a, HubState>, ApiResult<()>) {
-        // Copie de ce qui s'écrit, prise sous le verrou ; le verrou est rendu avant l'écriture.
-        enum Payload {
-            Plan(HomePlan),
-            Rules(RuleSet),
-        }
-        let payload = match document {
-            Document::Plan => Payload::Plan(st.plan.clone()),
-            Document::Rules => Payload::Rules(st.rules.clone()),
-        };
+    /// Enregistre puis diffuse le plan que le serveur vient de corriger (appareil ou caméra oublié).
+    /// Diffusé même si l'écriture échoue : l'objet n'existe plus, la mémoire fait foi tant que le
+    /// serveur tourne. **Appelé avec `write_lock` pris** (personne d'autre ne change le plan
+    /// entre-temps) ; le verrou de l'état est rendu pendant l'écriture.
+    fn persist_and_publish_plan(&self, st: MutexGuard<'_, HubState>) {
+        let plan = st.plan.clone();
         drop(st);
-        let saved = if self.demo {
-            Ok(())
-        } else {
-            match &payload {
-                Payload::Plan(plan) => persistence::save_json(&self.data_dir.join(PLAN_FILE), plan),
-                Payload::Rules(rules) => {
-                    persistence::save_json(&self.data_dir.join(RULES_FILE), rules)
-                }
-            }
-        };
-        let mut st = self.lock();
-        // Diffusé même si l'écriture échoue : la mémoire fait foi tant que le serveur tourne.
-        let event = match document {
-            Document::Plan => WireEvent::PlanChanged {
-                plan: TextIds(st.plan.clone()),
-            },
-            Document::Rules => WireEvent::RulesChanged {
-                rules: TextIds(st.rules.clone()),
-            },
-        };
-        self.publish(&mut st, event);
-        let saved = saved.map_err(|e| internal("enregistrement du plan ou des règles", &e));
-        (st, saved)
+        // L'erreur est déjà au journal.
+        let _ = self.save_document(PLAN_FILE, &plan);
+        self.publish_plan(&mut self.lock());
     }
 
     // -----------------------------------------------------------------------
@@ -1986,12 +1965,6 @@ const CSV_MAX_POINTS: usize = 200_000;
 
 const PLAN_FILE: &str = "maison.json";
 const RULES_FILE: &str = "regles.json";
-
-#[derive(Clone, Copy)]
-enum Document {
-    Plan,
-    Rules,
-}
 
 /// L'appareil d'un événement (pour le nom dans une notification).
 fn event_node(event: &Event) -> Option<u64> {
@@ -2695,6 +2668,30 @@ pub(crate) mod tests {
             .unwrap()
             .unwrap();
         assert!(on_disk.placed_devices().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// #45 : si l'écriture échoue, rien n'a changé : ni pour ce serveur, ni pour les clients, ni pour
+    /// le moteur des règles.
+    #[test]
+    fn a_plan_or_rules_that_cannot_be_saved_change_nothing() {
+        let dir = temp("docs-plein");
+        let (hub, mut commands) = hub_with(&dir, 16);
+        let mut sub = hub.subscribe();
+        for file in [PLAN_FILE, RULES_FILE] {
+            // Le fichier temporaire est un dossier : impossible d'écrire.
+            std::fs::create_dir(dir.join(file).with_extension("json.tmp")).unwrap();
+        }
+        let mut plan = HomePlan::default();
+        plan.floors[0].name = "Perdu".into();
+        assert!(hub.set_plan(plan).is_err());
+        let mut rules = RuleSet::default();
+        rules.rules.push(Rule::new(9));
+        assert!(hub.set_rules(rules).is_err());
+        assert_ne!(hub.plan().floors[0].name, "Perdu");
+        assert!(hub.rules().rules.is_empty());
+        assert!(commands.try_recv().is_err());
+        assert!(sub.rx.try_recv().is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

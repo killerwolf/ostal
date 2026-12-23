@@ -94,6 +94,9 @@ abandonne ce brouillon. Une règle **désactivée** peut garder une adresse inco
 ce que fait l'import d'une sauvegarde de la v0.2.1 pour ses brouillons (voir
 [migration.md](migration.md)).
 
+Si le Mac ne peut pas écrire les règles (disque plein), rien ne change : les anciennes règles restent en
+service, chez tout le monde, et l'app dit que l'enregistrement a échoué. Il en va de même pour le plan.
+
 ## Quand une règle se déclenche
 
 - **Anti-rafale** : « pas plus d'une exécution toutes les N minutes » (1 min par défaut).
