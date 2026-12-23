@@ -163,6 +163,9 @@ Aucun message ne part du client (ses commandes passent par l'API). Le serveur en
 `pairing_failed`, `notice`, `notification`, `plan_changed`, `rules_changed`, `cameras_changed`,
 `mode_changed`, `detection`.
 
+**Appareil en panne** : un appareil `unreachable` le reste pendant les nouveaux essais de connexion, jusqu'à `online`
+(événements et état complet). `connecting` veut dire « jamais joint depuis le démarrage du serveur ».
+
 Le `seq` croît de 1 à chaque événement : un client qui voit un trou rouvre une connexion.
 **Client lent** : le serveur ne l'attend jamais. S'il prend du retard, il reçoit un nouveau
 `snapshot` (à appliquer en remplaçant tout, puis à suivre les événements de `seq` supérieur) ;

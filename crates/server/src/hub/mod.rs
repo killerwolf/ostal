@@ -653,6 +653,13 @@ impl Hub {
             }
             Event::Status { node_id, status } => {
                 if let Some(d) = st.devices.get_mut(node_id) {
+                    // Un nouvel essai n'est pas un retour : l'appareil reste « ne répond plus »,
+                    // pour tous les clients (et dans l'état complet), jusqu'à « en ligne ».
+                    if *status == NodeStatus::Connecting
+                        && matches!(d.status, NodeStatus::Unreachable { .. })
+                    {
+                        return false;
+                    }
                     d.status = status.clone();
                 }
             }
@@ -2867,6 +2874,32 @@ pub(crate) mod tests {
         // L'export CSV ignore `buckets`.
         let csv = hub.history_csv(7, &q(Some(10), None)).unwrap();
         assert_eq!(csv.lines().count(), 6_001);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Un appareil en panne reste « ne répond plus » pendant les nouveaux essais, y compris dans
+    /// l'état complet d'une app qui vient de se connecter ; seul « en ligne » finit la panne.
+    #[test]
+    fn a_retry_does_not_hide_an_outage() {
+        let dir = temp("retry-outage");
+        let (hub, _rx) = hub_with(&dir, 16);
+        let status = |status| hub.apply(&Event::Status { node_id: 7, status });
+        let now = || hub.current_snapshot().devices[0].status.clone();
+        hub.apply(&node(7));
+        status(NodeStatus::Connecting);
+        assert_eq!(now(), WireStatus::Connecting, "premier essai, au démarrage");
+        status(NodeStatus::Unreachable {
+            error: "pas de réponse".into(),
+            retry_in_s: 5,
+        });
+        let seq = hub.current_snapshot().seq;
+        let mut rx = hub.subscribe().rx;
+        status(NodeStatus::Connecting);
+        assert!(matches!(now(), WireStatus::Unreachable { .. }));
+        assert!(rx.try_recv().is_err(), "le nouvel essai n'est pas diffusé");
+        assert_eq!(hub.current_snapshot().seq, seq, "pas de trou de numéro");
+        status(NodeStatus::Online);
+        assert_eq!(now(), WireStatus::Online);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

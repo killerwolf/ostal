@@ -92,7 +92,14 @@ function applyEvent(e) {
       return;
     }
     case "device_removed": state.devices.delete(e.node_id); scheduleRender(true); return;
-    case "status": if (d(e.node_id)) d(e.node_id).status = e.status; break;
+    case "status": {
+      const dev = d(e.node_id);
+      if (!dev) return;
+      // Un nouvel essai n'est pas un retour : l'appareil reste « Ne répond plus » jusqu'à « en ligne ».
+      if (e.status.state === "connecting" && dev.status.state === "unreachable") return;
+      dev.status = e.status;
+      break;
+    }
     case "seen": if (d(e.node_id)) d(e.node_id).last_seen = e.at; break;
     case "mode": if (d(e.node_id)) d(e.node_id).mode = e.mode; break;
     case "reading": {
