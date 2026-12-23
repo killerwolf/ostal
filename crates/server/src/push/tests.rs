@@ -265,6 +265,13 @@ fn the_curl_config_carries_the_address_and_headers_never_the_arguments() {
 struct Fake {
     sent: Mutex<Vec<PushRequest>>,
     replies: Mutex<VecDeque<Result<u16, bool>>>,
+    /// Les adresses que le réseau ne joint pas en ce moment, et le nombre d'essais perdus.
+    cut: Mutex<Vec<String>>,
+    lost: Mutex<usize>,
+    /// Les adresses de tous les essais, dans l'ordre.
+    order: Mutex<Vec<String>>,
+    /// Le `Retry-After` des réponses.
+    retry_after: Mutex<Option<Duration>>,
 }
 
 impl Fake {
@@ -273,6 +280,17 @@ impl Fake {
     }
     fn count(&self) -> usize {
         self.sent.lock().unwrap().len()
+    }
+    /// Le réseau ne joint plus ces adresses (et joint toutes les autres).
+    fn cut(&self, endpoints: &[&str]) {
+        *self.cut.lock().unwrap() = endpoints.iter().map(|e| e.to_string()).collect();
+    }
+    /// Tous les essais, y compris ceux que le réseau a perdus.
+    fn tries(&self) -> usize {
+        self.count() + *self.lost.lock().unwrap()
+    }
+    fn delivered(&self) -> Vec<PushRequest> {
+        self.sent.lock().unwrap().clone()
     }
     /// Les messages reçus par cet appareil (adresse d'abonnement), déchiffrés.
     fn to(&self, endpoint: &str) -> Vec<PushPayload> {
@@ -296,11 +314,19 @@ impl Fake {
 
 impl Transport for Fake {
     fn post(&self, request: &PushRequest) -> Result<PushReply, SendError> {
+        self.order.lock().unwrap().push(request.endpoint.clone());
+        if self.cut.lock().unwrap().contains(&request.endpoint) {
+            *self.lost.lock().unwrap() += 1;
+            return Err(SendError {
+                retryable: true,
+                why: "réseau".into(),
+            });
+        }
         self.sent.lock().unwrap().push(request.clone());
         match self.replies.lock().unwrap().pop_front().unwrap_or(Ok(201)) {
             Ok(status) => Ok(PushReply {
                 status,
-                retry_after: None,
+                retry_after: *self.retry_after.lock().unwrap(),
             }),
             Err(retryable) => Err(SendError {
                 retryable,
@@ -326,7 +352,6 @@ fn rig(tag: &str) -> (Arc<Push>, Arc<Fake>, PathBuf) {
     let push = Arc::new(Push::new(&dir, false));
     let fake = Arc::new(Fake::default());
     push.set_transport(fake.clone());
-    push.set_retry_default(Duration::from_millis(1));
     push.manual();
     (push, fake, dir)
 }
@@ -535,26 +560,22 @@ fn an_unlinked_device_is_told_to_open_the_app_once_before_it_stops() {
     push.sweep_links();
     push.run_pending();
     assert_eq!(fake.count(), 0, "encore dix jours");
-    // L'échéance passée, Internet coupé au moment du message (deux essais ratés) : pas prévenu, donc
-    // toujours là, et le message repart une heure plus tard.
+    // L'échéance passée, le service refuse le message : pas prévenu, donc toujours là, et le message
+    // repart une heure plus tard.
     let (push, fake) = restart(now_unix() - 1.0);
-    fake.replies.lock().unwrap().extend([Ok(500), Ok(500)]);
+    fake.reply(&[Ok(400)]);
     push.sweep_links();
     push.run_pending();
     push.sweep_links();
     push.run_pending();
-    assert_eq!(
-        fake.count(),
-        2,
-        "un message, deux essais, pas un par minute"
-    );
+    assert_eq!(fake.count(), 1, "pas un par minute");
     push.sweep_links_at(now_unix() + 30.0 * 86_400.0);
     assert_eq!(push.status().subscriptions.len(), 2, "jamais prévenu");
     push.run_pending();
-    assert_eq!(fake.count(), 3, "nouvel essai");
+    assert_eq!(fake.count(), 2, "nouvel essai");
     push.sweep_links();
     push.run_pending();
-    assert_eq!((fake.count(), push.status().subscriptions.len()), (3, 2));
+    assert_eq!((fake.count(), push.status().subscriptions.len()), (2, 2));
     // Ailleurs, le cas ordinaire : à quatre jours de la fin.
     let mut saved: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
@@ -807,41 +828,811 @@ fn a_message_is_encrypted_signed_and_sent_to_those_who_want_it() {
 }
 
 #[test]
-fn a_gone_subscription_is_forgotten_and_busy_services_get_one_retry() {
+fn a_gone_subscription_is_forgotten_and_a_refusal_is_not_retried() {
     let (push, fake, _dir) = rig("gone");
     push.subscribe(request(APPLE), "").unwrap();
-    // 503 puis 201 : un nouvel essai, réussi.
-    fake.reply(&[Ok(503), Ok(201)]);
+    // 400, 403, ou un échec qui ne vient pas du réseau : un seul essai, l'échec est noté.
+    for (n, refused) in [Ok(400), Ok(403), Err(false)].into_iter().enumerate() {
+        fake.reply(&[refused]);
+        push.notify(Category::Rules, rule_message());
+        push.run_pending();
+        push.advance(minutes(5));
+        assert_eq!(fake.count(), n + 1, "{refused:?}");
+        assert!(push.status().subscriptions[0].last_error.is_some());
+    }
+    // 410 puis 404 : oublié, avec les messages qui attendaient.
+    for (n, gone) in [410, 404].into_iter().enumerate() {
+        push.subscribe(request(APPLE), "").unwrap();
+        fake.reply(&[Ok(503), Ok(gone)]);
+        push.notify(Category::Rules, rule_message());
+        push.notify(Category::Battery, rule_message());
+        push.run_pending();
+        push.advance(minutes(5));
+        assert_eq!(fake.count(), 3 + 2 * (n + 1));
+        assert!(push.status().subscriptions.is_empty());
+        assert_eq!(lock(&push.retries).len(), 0);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Internet coupé, service saturé : les messages attendent
+// ---------------------------------------------------------------------------
+
+fn minutes(n: u64) -> Duration {
+    Duration::from_secs(n * 60)
+}
+
+/// Le passage n° `n` de la caméra, une minute après le précédent.
+fn nth(camera: u64, n: u64) -> DetectionEventView {
+    passage_at(camera, n as f64 * 60.0)
+}
+
+#[test]
+fn a_message_lost_to_the_network_leaves_when_it_returns_and_says_when_it_happened() {
+    let (push, fake, _dir) = rig("coupure");
+    push.subscribe(request(APPLE), "").unwrap();
+    fake.cut(&[APPLE]);
     push.notify(Category::Rules, rule_message());
+    let at = push.now().unix;
     push.run_pending();
-    assert_eq!(fake.count(), 2);
-    assert!(push.status().subscriptions[0].last_error.is_none());
-    // 429 deux fois : abandon après un seul nouvel essai, l'échec est noté.
-    fake.reply(&[Ok(429), Ok(429)]);
-    push.notify(Category::Rules, rule_message());
-    push.run_pending();
-    assert_eq!(fake.count(), 4);
+    assert_eq!(fake.tries(), 1);
     assert_eq!(
         push.status().subscriptions[0].last_error.as_deref(),
-        Some("HTTP 429")
+        Some("réseau")
     );
-    // 400 : pas de nouvel essai.
-    fake.reply(&[Ok(400)]);
-    push.notify(Category::Rules, rule_message());
-    push.run_pending();
-    assert_eq!(fake.count(), 5);
-    // 410 : oublié.
-    fake.reply(&[Ok(410)]);
-    push.notify(Category::Rules, rule_message());
-    push.run_pending();
-    assert_eq!(fake.count(), 6);
-    assert!(push.status().subscriptions.is_empty());
-    // 404 aussi.
+    // Des essais espacés : 2, 6, 14, 30, 62 s, puis toutes les 60 s.
+    push.advance(Duration::from_secs(63));
+    assert_eq!(fake.tries(), 6);
+    push.advance(minutes(10));
+    assert_eq!(fake.tries(), 16);
+    fake.cut(&[]);
+    push.advance(minutes(1));
+    let got = fake.to(APPLE);
+    assert_eq!(got.len(), 1);
+    let expected = content::delayed(&rule_message(), at, push.now().unix).body;
+    assert_eq!(got[0].body, expected);
+    assert!(expected.ends_with(" : Ouverte"), "{expected}");
+    // Le service ne le garde que le temps qui lui reste.
+    let ttl = fake.sent.lock().unwrap().last().unwrap().ttl_s;
+    assert!((3600 - 12 * 60 - 5..3600 - 10 * 60).contains(&ttl), "{ttl}");
+    assert!(push.status().subscriptions[0].last_error.is_none());
+    push.advance(minutes(120));
+    assert_eq!(fake.to(APPLE).len(), 1, "une seule fois");
+}
+
+#[test]
+fn a_short_cut_changes_nothing_to_the_text() {
+    let (push, fake, _dir) = rig("coupure-courte");
     push.subscribe(request(APPLE), "").unwrap();
-    fake.reply(&[Ok(404)]);
+    fake.reply(&[Ok(503), Err(true), Ok(201)]);
+    push.notify(Category::Rules, rule_message());
+    push.advance(Duration::from_secs(10));
+    assert_eq!(fake.count(), 3);
+    assert_eq!(fake.last().body, "Ouverte");
+}
+
+#[test]
+fn a_busy_service_decides_when_to_try_again() {
+    let (push, fake, _dir) = rig("retry-after");
+    push.subscribe(request(APPLE), "").unwrap();
+    *fake.retry_after.lock().unwrap() = Some(Duration::from_secs(300));
+    fake.reply(&[Ok(429)]);
+    push.notify(Category::Rules, rule_message());
+    push.advance(Duration::from_secs(290));
+    // Un message neuf n'avance pas l'essai.
     push.notify(Category::Rules, rule_message());
     push.run_pending();
-    assert!(push.status().subscriptions.is_empty());
+    assert_eq!(fake.count(), 1);
+    push.advance(Duration::from_secs(11));
+    assert_eq!(fake.count(), 3);
+}
+
+#[test]
+fn a_service_asking_for_an_hour_does_not_make_an_alert_expire() {
+    let (push, fake, _dir) = rig("retry-after-long");
+    push.subscribe(request(APPLE), "").unwrap();
+    *fake.retry_after.lock().unwrap() = Some(Duration::from_secs(3600));
+    fake.reply(&[Ok(503)]);
+    push.notify(Category::Rules, rule_message());
+    push.advance(minutes(1));
+    push.notify(Category::Rules, rule_message());
+    push.advance(minutes(8));
+    assert_eq!(fake.count(), 1, "l'attente demandée est respectée");
+    push.advance(minutes(2));
+    assert_eq!(fake.count(), 3, "les deux messages partent après 10 min");
+}
+
+#[test]
+fn a_message_too_old_never_leaves() {
+    let (push, fake, _dir) = rig("perime");
+    push.subscribe_for("lea", request(APPLE), "").unwrap();
+    fake.cut(&[APPLE]);
+    push.notify(Category::Rules, rule_message());
+    push.notify(Category::Battery, rule_message());
+    let ask = content::agent_request(&|s| s.to_string(), "Agent");
+    push.notify_user("lea", Category::AgentRequests, ask);
+    push.run_pending();
+    assert_eq!(lock(&push.retries).len(), 3);
+    push.advance(minutes(6));
+    assert_eq!(lock(&push.retries).len(), 2, "la demande d'agent a expiré");
+    push.advance(minutes(55));
+    assert_eq!(lock(&push.retries).len(), 1, "l'alerte aussi");
+    fake.cut(&[]);
+    push.advance(minutes(1));
+    assert_eq!(fake.to(APPLE).len(), 1);
+    assert_eq!(fake.sent.lock().unwrap().last().unwrap().urgency, "normal");
+}
+
+#[test]
+fn an_agent_request_already_answered_does_not_leave() {
+    let (push, fake, _dir) = rig("demande-traitee");
+    push.subscribe_for("lea", request(APPLE), "").unwrap();
+    let waiting = Arc::new(AtomicBool::new(true));
+    let seen = waiting.clone();
+    push.set_request_filter(Arc::new(move |_| seen.load(Ordering::SeqCst)));
+    fake.cut(&[APPLE]);
+    let ask = content::agent_request(&|s| s.to_string(), "Agent");
+    push.notify_user("lea", Category::AgentRequests, ask);
+    push.run_pending();
+    assert_eq!(fake.tries(), 1);
+    waiting.store(false, Ordering::SeqCst);
+    fake.cut(&[]);
+    push.advance(minutes(1));
+    assert!(fake.to(APPLE).is_empty());
+}
+
+#[test]
+fn a_device_back_online_is_not_announced_as_unreachable() {
+    let (push, fake, _dir) = rig("panne-finie");
+    push.subscribe(request(APPLE), "").unwrap();
+    let status = |node_id, status| Event::Status { node_id, status };
+    let down = || NodeStatus::Unreachable {
+        error: "délai".into(),
+        retry_in_s: 30,
+    };
+    push.observe(&status(8, down()), Some("Prise A"), true);
+    push.observe(&status(9, down()), Some("Prise B"), true);
+    fake.cut(&[APPLE]);
+    push.check_outages(Instant::now() + minutes(11), UNREACHABLE_AFTER);
+    push.run_pending();
+    assert_eq!(lock(&push.retries).len(), 2);
+    push.observe(&status(8, NodeStatus::Online), None, true);
+    fake.cut(&[]);
+    push.advance(minutes(1));
+    let got = fake.to(APPLE);
+    assert_eq!(got.len(), 1);
+    assert!(got[0].body.contains("Prise B"), "{}", got[0].body);
+}
+
+#[test]
+fn a_lost_low_battery_alert_comes_back_and_a_recovered_one_does_not_leave() {
+    let (push, fake, dir) = rig("pile-perdue");
+    push.subscribe(request(APPLE), "").unwrap();
+    let battery = |value: f64| Event::Measurement {
+        node_id: 7,
+        kind: MeasureKind::Battery,
+        value,
+        at: crate::events::now_unix(),
+    };
+    let announced = || {
+        Files::new(Some(&dir.join(crate::persistence::SERVER_DIR)))
+            .load()
+            .battery_alerted
+            .contains(&7)
+    };
+    fake.cut(&[APPLE]);
+    push.observe(&battery(12.0), Some("Capteur"), true);
+    push.run_pending();
+    // Elle attend : une autre mesure n'en ajoute pas, et rien n'est noté « annoncé ».
+    push.observe(&battery(11.0), Some("Capteur"), true);
+    push.run_pending();
+    assert_eq!(lock(&push.retries).len(), 1);
+    assert!(!announced());
+    // Un jour sans Internet : elle est perdue, et revient à la mesure suivante.
+    push.advance(minutes(24 * 60 + 1));
+    assert_eq!(lock(&push.retries).len(), 0);
+    push.observe(&battery(10.0), Some("Capteur"), true);
+    push.run_pending();
+    assert_eq!(lock(&push.retries).len(), 1);
+    // Pile changée pendant la coupure : le message serait faux.
+    push.observe(&battery(100.0), Some("Capteur"), true);
+    fake.cut(&[]);
+    push.advance(minutes(2));
+    assert!(fake.to(APPLE).is_empty());
+    // De nouveau faible : reçue, notée, et plus répétée.
+    push.observe(&battery(9.0), Some("Capteur"), true);
+    push.run_pending();
+    assert!(announced());
+    push.observe(&battery(8.0), Some("Capteur"), true);
+    push.run_pending();
+    assert_eq!(fake.to(APPLE).len(), 1);
+}
+
+#[test]
+fn ten_passages_during_an_outage_make_one_message_and_the_event_goes_on() {
+    let (push, fake, _dir) = rig("coupure-passages");
+    push.subscribe(request(APPLE), "").unwrap();
+    fake.cut(&[APPLE]);
+    for n in 0..10 {
+        rule_in(&push, &nth(BEDROOM, n), HomeMode::Absent);
+        closed_in(&push, &nth(BEDROOM, n), HomeMode::Absent);
+        push.advance(minutes(1));
+        // Une règle et une détection, jamais plus : la seconde ne sert que si la première est décochée.
+        assert_eq!(lock(&push.retries).len(), 2, "passage {n}");
+    }
+    // Une autre caméra a son propre message.
+    closed_in(&push, &nth(ENTRY, 10), HomeMode::Absent);
+    fake.cut(&[]);
+    push.advance(minutes(1));
+    let got = fake.to(APPLE);
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[0].title, "Porte", "le premier message, pas le dernier");
+    // Le calme se compte depuis le dernier passage de la panne, pas depuis le premier.
+    closed_in(&push, &nth(BEDROOM, 18), HomeMode::Absent);
+    assert_eq!(fake.to(APPLE).len(), 2);
+    closed_in(&push, &nth(BEDROOM, 40), HomeMode::Absent);
+    assert_eq!(fake.to(APPLE).len(), 3);
+}
+
+/// Un choix décoché pendant l'attente ne fait pas perdre l'alerte que l'appareil veut encore.
+#[test]
+fn unchecking_a_category_during_the_wait_leaves_the_other_message() {
+    let no_rules = PushCategories {
+        rules: false,
+        ..PushCategories::default()
+    };
+    let no_detections = PushCategories {
+        detections: false,
+        ..PushCategories::default()
+    };
+    // (choix décoché, avant le passage suivant ou après, titre reçu)
+    for (tag, change, before, title) in [
+        ("temoin", None, true, "Porte"),
+        ("regles-avant", Some(no_rules), true, "Personne · Entrée"),
+        ("regles-apres", Some(no_rules), false, "Personne · Entrée"),
+        ("detections", Some(no_detections), false, "Porte"),
+    ] {
+        let (push, fake, _dir) = rig(&format!("choix-{tag}"));
+        let v = push.subscribe(request(APPLE), "").unwrap();
+        let uncheck = || {
+            let change = PushUpdateRequest {
+                categories: change,
+                label: None,
+            };
+            push.update(&v.id, change).unwrap();
+        };
+        fake.cut(&[APPLE]);
+        rule_in(&push, &nth(ENTRY, 0), HomeMode::Absent);
+        push.advance(minutes(1));
+        if before {
+            uncheck();
+        }
+        closed_in(&push, &nth(ENTRY, 1), HomeMode::Absent);
+        if !before {
+            uncheck();
+        }
+        fake.cut(&[]);
+        push.advance(minutes(90));
+        let titles: Vec<String> = fake.to(APPLE).into_iter().map(|m| m.title).collect();
+        assert_eq!(titles, [title], "{tag}");
+    }
+}
+
+/// Même chose pour « Ne pas me prévenir pour les gens de la maison », coché pendant l'attente.
+#[test]
+fn hiding_the_household_during_the_wait_leaves_the_stranger() {
+    let (push, fake, _dir) = rig("choix-maison");
+    let v = push.subscribe(request(APPLE), "").unwrap();
+    let skip = |skip_house| {
+        let change = PushUpdateRequest {
+            categories: Some(PushCategories {
+                skip_house,
+                ..PushCategories::default()
+            }),
+            label: None,
+        };
+        push.update(&v.id, change).unwrap();
+    };
+    skip(false);
+    fake.cut(&[APPLE]);
+    // Anna et un inconnu (« gens de la maison »), puis un inconnu seul, que le premier couvre.
+    let mut first = nth(ENTRY, 0);
+    first.faces = passage_with("1800000000-0", &[Some("anna"), None]).faces;
+    closed_in(&push, &first, HomeMode::Present);
+    let mut second = nth(ENTRY, 1);
+    second.faces = passage_with("1800000000-0", &[None]).faces;
+    closed_in(&push, &second, HomeMode::Present);
+    skip(true);
+    fake.cut(&[]);
+    push.advance(minutes(1));
+    let got = fake.to(APPLE);
+    assert_eq!(got.len(), 1);
+    assert!(!got[0].title.contains("Anna"), "{}", got[0].title);
+}
+
+/// Une règle ne parle que d'un chat, la détection d'une personne : seule la seconde part.
+#[test]
+fn the_message_that_says_more_leaves_alone() {
+    let (push, fake, _dir) = rig("coupure-plus");
+    push.subscribe(request(APPLE), "").unwrap();
+    fake.cut(&[APPLE]);
+    let mut cat = nth(ENTRY, 0);
+    cat.classes = vec![DetectedClass::Chat];
+    rule_in(&push, &cat, HomeMode::Absent);
+    closed_in(&push, &nth(ENTRY, 1), HomeMode::Absent);
+    fake.cut(&[]);
+    push.advance(minutes(1));
+    let titles: Vec<String> = fake.to(APPLE).into_iter().map(|m| m.title).collect();
+    assert_eq!(titles, ["Personne · Entrée"]);
+}
+
+#[test]
+fn a_question_takes_the_place_of_an_older_waiting_alert() {
+    let (push, fake, _dir) = two_phones("coupure-question-alerte");
+    fake.cut(&[APPLE]);
+    ask_in(&push, &nth(ENTRY, 0), HomeMode::Absent);
+    let mut anna = nth(ENTRY, 1);
+    anna.faces = passage_with("1800000000-0", &[Some("anna")]).faces;
+    ask_in(&push, &anna, HomeMode::Absent);
+    fake.cut(&[]);
+    push.advance(minutes(1));
+    let titles: Vec<String> = fake.to(APPLE).into_iter().map(|m| m.title).collect();
+    assert_eq!(titles, ["Est-ce bien vous ? · Entrée"]);
+}
+
+/// L'événement a duré 50 min pendant la coupure : son message vaut encore 20 min après.
+#[test]
+fn an_event_that_goes_on_keeps_its_message_useful() {
+    let (push, fake, _dir) = rig("coupure-longue");
+    push.subscribe(request(APPLE), "").unwrap();
+    fake.cut(&[APPLE]);
+    for n in 0..=10 {
+        closed_in(&push, &nth(ENTRY, n * 5), HomeMode::Absent);
+        push.advance(minutes(5));
+    }
+    push.advance(minutes(15));
+    fake.cut(&[]);
+    push.advance(minutes(1));
+    assert_eq!(fake.to(APPLE).len(), 1);
+}
+
+#[test]
+fn another_camera_is_tried_at_once_during_an_outage() {
+    let (push, fake, _dir) = rig("coupure-camera");
+    push.subscribe(request(APPLE), "").unwrap();
+    fake.cut(&[APPLE]);
+    closed_in(&push, &nth(BEDROOM, 0), HomeMode::Absent);
+    push.advance(minutes(5));
+    // Internet revient : la seconde caméra prévient sans attendre la minute suivante.
+    fake.cut(&[]);
+    closed_in(&push, &nth(ENTRY, 5), HomeMode::Absent);
+    assert_eq!(fake.to(APPLE).len(), 2);
+}
+
+#[test]
+fn something_worse_during_an_outage_replaces_what_was_waiting() {
+    let (push, fake, _dir) = rig("coupure-pire");
+    push.subscribe(request(APPLE), "").unwrap();
+    fake.cut(&[APPLE]);
+    let mut cat = nth(ENTRY, 0);
+    cat.classes = vec![DetectedClass::Chat];
+    closed_in(&push, &cat, HomeMode::Absent);
+    closed_in(&push, &nth(ENTRY, 1), HomeMode::Absent);
+    // Moins grave que ce qui attend : rien de plus.
+    cat.id = "1800000120-7".into();
+    cat.start += 120.0;
+    cat.end += 120.0;
+    closed_in(&push, &cat, HomeMode::Absent);
+    fake.cut(&[]);
+    push.advance(minutes(1));
+    let got = fake.to(APPLE);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].title, "Personne · Entrée");
+}
+
+#[test]
+fn a_waiting_question_is_not_replaced_by_an_alert() {
+    let (push, fake, _dir) = two_phones("coupure-question");
+    fake.cut(&[APPLE]);
+    let mut first = nth(ENTRY, 0);
+    first.faces = passage_with("1800000000-0", &[Some("anna")]).faces;
+    ask_in(&push, &first, HomeMode::Absent);
+    // La suite : la même personne (rien de plus), puis un inconnu (une alerte de plus).
+    let mut again = nth(ENTRY, 1);
+    again.faces = first.faces.clone();
+    ask_in(&push, &again, HomeMode::Absent);
+    let mut unknown = nth(ENTRY, 2);
+    unknown.faces = passage_with("1800000000-0", &[None]).faces;
+    ask_in(&push, &unknown, HomeMode::Absent);
+    fake.cut(&[]);
+    push.advance(minutes(1));
+    let titles: Vec<String> = fake.to(APPLE).into_iter().map(|m| m.title).collect();
+    assert_eq!(titles.len(), 2, "{titles:?}");
+    assert_eq!(titles[0], "Est-ce bien vous ? · Entrée");
+}
+
+#[test]
+fn one_device_out_of_reach_does_not_hold_the_others() {
+    let (push, fake, _dir) = two_phones("coupure-un");
+    fake.cut(&[APPLE]);
+    for n in 0..40 {
+        push.notify(Category::Rules, rule_message());
+        push.run_pending();
+        assert_eq!(fake.to(GOOGLE).len(), n + 1, "tout de suite, une fois");
+    }
+    // Borné : les plus anciens sont abandonnés.
+    assert_eq!(lock(&push.retries).len(), retry::PER_DEVICE);
+    fake.cut(&[]);
+    push.advance(minutes(1));
+    assert_eq!(fake.to(APPLE).len(), retry::PER_DEVICE);
+    assert_eq!(fake.to(GOOGLE).len(), 40);
+}
+
+/// Un essai vers un service muet dure jusqu'à 15 s : une série d'alertes ne l'attend pas à chaque fois.
+#[test]
+fn fresh_messages_leave_before_any_retry() {
+    let (push, fake, _dir) = two_phones("coupure-ordre");
+    fake.cut(&[APPLE]);
+    push.notify(Category::Rules, rule_message());
+    push.run_pending();
+    fake.order.lock().unwrap().clear();
+    for _ in 0..3 {
+        push.notify(Category::Rules, rule_message());
+    }
+    push.run_pending();
+    let order = fake.order.lock().unwrap().clone();
+    assert_eq!(order, [GOOGLE, GOOGLE, GOOGLE, APPLE]);
+}
+
+/// Le premier message d'une panne essaie chaque appareil à son tour ; ensuite, l'appareil joignable
+/// passe avant tous les autres.
+#[test]
+fn only_the_first_message_of_an_outage_waits_for_the_silent_devices() {
+    let (push, fake, _dir) = rig("coupure-premier");
+    let dead: Vec<String> = (0..4).map(|i| format!("{APPLE}{i}")).collect();
+    for d in &dead {
+        push.subscribe(request(d), "").unwrap();
+    }
+    push.subscribe(request(GOOGLE), "").unwrap();
+    fake.cut(&dead.iter().map(String::as_str).collect::<Vec<_>>());
+    for expected in [4, 0] {
+        fake.order.lock().unwrap().clear();
+        push.notify(Category::Rules, rule_message());
+        push.run_pending();
+        let order = fake.order.lock().unwrap().clone();
+        assert_eq!(order.iter().position(|e| e == GOOGLE), Some(expected));
+    }
+}
+
+fn titles(fake: &Fake, to: &str) -> Vec<String> {
+    fake.to(to).into_iter().map(|m| m.title).collect()
+}
+
+/// Une porte, puis 3 caméras avec un événement toutes les 11 min (règle et détection) : la file déborde
+/// de messages en double, aucune alerte ne se perd.
+#[test]
+fn an_older_alarm_is_not_pushed_out_by_twin_messages() {
+    let (push, fake, _dir) = rig("pleine-doubles");
+    push.subscribe(request(APPLE), "").unwrap();
+    fake.cut(&[APPLE]);
+    let titled = |t: &str| content::payload(&|s| s.to_string(), t, "x", "/app/".into(), None);
+    push.notify(Category::Rules, titled("Alarme"));
+    push.advance(minutes(1));
+    for n in 0..6 {
+        for camera in [ENTRY, BEDROOM, BEDROOM + 1] {
+            let e = passage_at(camera, n as f64 * 660.0);
+            rule_in(&push, &e, HomeMode::Absent);
+            closed_in(&push, &e, HomeMode::Absent);
+        }
+        push.advance(minutes(if n < 5 { 11 } else { 1 }));
+    }
+    assert_eq!(lock(&push.retries).len(), retry::PER_DEVICE);
+    fake.cut(&[]);
+    push.advance(minutes(1));
+    let got = titles(&fake, APPLE);
+    assert_eq!(got.len(), 19, "{got:?}");
+    assert_eq!(got[0], "Alarme");
+}
+
+/// Remis en tête après un essai raté, le message le plus complet reste ; son jumeau s'en va.
+#[test]
+fn a_full_queue_keeps_the_message_that_says_more() {
+    let (push, fake, _dir) = rig("pleine-complet");
+    push.subscribe(request(APPLE), "").unwrap();
+    fake.cut(&[APPLE]);
+    let mut cat = nth(ENTRY, 0);
+    cat.classes = vec![DetectedClass::Chat];
+    rule_in(&push, &cat, HomeMode::Absent);
+    closed_in(&push, &nth(ENTRY, 1), HomeMode::Absent);
+    push.advance(minutes(2));
+    let other = content::payload(&|s| s.to_string(), "Autre", "x", "/app/".into(), None);
+    for _ in 0..31 {
+        push.notify(Category::Rules, other.clone());
+    }
+    push.run_pending();
+    fake.cut(&[]);
+    push.advance(minutes(2));
+    let mut got = titles(&fake, APPLE);
+    assert_eq!(got.len(), 32);
+    got.retain(|t| t != "Autre");
+    assert_eq!(got, ["Personne · Entrée"]);
+}
+
+/// Un message décoché, encore en file, ne fait pas jeter son jumeau quand la file déborde.
+#[test]
+fn a_full_queue_never_keeps_an_unwanted_message_instead_of_a_wanted_one() {
+    let (push, fake, _dir) = rig("pleine-choix");
+    let v = push.subscribe(request(APPLE), "").unwrap();
+    // Le service demande d'attendre : aucun essai ne fait le tri entre-temps.
+    *fake.retry_after.lock().unwrap() = Some(Duration::from_secs(600));
+    fake.reply(&[Ok(503)]);
+    push.notify(Category::Battery, rule_message());
+    push.run_pending();
+    rule_in(&push, &nth(ENTRY, 0), HomeMode::Absent);
+    let no_rules = PushUpdateRequest {
+        categories: Some(PushCategories {
+            rules: false,
+            ..PushCategories::default()
+        }),
+        label: None,
+    };
+    push.update(&v.id, no_rules).unwrap();
+    closed_in(&push, &nth(ENTRY, 0), HomeMode::Absent);
+    for _ in 0..40 {
+        push.notify(Category::Battery, rule_message());
+    }
+    push.run_pending();
+    push.advance(minutes(11));
+    assert!(titles(&fake, APPLE).contains(&"Personne · Entrée".to_string()));
+}
+
+/// Un passage sans visage attend, un inconnu s'y ajoute, puis Anna est reconnue : sa question ne doit
+/// pas faire taire l'alerte.
+#[test]
+fn a_question_does_not_hide_a_stranger_seen_before() {
+    for (tag, first) in [("sans-visage", true), ("inconnu-seul", false)] {
+        let (push, fake, _dir) = two_phones(&format!("inconnu-{tag}"));
+        fake.cut(&[APPLE]);
+        if first {
+            ask_in(&push, &nth(ENTRY, 0), HomeMode::Absent);
+        }
+        let mut unknown = nth(ENTRY, 1);
+        unknown.faces = passage_with("1800000000-0", &[None]).faces;
+        ask_in(&push, &unknown, HomeMode::Absent);
+        let mut anna = nth(ENTRY, 2);
+        anna.faces = passage_with("1800000000-0", &[Some("anna")]).faces;
+        ask_in(&push, &anna, HomeMode::Absent);
+        fake.cut(&[]);
+        push.advance(minutes(2));
+        let got = titles(&fake, APPLE);
+        assert_eq!(got.len(), 2, "{tag} : {got:?}");
+        assert!(got.contains(&"Est-ce bien vous ? · Entrée".to_string()));
+    }
+}
+
+#[test]
+fn an_alarm_is_not_pushed_out_by_less_urgent_messages() {
+    let (push, fake, _dir) = rig("coupure-pleine");
+    push.subscribe(request(APPLE), "").unwrap();
+    fake.cut(&[APPLE]);
+    push.notify(Category::Rules, rule_message());
+    for _ in 0..50 {
+        push.notify(Category::Unreachable, rule_message());
+        push.run_pending();
+    }
+    fake.cut(&[]);
+    push.advance(minutes(1));
+    let urgent = |r: &&PushRequest| r.urgency == "high";
+    assert_eq!(fake.delivered().iter().filter(urgent).count(), 1);
+}
+
+#[test]
+fn a_choice_changed_during_the_wait_is_respected() {
+    let (push, fake, _dir) = rig("coupure-choix");
+    let v = push.subscribe(request(APPLE), "").unwrap();
+    fake.cut(&[APPLE]);
+    push.notify(Category::Rules, rule_message());
+    push.notify(Category::Battery, rule_message());
+    push.run_pending();
+    push.update(
+        &v.id,
+        PushUpdateRequest {
+            categories: Some(PushCategories {
+                rules: false,
+                ..PushCategories::default()
+            }),
+            label: None,
+        },
+    )
+    .unwrap();
+    fake.cut(&[]);
+    push.advance(minutes(1));
+    assert_eq!(fake.to(APPLE).len(), 1);
+    // Notifications coupées pendant l'attente : rien ne part.
+    fake.cut(&[APPLE]);
+    push.notify(Category::Battery, rule_message());
+    push.run_pending();
+    push.set_enabled(false).unwrap();
+    fake.cut(&[]);
+    push.advance(minutes(1));
+    assert_eq!(fake.to(APPLE).len(), 1);
+}
+
+fn from(connection_id: &str) -> links::Origin<'_> {
+    links::Origin {
+        connection_id,
+        epoch: 0,
+    }
+}
+
+/// Un message attend le réseau, et l'appareil cesse de recevoir entre-temps : rien ne part pour lui au
+/// retour du réseau. L'autre appareil, lui, reçoit le sien.
+#[test]
+fn a_device_cut_during_the_wait_receives_nothing_afterwards() {
+    type Cut = fn(&Push, &str, &std::path::Path);
+    let ways: [(&str, Cut); 6] = [
+        ("connexion", |p, _, _| {
+            assert_eq!(p.drop_connection(Some("lea"), "tel-1", &[]), Ok(1));
+        }),
+        ("disque-plein", |p, _, dir| {
+            use std::os::unix::fs::PermissionsExt;
+            let server = dir.join(crate::persistence::SERVER_DIR);
+            let mode = |m| {
+                std::fs::set_permissions(&server, std::fs::Permissions::from_mode(m)).unwrap();
+            };
+            mode(0o500);
+            let cut = p.drop_connection(Some("lea"), "tel-1", &[]);
+            mode(0o700);
+            assert_eq!(cut, Err(PushError::Storage));
+            assert_eq!(p.status().subscriptions.len(), 2, "encore sur le disque");
+        }),
+        ("retrait", |p, id, _| p.remove(id).unwrap()),
+        ("session-finie", |p, _, _| {
+            p.set_link_filter(Arc::new(|user, _| match user {
+                "lea" => Link::Dead,
+                _ => Link::Alive,
+            }));
+        }),
+        ("compte-desactive", |p, _, _| {
+            p.set_link_filter(Arc::new(|user, _| match user {
+                "lea" => Link::Paused,
+                _ => Link::Alive,
+            }));
+        }),
+        // Le même navigateur passe à une autre personne, sans que Léa se déconnecte.
+        ("autre-personne", |p, id, _| {
+            let v = p.subscribe_from("max", from("tel-1"), request(APPLE), "");
+            assert_eq!(v.unwrap().id, id);
+        }),
+    ];
+    for (tag, cut) in ways {
+        let (push, fake, dir) = rig(&format!("coupe-{tag}"));
+        push.set_link_filter(Arc::new(|_, _| Link::Alive));
+        let phone = push
+            .subscribe_from("lea", from("tel-1"), request(APPLE), "")
+            .unwrap();
+        push.subscribe_from("adam", from("tel-2"), request(GOOGLE), "")
+            .unwrap();
+        fake.cut(&[APPLE, GOOGLE]);
+        push.notify(Category::Rules, rule_message());
+        push.send_test(&phone.id).unwrap();
+        push.run_pending();
+        assert_eq!(lock(&push.retries).len(), 3, "{tag}");
+        cut(&push, &phone.id, &dir);
+        fake.cut(&[]);
+        push.advance(minutes(2));
+        assert!(fake.to(APPLE).is_empty(), "{tag}");
+        assert_eq!(fake.to(GOOGLE).len(), 1, "{tag}");
+        assert_eq!(lock(&push.retries).len(), 0, "{tag}");
+        // La nouvelle personne reçoit la suite.
+        push.notify(Category::Rules, rule_message());
+        push.run_pending();
+        let after = usize::from(tag == "autre-personne");
+        assert_eq!(fake.to(APPLE).len(), after, "{tag}");
+    }
+}
+
+/// « Ouvrez Ostal… » attend le réseau comme les autres : une seule fois, sans heure devant, et plus du
+/// tout si l'app a été ouverte entre-temps.
+#[test]
+fn the_reminder_waits_for_the_network_once_and_is_dropped_when_the_app_is_opened() {
+    let (push, fake, _dir) = rig("rappel-coupure");
+    push.set_link_filter(Arc::new(|_, _| Link::Alive));
+    push.subscribe_for("lea", request(APPLE), "").unwrap();
+    push.subscribe_for("adam", request(GOOGLE), "").unwrap();
+    lock(&push.stored).unlinked_until = Some(now_unix() - 1.0);
+    fake.cut(&[APPLE, GOOGLE]);
+    for _ in 0..4 {
+        push.sweep_links();
+        push.run_pending();
+        push.advance(minutes(61));
+    }
+    assert_eq!(lock(&push.retries).len(), 2, "un par appareil");
+    assert_eq!(push.status().subscriptions.len(), 2, "pas prévenus : là");
+    // Adam ouvre l'app.
+    push.subscribe_from("adam", from("ipad-1"), request(GOOGLE), "")
+        .unwrap();
+    fake.cut(&[]);
+    push.advance(minutes(2));
+    assert!(fake.to(GOOGLE).is_empty());
+    let told = fake.to(APPLE);
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].body, content::reopen_message().body);
+    let sent = &fake.delivered()[0];
+    assert_eq!(sent.urgency, "normal");
+    assert!(sent.ttl_s > 4 * 86_400, "{}", sent.ttl_s);
+    // Prévenu : compté à partir de la réception, et jamais deux fois.
+    push.sweep_links();
+    push.advance(minutes(61));
+    push.sweep_links();
+    push.run_pending();
+    assert_eq!((fake.count(), push.status().subscriptions.len()), (1, 2));
+}
+
+/// Avec le vrai fil : il se réveille seul pour le nouvel essai, et l'arrêt n'attend pas.
+#[test]
+fn the_worker_retries_by_itself_and_stops_at_once() {
+    let dir = temp("coupure-fil");
+    let push = Arc::new(Push::new(&dir, false));
+    let fake = Arc::new(Fake::default());
+    push.set_transport(fake.clone());
+    push.set_first_retry(Duration::from_millis(5));
+    push.subscribe(request(APPLE), "").unwrap();
+    let wait = |done: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < deadline, "le fil n'a rien fait");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    fake.reply(&[Err(true), Err(true)]);
+    push.notify(Category::Rules, rule_message());
+    wait(&|| fake.count() == 3);
+    // Un message attend une minute : l'arrêt l'abandonne sans attendre.
+    push.set_first_retry(minutes(1));
+    fake.cut(&[APPLE]);
+    push.notify(Category::Rules, rule_message());
+    wait(&|| lock(&push.retries).len() == 1);
+    let before = Instant::now();
+    push.shutdown();
+    assert!(before.elapsed() < Duration::from_secs(1));
+    assert_eq!(lock(&push.retries).len(), 0);
+    // Le fil est fini : il ne tient plus la file.
+    wait(&|| Arc::strong_count(&push.shared) == 1);
+}
+
+#[test]
+fn the_time_is_added_once_and_the_text_stays_short() {
+    use chrono::TimeZone as _;
+    let at = |d, h, m| {
+        let t = chrono::Local.with_ymd_and_hms(2026, 6, d, h, m, 0).unwrap();
+        t.timestamp() as f64
+    };
+    let message =
+        |body: &str| content::payload(&|s| s.to_string(), "T", body, "/app/".into(), None);
+    let late = |body: &str, now| content::delayed(&message(body), at(10, 14, 5), now).body;
+    let now = at(10, 14, 40);
+    assert_eq!(late("Un livreur.", now), "À 14:05 : Un livreur.");
+    let said = "Passage détecté à 14:05.";
+    assert_eq!(late(said, now), said);
+    assert_eq!(late("Pile.", at(11, 9, 0)), "Le 10/06 à 14:05 : Pile.");
+    let long = late(&"a".repeat(500), now);
+    assert_eq!(long.chars().count(), content::BODY_MAX);
+}
+
+#[test]
+fn network_failures_are_told_apart_from_the_others() {
+    // Hôte introuvable, connexion refusée, délai dépassé, page de la box, connexion coupée.
+    for code in [6, 7, 28, 60, 52, 56] {
+        assert!(transport::is_network_failure(Some(code)), "{code}");
+    }
+    // Mauvaise option, configuration illisible, tué.
+    for code in [Some(2), Some(26), None] {
+        assert!(!transport::is_network_failure(code), "{code:?}");
+    }
+    // Disque plein, processus impossible à lancer : cela peut passer.
+    let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
+    assert!(transport::mac_failure("fichier temporaire", &full).retryable);
 }
 
 /// Un passage, loin dans le temps de ceux des autres identifiants : chacun est un événement à part
@@ -998,6 +1789,7 @@ fn a_battery_percentage_and_a_contradicting_low_flag_never_repeat_the_alert() {
     // Un appareil sans pourcentage : le drapeau annonce et réarme.
     reloaded.observe(&flag(3, true), Some("Capteur C"), true);
     reloaded.observe(&flag(3, true), Some("Capteur C"), true);
+    reloaded.run_pending();
     reloaded.observe(&flag(3, false), None, true);
     reloaded.observe(&flag(3, true), Some("Capteur C"), true);
     reloaded.run_pending();

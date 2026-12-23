@@ -10,6 +10,9 @@
 //!   alors que le message ne parlait que d'un animal ou d'un véhicule, un visage inconnu alors
 //!   qu'il ne nommait que des gens reconnus.
 //!
+//! Seul un message parti compte. Pendant une panne d'Internet, le message qui attend (voir
+//! [`super::retry`]) tient lieu de message parti : les passages qu'il couvre s'y ajoutent.
+//!
 //! Tout est en mémoire : au redémarrage, le premier passage prévient.
 
 use std::collections::HashMap;
@@ -57,47 +60,58 @@ impl Passage {
         self.always = true;
         self
     }
-}
 
-/// Ce qu'un appareil a reçu pour l'événement en cours d'une caméra.
-#[derive(Debug)]
-struct Episode {
-    /// Fin du dernier passage, annoncé ou non : le calme se compte depuis là.
-    end: f64,
-    mode: HomeMode,
-    niveau: u8,
-    person: bool,
-    only_known: bool,
-}
+    pub fn is_always(&self) -> bool {
+        self.always
+    }
 
-impl Episode {
-    fn covers(&self, p: &Passage) -> bool {
+    /// Le début du passage (secondes Unix) : l'heure à dire dans un message retardé.
+    pub fn start(&self) -> f64 {
+        self.start
+    }
+
+    /// Le message de ce passage dit-il déjà tout ce que dirait celui de `p` ?
+    pub fn covers(&self, p: &Passage) -> bool {
         self.same_event(p)
             && p.niveau <= self.niveau
             && (self.person || !p.person)
             && !(self.only_known && p.unknown)
     }
 
+    /// Même caméra, même mode, et moins de [`CALM_S`] entre les deux (dans un sens ou dans l'autre :
+    /// un message retardé peut partir après un plus récent).
     fn same_event(&self, p: &Passage) -> bool {
-        self.mode == p.mode && p.start - self.end < CALM_S
+        self.camera_id == p.camera_id
+            && self.mode == p.mode
+            && p.start - self.end < CALM_S
+            && self.start - p.end < CALM_S
+    }
+
+    /// Prolonge l'événement jusqu'à couvrir la durée de `p`, et retient qu'un inconnu y est passé : un
+    /// message qui ne nomme que des gens reconnus n'en tiendra pas lieu.
+    pub fn extend(&mut self, p: &Passage) {
+        self.unknown |= p.unknown;
+        self.start = self.start.min(p.start);
+        self.end = self.end.max(p.end);
     }
 }
 
-/// Par appareil (identifiant de l'abonnement) et par caméra.
+/// Par appareil (identifiant de l'abonnement) et par caméra : le passage annoncé, prolongé par ceux
+/// qui ont suivi. Le calme se compte depuis la fin du dernier, annoncé ou non.
 #[derive(Debug, Default)]
-pub struct Episodes(HashMap<(String, u64), Episode>);
+pub struct Episodes(HashMap<(String, u64), Passage>);
 
 impl Episodes {
     /// Cet appareil doit-il recevoir le message de ce passage ? Un passage déjà couvert prolonge
     /// l'événement.
     pub fn wants(&mut self, device: &str, p: &Passage) -> bool {
-        let Some(episode) = self.0.get_mut(&(device.to_string(), p.camera_id)) else {
+        let Some(told) = self.0.get_mut(&(device.to_string(), p.camera_id)) else {
             return true;
         };
-        if !episode.covers(p) {
+        if !told.covers(p) {
             return true;
         }
-        episode.end = episode.end.max(p.end);
+        told.extend(p);
         p.always
     }
 
@@ -106,23 +120,18 @@ impl Episodes {
         // Les événements finis ne servent plus à rien.
         self.0.retain(|_, e| p.start - e.end < CALM_S);
         let key = (device.to_string(), p.camera_id);
-        let before = self.0.remove(&key).filter(|e| e.same_event(p));
-        let episode = match before {
-            Some(e) => Episode {
-                end: e.end.max(p.end),
-                mode: p.mode,
-                niveau: e.niveau.max(p.niveau),
-                person: e.person || p.person,
-                only_known: e.only_known && p.only_known,
-            },
-            None => Episode {
-                end: p.end,
-                mode: p.mode,
-                niveau: p.niveau,
-                person: p.person,
-                only_known: p.only_known,
-            },
+        let told = match self.0.remove(&key) {
+            Some(mut e) if e.same_event(p) => {
+                e.extend(p);
+                e.niveau = e.niveau.max(p.niveau);
+                e.person |= p.person;
+                e.only_known &= p.only_known;
+                e
+            }
+            // Un message retardé, parti après celui d'un événement plus récent.
+            Some(e) if e.end > p.end => e,
+            _ => p.clone(),
         };
-        self.0.insert(key, episode);
+        self.0.insert(key, told);
     }
 }
