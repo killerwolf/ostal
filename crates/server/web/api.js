@@ -47,18 +47,17 @@ function save(value, account = "") {
   } catch { /* stockage refusé : la session ne survivra pas à la fermeture */ }
 }
 
-/** Quand le serveur ne répond pas : le titre, puis la piste (le Mac dort le plus souvent). Le même
- *  texte sert à l'erreur réseau, à l'écran de connexion et au bandeau « La maison ne répond pas ». */
+/** Quand le serveur ne répond pas : la phrase d'une erreur réseau, suivie du conseil de `houseHint`. */
 export const HOUSE_SILENT = "La maison ne répond pas.";
-export const HOUSE_HINT = "Le Mac est peut-être en veille : vérifiez qu'il est allumé et que Tailscale est actif.";
+/** Le conseil selon l'endroit d'où l'on joint la maison. « Tailscale » n'est jamais écrit dans l'app web
+ *  (lexique) : on dit « l'accès à distance ». */
+export const HOUSE_HINT = "Vérifiez que cet appareil a du réseau et que l'accès à distance y est activé. Sinon, le Mac serveur est peut-être éteint ou en veille.";
 export const HOUSE_HINT_LOCAL = "Le Mac serveur est éteint, en veille, ou n'est plus sur le Wi-Fi de la maison.";
+export const HOUSE_HINT_OFFLINE = "Cet appareil n'a pas de réseau : vérifiez le Wi-Fi ou les données mobiles.";
 
-/** Les mots du lexique validé (28/11/2026) pour la liaison perdue : l'écran du démarrage à froid, la
- *  ligne d'alerte et l'écran de connexion les reprennent tels quels. « Tailscale » n'y est jamais écrit.
- *  `HOUSE_SILENT` et `HOUSE_HINT*` ci-dessus restent, tels quels, la phrase jumelle des textes du Mac
- *  (Ostal Server › Dépannage, widget) : ne les changer que des deux côtés à la fois. */
+/** Le titre validé (lexique du 28/11/2026) pour la liaison perdue : l'écran du démarrage à froid, la ligne
+ *  d'alerte et l'écran de connexion le reprennent tel quel. */
 export const LOST_TITLE = "Plus de connexion à la maison";
-export const LOST_HINT = "Vérifiez que le Mac serveur est allumé.";
 
 /** Démarrage à froid : tant que le premier état n'est pas arrivé, des squelettes pendant 3 s ; passé ce
  *  délai, l'écran « Plus de connexion à la maison » (la reprise automatique continue derrière). */
@@ -74,7 +73,7 @@ const PUBLIC_HOST_KEY = "ostal.public-host";
 let knownPublicHost = "";
 
 /** Retient l'adresse publique du serveur (`https://nom`, donnée par `GET /api/tokens`) : par ce nom
- *  on joint la maison de loin, et la piste d'une panne est Tailscale, pas le Wi-Fi de la maison.
+ *  on joint la maison de loin, et la piste d'une panne est l'accès à distance, pas le Wi-Fi de la maison.
  *  Gardée dans le navigateur pour le jour où le serveur ne répond plus. */
 export function rememberPublicOrigin(origin) {
   const host = /^https:\/\/([a-z0-9.-]+)$/i.exec(String(origin ?? ""))?.[1]?.toLowerCase() ?? "";
@@ -90,10 +89,12 @@ function publicHost() {
   try { return localStorage.getItem(PUBLIC_HOST_KEY) ?? ""; } catch { return ""; }
 }
 
-/** Joint-on la maison de loin ? Oui par une adresse Tailscale (`.ts.net` ou 100.64.0.0/10) ou par
- *  l'adresse publique réglée sur le serveur : la piste est Tailscale. Sinon (adresse du réseau
- *  local, `.local`), c'est le Mac et le Wi-Fi de la maison. */
-export function houseHint(hostname = globalThis.location?.hostname ?? "") {
+/** Le conseil quand la maison ne répond pas. Sans réseau du tout (`online` faux), c'est cet appareil. Par
+ *  une adresse d'accès à distance (`.ts.net`, 100.64.0.0/10, ou l'adresse publique réglée sur le serveur),
+ *  c'est d'abord le réseau de cet appareil et l'accès à distance. Sinon (adresse du réseau local, `.local`),
+ *  c'est le Mac et le Wi-Fi de la maison. */
+export function houseHint(hostname = globalThis.location?.hostname ?? "", online = globalThis.navigator?.onLine !== false) {
+  if (!online) return HOUSE_HINT_OFFLINE;
   const host = String(hostname).toLowerCase();
   const m = /^100\.(\d+)\.\d+\.\d+$/.exec(host);
   const known = publicHost();

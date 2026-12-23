@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { COLD_START_MS, HOUSE_HINT, HOUSE_HINT_LOCAL, LOST_HINT, LOST_TITLE, coldStartPhase, houseHint, rememberPublicOrigin } from "./api.js";
+import { COLD_START_MS, HOUSE_HINT, HOUSE_HINT_LOCAL, HOUSE_HINT_OFFLINE, HOUSE_SILENT, LOST_TITLE, coldStartPhase, houseHint, rememberPublicOrigin } from "./api.js";
 
 // « La maison ne répond pas » : deux pistes selon l'adresse par laquelle on joint le Mac.
 assert.equal(houseHint("192.168.1.20"), HOUSE_HINT_LOCAL);
@@ -9,9 +9,10 @@ assert.equal(houseHint("mac-mini.exemple.ts.net"), HOUSE_HINT);
 assert.equal(houseHint("100.101.102.103"), HOUSE_HINT);
 assert.equal(houseHint("100.200.1.1"), HOUSE_HINT_LOCAL, "hors de 100.64.0.0/10");
 assert.match(HOUSE_HINT_LOCAL, /n'est plus sur le Wi-Fi de la maison/);
-assert.match(HOUSE_HINT, /Tailscale/);
+assert.match(HOUSE_HINT, /accès à distance/);
+assert.equal(houseHint("mac-mini.exemple.ts.net", false), HOUSE_HINT_OFFLINE, "aucun réseau : c'est cet appareil");
 
-// L'adresse publique réglée sur le serveur est une adresse de loin : la piste est Tailscale.
+// L'adresse publique réglée sur le serveur est une adresse de loin : la piste est l'accès à distance.
 assert.equal(houseHint("maison.exemple.fr"), HOUSE_HINT_LOCAL);
 rememberPublicOrigin("https://maison.exemple.fr");
 assert.equal(houseHint("maison.exemple.fr"), HOUSE_HINT);
@@ -22,8 +23,7 @@ assert.equal(houseHint("maison.exemple.fr"), HOUSE_HINT_LOCAL);
 
 // Liaison perdue : les mots du lexique validé, sans « Tailscale ».
 assert.equal(LOST_TITLE, "Plus de connexion à la maison");
-assert.equal(LOST_HINT, "Vérifiez que le Mac serveur est allumé.");
-assert.ok(!/tailscale/i.test(`${LOST_TITLE} ${LOST_HINT}`));
+assert.ok(!/tailscale/i.test([LOST_TITLE, HOUSE_SILENT, HOUSE_HINT, HOUSE_HINT_LOCAL, HOUSE_HINT_OFFLINE].join(" ")));
 
 // Démarrage à froid : des squelettes pendant 3 s, puis l'écran « Plus de connexion à la maison ».
 assert.equal(COLD_START_MS, 3000);

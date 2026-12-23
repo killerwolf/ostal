@@ -3731,7 +3731,7 @@ function renderUnloaded() {
   const retry = make("button", "primary", "Réessayer");
   retry.type = "button";
   retry.addEventListener("click", retryConnection);
-  cold.append(make("h2", "", api.LOST_TITLE), make("p", "", api.LOST_HINT), retry);
+  cold.append(make("h2", "", api.LOST_TITLE), make("p", "", api.houseHint()), retry);
   view.appendChild(cold);
 }
 
@@ -3906,7 +3906,8 @@ function loginMessage(error) {
     case "invalid_credentials": return "Identifiant ou mot de passe incorrect.";
     case "too_many_attempts": return `Trop d'essais. Réessayez dans ${error.retryAfter ?? 30} s.`;
     case "version_incompatible": return "Le serveur et l'app ne parlent pas la même version. Mettez le serveur à jour.";
-    case "network": return `${api.LOST_TITLE}. ${api.LOST_HINT}`;
+    case "timeout":
+    case "network": return `${api.LOST_TITLE}. ${api.houseHint()}`;
     default: return "Connexion impossible.";
   }
 }

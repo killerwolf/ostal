@@ -72,10 +72,10 @@ Caméras, Événements et Plan (lot 3).
 - **Liaison perdue** : après un premier état, la ligne d'alerte « Plus de connexion à la maison · Réessayer »
   (toutes vues), les dernières valeurs restent, les commandes sont inertes (`sendCommand` ne part pas, aucun
   message d'échec ; la fiche grise ses boutons). **Au démarrage à froid** (`coldStartPhase` de `api.js`) :
-  des squelettes pendant 3 s, puis « Plus de connexion à la maison » / « Vérifiez que le Mac serveur est
-  allumé. » / « Réessayer » ; la reprise automatique continue derrière. Un seul rendu pour les quatre vues.
-  Les mots (`LOST_TITLE`, `LOST_HINT`) sont dans `api.js` ; `HOUSE_SILENT` et `HOUSE_HINT*` restent la phrase
-  jumelle des textes du Mac (voir « À reprendre côté Mac » dans le CHANGELOG).
+  des squelettes pendant 3 s, puis « Plus de connexion à la maison » / un conseil / « Réessayer » ; la reprise
+  automatique continue derrière. Un seul rendu pour les quatre vues. Le conseil (`houseHint` de `api.js`, repris par
+  l'écran de connexion) dépend de l'endroit : appareil sans réseau ; adresse d'accès à distance (le réseau de
+  l'appareil, puis l'accès à distance) ; sinon le Mac et le Wi-Fi de la maison. « Tailscale » n'y est jamais écrit.
 - **Feuille** (`showSheet` / `closeSheet` / `enableSheetDrag` dans `app.js`) : poignée de 16 pt, barre de 52
   (titre centré, « Fermer »), **hauteur du contenu** plafonnée (au-delà, le contenu défile dans la feuille),
   se ferme par « Fermer », le voile, Échap, ou **en la tirant vers le bas** (poignée et barre de titre) ; le
