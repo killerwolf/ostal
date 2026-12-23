@@ -2887,6 +2887,25 @@ struct DialogKeys {
     escape: bool,
 }
 
+/// Retire Entrée de cette image, avec ou sans ⌘, Ctrl ou Maj : egui « clique » le bouton qui a
+/// le focus dès que la touche est là, quels que soient les modificateurs. Vrai s'il y en avait une.
+fn take_enter(ctx: &egui::Context) -> bool {
+    ctx.input_mut(|i| {
+        let before = i.events.len();
+        i.events.retain(|e| {
+            !matches!(
+                e,
+                egui::Event::Key {
+                    key: egui::Key::Enter,
+                    pressed: true,
+                    ..
+                }
+            )
+        });
+        i.events.len() != before
+    })
+}
+
 /// Une fenêtre de l'app, posée sur un voile (`egui::Modal`, comme les feuilles d'Ostal Server) :
 /// ni clic ni tabulation ne passent derrière. `destructive` : la fenêtre porte une action qui ne
 /// se défait pas ; Entrée est alors retirée avant que les boutons ne la voient (egui cliquerait
@@ -2900,7 +2919,7 @@ fn dialog_window(
 ) -> DialogKeys {
     let p = *theme::tokens().palette(ctx.global_style().visuals.dark_mode);
     let consume = |key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
-    let taken = destructive && consume(egui::Key::Enter);
+    let taken = destructive && take_enter(ctx);
     // Lu avant le dessin : un champ rend le focus à Entrée.
     let elsewhere = ctx.memory(|m| m.focused()).is_some();
     let out = egui::Modal::new(egui::Id::unique(id))

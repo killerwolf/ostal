@@ -114,8 +114,7 @@ impl MatterApp {
         // Entrée est retirée avant que le bouton « Autoriser » qui a le focus ne la voie.
         let focused = ui.ctx().memory(|m| m.focused());
         if focused.is_some_and(|id| self.requests.approve_buttons.contains(&id)) {
-            ui.ctx()
-                .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+            super::take_enter(ui.ctx());
         }
         self.requests.approve_buttons.clear();
         if self.requests.cards.is_empty() {

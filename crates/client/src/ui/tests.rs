@@ -2854,7 +2854,10 @@ fn escape_closes_the_add_window_and_enter_pairs_exactly_once() {
 
 #[test]
 fn enter_never_validates_a_destructive_dialog_even_on_the_focused_button() {
-    for identity_warning in [None, Some("AUTRE identité".to_string())] {
+    for (identity_warning, enter) in [None, Some("AUTRE identité".to_string())]
+        .into_iter()
+        .flat_map(|w| enters().map(|enter| (w.clone(), enter)))
+    {
         let label = if identity_warning.is_some() {
             "Oui, remplacer l'identité et importer"
         } else {
@@ -2880,7 +2883,7 @@ fn enter_never_validates_a_destructive_dialog_even_on_the_focused_button() {
         let focus = view.focus_on(label);
         frame(&mut f, &mut view, vec![focus]);
         assert_eq!(view.focused(), label);
-        frame(&mut f, &mut view, vec![key(egui::Key::Enter)]);
+        frame(&mut f, &mut view, vec![enter]);
         assert!(
             pending_of(&f, |p| matches!(p, Pending::ImportApply)).is_none(),
             "rien n'est envoyé"
@@ -2931,6 +2934,7 @@ fn escape_closes_a_message_and_tab_stays_inside_the_dialog() {
         frame(&mut f, &mut view, vec![]);
         assert_ne!(view.focused(), "Derrière le voile");
     }
+    assert_eq!(view.focused(), "OK", "Tab atteint le bouton de la fenêtre");
     frame(&mut f, &mut view, vec![key(egui::Key::Escape)]);
     assert!(f.app.data_dialog.is_none());
 }
@@ -2993,6 +2997,23 @@ fn a_camera_tile_is_named_for_voiceover_and_takes_the_keyboard_focus() {
 // ---------------------------------------------------------------------------
 // Demandes d'agents d'IA
 // ---------------------------------------------------------------------------
+
+/// Entrée seule, avec ⌘, avec Ctrl, avec Maj : egui « clique » le bouton dans tous les cas.
+fn enters() -> [egui::Event; 4] {
+    [
+        egui::Modifiers::NONE,
+        egui::Modifiers::COMMAND,
+        egui::Modifiers::CTRL,
+        egui::Modifiers::SHIFT,
+    ]
+    .map(|modifiers| egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: Some(egui::Key::Enter),
+        pressed: true,
+        repeat: false,
+        modifiers,
+    })
+}
 
 const REQUEST: &str = "0123456789abcdef0123456789abcdef";
 
@@ -3061,8 +3082,13 @@ fn a_request_shows_the_exact_action_and_enter_never_approves_it() {
     band(&mut f, &mut view, vec![focus]);
     band(&mut f, &mut view, vec![]);
     assert_eq!(view.focused(), approve);
-    band(&mut f, &mut view, vec![key(egui::Key::Enter)]);
-    assert_eq!(decisions(&f), 0);
+    for enter in enters() {
+        let again = view.focus_on(approve);
+        band(&mut f, &mut view, vec![again]);
+        band(&mut f, &mut view, vec![]);
+        band(&mut f, &mut view, vec![enter]);
+        assert_eq!(decisions(&f), 0);
+    }
     // Un clic (ou VoiceOver) l'autorise, une seule fois.
     let click = view.click(approve);
     band(&mut f, &mut view, vec![click]);

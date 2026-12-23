@@ -168,6 +168,7 @@ crates/client/src/     client (egui) : aucune dépendance matc, tokio ni serveur
   main.rs              options de lancement, eframe
   model.rs             état affiché : appareils, dernières valeurs, exécutions de règles (+ tests)
   series.rs            séries lues à la demande, fenêtres, statistiques (+ tests)
+  requests.rs          demandes d'agents d'IA : lecture des cartes et phrases, comme l'app web (+ tests)
   net/mod.rs           états de la liaison (Link) et événements (Event)
   net/backend.rs       file de requêtes HTTPS (4 fils), connexion, déconnexion, jeton
   net/ws.rs            WebSocket : état complet, numéros d'événements, reconnexion (+ tests)
@@ -177,7 +178,9 @@ crates/client/src/     client (egui) : aucune dépendance matc, tokio ni serveur
   net/error.rs         erreurs et phrases françaises par code (+ tests)
   net/addr.rs          adresse du serveur saisie (+ tests)
   ui/mod.rs            fenêtre, appairage, liste, fiche, journal, menu Fichier (+ tests)
-  ui/connect.rs        écran de connexion, confirmation de l'empreinte
+  ui/connect.rs        écran de connexion, confirmation du code de vérification (+ tests)
+  ui/requests.rs       bandeau « Demandes à valider » : autoriser ou refuser
+  ui/headless.rs       outils des essais sans fenêtre (arbre d'accessibilité, touches)
   ui/sync.rs          plan et règles : dernière modification gagnante (+ tests)
   ui/thermometer.rs    vue thermomètre
   ui/sensors.rs        vues ouverture, prise, volet (+ tests)
