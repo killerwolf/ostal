@@ -82,7 +82,7 @@ jeton appartient à une personne et à un téléphone (son libellé, « iPhone d
 | Jeton | Ouvre seulement | Sert à |
 |---|---|---|
 | **jeton de mode** | `PUT /api/mode`, `PUT /api/presence` | les raccourcis « Je pars », « Je rentre », « Mode nuit », « Mode vacances », les automatisations Raccourcis |
-| **jeton de lecture** | `GET /api/state` (état réduit : appareils et mode, sans règles, webhooks, plan ni caméras), `GET /api/events` | le widget Scriptable |
+| **jeton de lecture** | `GET /api/state` (état réduit : appareils et mode, sans règles, webhooks, plan ni caméras) ; `GET /api/events` répond toujours une liste **vide** (les anciens widgets l'appelaient) : ni noms, ni descriptions, ni visages, ni images | le widget Scriptable |
 
 Ils vivent dans `serveur/jetons.json` (le serveur n'en garde que l'**empreinte** SHA-256, droits 0600,
 jamais exportée ni importée avec les sauvegardes ; un jeton n'est jamais écrit dans le journal). Toute

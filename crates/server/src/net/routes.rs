@@ -725,7 +725,8 @@ async fn require_session(
     }
     // Le jeton de lecture (widget de l'iPhone) : seulement sur les deux routes de lecture, et
     // seulement dans `Authorization` (jamais par le sous-protocole d'un WebSocket). Aucune session
-    // n'est posée ; [`ReadOnly`] dit au gestionnaire de l'état de n'en donner que l'essentiel.
+    // n'est posée ; [`ReadOnly`] dit au gestionnaire de l'état de n'en donner que l'essentiel, et
+    // à celui des événements de n'en donner aucun.
     if is_read_route(request.method(), request.uri().path()) {
         if let Some(token) = bearer(request.headers()) {
             // Le jeton d'une personne désactivée ne vaut plus rien.
@@ -759,7 +760,7 @@ async fn require_session(
 
 /// La requête est acceptée par un jeton de lecture (widget), pas par une session.
 #[derive(Clone, Copy)]
-struct ReadOnly;
+pub(super) struct ReadOnly;
 
 /// L'état que reçoit un jeton de lecture : ce dont le widget se sert, rien d'autre. Le jeton est en
 /// clair dans le script de l'iPhone : ni règles (leurs webhooks portent des clés), ni exécutions,
