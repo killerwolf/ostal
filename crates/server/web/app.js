@@ -352,18 +352,44 @@ function stopPresence() {
 
 // ---- « Demandes à valider » : l'accord d'une personne pour un agent d'IA ----------------------------
 
-const requestUi = { busy: new Set(), error: new Map(), timer: null, tick: null };
+const requestUi = { busy: new Set(), error: new Map(), guard: agents.createGuard(), guardTimer: null, timer: null, tick: null };
 
-/** La carte « Demandes à valider » : une section par demande, tout en texte brut (`textContent`). Elle
- *  passe avant l'état de la maison : une demande expire au bout de 5 minutes. */
+/** Où est un bouton dans la page (ou dans la feuille), sans compter ni le défilement ni les animations. */
+function placeOf(node, slot) {
+  let y = 0;
+  for (let n = node; n; n = n.offsetParent) y += n.offsetTop;
+  return `${slot.id}:${tab}:${y}`;
+}
+
+/** Une carte qui vient d'arriver ou de changer de place garde ses boutons grisés 1 s : le second toucher d'un
+ *  double toucher ne doit jamais tomber sur la demande SUIVANTE, arrivée au même endroit. */
+function guardRequests() {
+  clearTimeout(requestUi.guardTimer);
+  const slot = $("#requests-slot").hidden ? $("#sheet-requests") : $("#requests-slot");
+  const rows = slot.hidden ? [] : [...slot.querySelectorAll(".request-actions")];
+  const wait = requestUi.guard.place(rows.map((row) => [row.dataset.request, placeOf(row, slot)]));
+  for (const row of rows) {
+    const off = requestUi.busy.has(row.dataset.request) || requestUi.guard.held(row.dataset.request);
+    for (const b of row.children) if (b.disabled !== off) b.disabled = off;
+  }
+  if (wait > 0) requestUi.guardTimer = setTimeout(guardRequests, wait);
+}
+
+/** La carte « Demandes à valider » : une section par demande, tout en texte brut (`textContent`). Elle passe
+ *  avant l'état de la maison, dans tous les onglets : une demande expire au bout de 5 minutes. Réglages couvre
+ *  la page : la carte passe alors en haut de sa feuille. */
 function patchRequests() {
-  const slot = $("#requests-slot");
-  if (!slot) return;
+  const slot = settingsUi.open ? $("#sheet-requests") : $("#requests-slot");
+  const other = settingsUi.open ? $("#requests-slot") : $("#sheet-requests");
   const cards = state.loaded && !state.lostAt ? state.requests : [];
-  slot.hidden = cards.length === 0;
-  if (!cards.length) { slot._key = ""; return; }
+  for (const s of cards.length ? [other] : [other, slot]) {
+    s.hidden = true;
+    if (s._key) { s._key = ""; s.replaceChildren(); }
+  }
+  if (!cards.length) { guardRequests(); return; }
+  slot.hidden = false;
   const key = JSON.stringify([cards, [...requestUi.busy], [...requestUi.error]]);
-  if (slot._key === key) return;
+  if (slot._key === key) { guardRequests(); return; }
   slot._key = key;
   const title = make("h2", "requests-title", cards.length > 1 ? "Demandes à valider" : "Demande à valider");
   const list = make("div", "requests");
@@ -371,7 +397,7 @@ function patchRequests() {
     const section = make("section", "card request");
     section.setAttribute("aria-label", agents.titleOf(c));
     const head = make("div", "request-head");
-    head.append(make("strong", "", agents.titleOf(c)), make("span", "request-left", agents.remainingText(c.expires)));
+    head.append(make("strong", "", agents.titleOf(c)), make("span", "request-left", agents.expiryText(c.expires)));
     head.lastChild.dataset.expires = String(c.expires);
     section.append(head, make("p", "request-text", c.text));
     if (c.details.length) {
@@ -379,34 +405,38 @@ function patchRequests() {
       for (const d of c.details) why.appendChild(make("li", "", d));
       section.appendChild(why);
     }
-    const rules = agents.rulesText(c.rules);
-    if (rules) section.appendChild(make("p", "request-rules", rules));
+    const rules = agents.rulesText(c.rules, c.rulesCount);
+    if (rules) section.appendChild(make("p", "request-rules", rules.replace(/« /g, "«\u00a0").replace(/ »/g, "\u00a0»")));
     const error = requestUi.error.get(c.id);
     if (error) {
       const p = make("p", "request-error", error);
       p.setAttribute("role", "alert");
       section.appendChild(p);
     }
-    const busy = requestUi.busy.has(c.id);
     const row = make("div", "request-actions");
+    row.dataset.request = c.id;
     const approve = make("button", "primary", "Autoriser");
     approve.type = "button";
-    approve.disabled = busy;
     approve.setAttribute("aria-label", `Autoriser la demande de ${c.agent}`);
     approve.addEventListener("click", () => decideRequest(c.id, "approve"));
     const refuse = make("button", "btn", "Refuser");
     refuse.type = "button";
-    refuse.disabled = busy;
     refuse.setAttribute("aria-label", `Refuser la demande de ${c.agent}`);
     refuse.addEventListener("click", () => decideRequest(c.id, "refuse"));
     row.append(approve, refuse);
     section.appendChild(row);
     list.appendChild(section);
   }
+  const active = slot.contains(document.activeElement) ? document.activeElement : null;
+  const focus = active && [active.closest("[data-request]")?.dataset.request, active.className];
   slot.replaceChildren(title, list);
+  guardRequests();
+  if (focus) [...slot.querySelectorAll(".request-actions button")].find((b) => b.parentNode.dataset.request === focus[0] && b.className === focus[1])?.focus({ preventScroll: true });
 }
 
 async function decideRequest(id, verb) {
+  guardRequests(); // la carte a pu bouger sans nouveau rendu : sa place est revue au moment du toucher
+  if (requestUi.busy.has(id) || requestUi.guard.held(id)) return;
   requestUi.busy.add(id);
   requestUi.error.delete(id);
   scheduleRender(false);
@@ -414,7 +444,11 @@ async function decideRequest(id, verb) {
     await api.request("POST", `/api/agent-requests/${id}/${verb}`);
     state.requests = state.requests.filter((c) => c.id !== id);
   } catch (error) {
-    requestUi.error.set(id, agents.decisionError(error));
+    // La demande n'est plus à valider : sa carte part, le message reste (notification brève).
+    if (error?.status === 404 || error?.status === 400) {
+      state.requests = state.requests.filter((c) => c.id !== id);
+      toast(agents.decisionError(error), { error: true });
+    } else requestUi.error.set(id, agents.decisionError(error));
   }
   requestUi.busy.delete(id);
   scheduleRender(false);
@@ -452,8 +486,8 @@ function tickRequests() {
     scheduleRender(false);
     return;
   }
-  for (const el of document.querySelectorAll("#requests-slot [data-expires]")) {
-    el.textContent = agents.remainingText(Number(el.dataset.expires), now);
+  for (const el of document.querySelectorAll(".request [data-expires]")) {
+    el.textContent = agents.expiryText(Number(el.dataset.expires), now);
   }
 }
 
@@ -471,6 +505,7 @@ function stopRequests() {
   requestUi.busy.clear();
   requestUi.error.clear();
   state.requests = [];
+  patchRequests();
 }
 
 // ---- « Lequel est votre téléphone ? » (première connexion, ou « Mon téléphone ») ----------------------
@@ -1087,8 +1122,8 @@ function openPlanFromHash() {
 window.addEventListener("hashchange", () => { if (api.hasToken() && isPlanHash(location.hash)) openPlanFromHash(); });
 
 /** La page Maison. Rien avant la première pièce (ni état, ni présence, ni météo, ni « Installer », ni titre
- *  « Pièces ») : la ligne d'alerte est posée par `patchAlert`, hors de `#view`. Seule exception, la demande
- *  d'un agent d'IA qui attend l'accord d'une personne (rare, 5 minutes). Une tuile par pièce, dans l'ordre du
+ *  « Pièces ») : la ligne d'alerte (`patchAlert`) et la demande d'un agent d'IA qui attend l'accord d'une personne
+ *  (`patchRequests`, rare, 5 minutes) sont posées hors de `#view`. Une tuile par pièce, dans l'ordre du
  *  plan, puis « Sans pièce » et « Ponts ». */
 function renderDevices() {
   const layout = groups(state.devices, state.plan);
@@ -1112,10 +1147,6 @@ function renderDevices() {
     view._signature = signature;
     view._tab = "devices";
     view.replaceChildren();
-    const requestsSlot = make("div");
-    requestsSlot.id = "requests-slot";
-    requestsSlot.hidden = true;
-    view.appendChild(requestsSlot);
     if (state.devices.size === 0) view.appendChild(make("p", "empty", "Aucun appareil sur ce serveur. Ajoutez-en depuis l'app Ostal sur le Mac."));
     else if (!hasRooms) view.appendChild(make("p", "room-note", "Dessinez le plan sur le Mac pour grouper par pièce."));
     const list = make("div", `rooms${shown.grouped ? " grouped" : ""}`);
@@ -1154,7 +1185,6 @@ function renderDevices() {
   }
   const bridges = view.querySelector(".room.bridges");
   if (bridges) fillRoom(bridges, "Ponts", { pills: [], temp: null, rows: bridgeRows(layout.bridges, state.devices), lit: false, alert: layout.bridges.some((id) => state.devices.get(id)?.status?.state === "unreachable") }, lost);
-  patchRequests();
   patchEnergy();
   if (sheetId) renderSheet();
 }
@@ -1999,6 +2029,7 @@ function closeSheet() {
   settingsUi.open = false;
   settingsUi.page = "root";
   settingsUi.rows = null;
+  patchRequests(); // la carte d'une demande revient dans la page
   if (wasOpen) {
     const target = sheetOpener;
     sheetOpener = null;
@@ -2270,6 +2301,7 @@ function openSettings() {
   settingsUi.page = "root";
   renderSettings();
   showSheet();
+  patchRequests();
   loadSettingsValues();
 }
 
@@ -3723,6 +3755,7 @@ function renderUnloaded() {
 function render() {
   renderModeChip();
   patchAlert();
+  patchRequests();
   if (modeUi.open && !modeUi.pending) renderModeSheet();
   if (!state.loaded) { renderUnloaded(); return; }
   view.removeAttribute("aria-busy");

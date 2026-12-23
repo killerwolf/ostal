@@ -101,6 +101,9 @@ composants.
   l'interrupteur d'une lumière (piste `lueur`) ou la flèche d'un volet. Contour `line`, `warn`
   quand un appareil ne répond plus. Groupée par étage (menu Affichage), un titre
   « Rez-de-chaussée · 3 pièces » en `text_secondary` au-dessus des cartes de l'étage.
+- **Demande à valider** (app web, `.request` d'`app.css`) : une carte `surface` en retrait de 16 ; « Expire dans … » en
+  `text_secondary` ; deux boutons d'égale largeur dans la carte, à 16 de ses bords et à 8 l'un de l'autre ; 8 entre deux
+  cartes et sous la dernière. Boutons grisés 1 s après l'apparition ou un déplacement.
 - **Segment** (`maison::segment`) : rail `surface_alt` arrondi à `radius.group`, le choix en
   `surface` avec un trait `line` (Liste · Plan, étages du plan).
 - **Feuille** : sous `size.detail_narrow`, la fiche s'ouvre en feuille en bas de la fenêtre, haut

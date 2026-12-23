@@ -407,7 +407,7 @@ la personne à qui appartient l'agent et répond à l'agent :
  "expires_at": 1795525023.9, "message": "En attente de l'accord de Hamdi dans l'app Ostal (5 minutes)…"}
 ```
 
-1. **La personne** voit la carte « Demandes à valider » en tête de l'accueil de l'app web (et reçoit une
+1. **La personne** voit la carte « Demandes à valider » en tête de toutes les vues de l'app web (et reçoit une
    notification, si elle en a activé la catégorie « Demandes d'un agent d'IA à valider ») : le nom de
    l'agent, **une phrase fabriquée par Ostal** (« Mettre la maison en mode Vacances (elle est en
    Absent). »), **pourquoi** une personne doit valider, les **automatisations qui partiraient** (leurs

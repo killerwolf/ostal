@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { decisionError, isMissingRoute, refreshDelay, remainingText, requestCards, rulesText, titleOf } from "./agents.js";
+import { GUARD_MS, createGuard, decisionError, expiryText, isMissingRoute, refreshDelay, remainingText, requestCards, rulesText, titleOf } from "./agents.js";
 
 const ID = "0123456789abcdef0123456789abcdef";
 const card = (extra = {}) => ({ id: ID, agent: "Claude Code", text: "Mettre la maison en mode Vacances.", details: ["Le mode Vacances dit que la maison est vide."], rules: [], created: 100, expires: 400, ...extra });
@@ -16,6 +16,28 @@ test("le temps qui reste, en toutes lettres", () => {
   assert.equal(remainingText(400, 500), "expirée");
   assert.equal(remainingText(undefined, 0), "expirée");
   assert.equal(remainingText("n'importe quoi", 0), "expirée");
+});
+
+test("le délai porte son libellé", () => {
+  assert.equal(expiryText(400, 124), "Expire dans 4 min 36 s");
+  assert.equal(expiryText(400, 400), "Expirée");
+});
+
+test("une carte nouvelle ou déplacée ne répond pas pendant 1 s", () => {
+  let t = 0;
+  const guard = createGuard(() => t);
+  assert.equal(guard.held("a"), true, "jamais posée");
+  assert.equal(guard.place([["a", 100], ["b", 300]]), GUARD_MS);
+  t = 1000;
+  assert.equal(guard.held("a"), false);
+  assert.equal(guard.held("b"), false);
+  // « a » est autorisée : « b » arrive sous le doigt.
+  guard.place([["b", 100]]);
+  assert.equal(guard.held("b"), true);
+  t = 1500;
+  assert.equal(guard.place([["b", 100]]), 500, "rien n'a bougé : la garde ne repart pas de zéro");
+  t = 2000;
+  assert.equal(guard.held("b"), false);
 });
 
 test("les cartes : seulement des demandes bien formées et vivantes, les plus anciennes d'abord", () => {
@@ -40,9 +62,11 @@ test("les cartes : seulement des demandes bien formées et vivantes, les plus an
 test("le texte venu du serveur est ramené à du texte court, jamais interprété", () => {
   const [c] = requestCards({ requests: [card({ agent: "<img src=x onerror=alert(1)>", text: "x".repeat(1000), details: ["ok", 3, null, "<b>"], rules: new Array(20).fill("r") })] }, 0);
   assert.equal(c.agent, "<img src=x onerror=alert(1)>", "gardé tel quel : l'app l'affiche avec textContent");
-  assert.equal(c.text.length, 300);
+  assert.equal(c.text, `${"x".repeat(299)}…`, "la coupure se voit");
   assert.deepEqual(c.details, ["ok", "<b>"]);
   assert.equal(c.rules.length, 8);
+  assert.equal(c.rulesCount, 20);
+  assert.match(rulesText(c.rules, c.rulesCount), /partir 20 automatisations : .* et 12 autres\.$/);
   const [anonymous] = requestCards({ requests: [card({ agent: 5 })] }, 0);
   assert.equal(anonymous.agent, "Un agent d'IA");
   assert.equal(titleOf(anonymous), "Un agent d'IA demande");

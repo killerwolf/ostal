@@ -68,7 +68,8 @@ Caméras, Événements et Plan (lot 3).
   (`alertLine` de `tiles.js` : « Garage ne répond plus » + « Voir › » qui ouvre sa fiche ; plusieurs :
   « 2 appareils ne répondent plus » + « Voir › » qui mène à la première pièce touchée ; un nom qui existe plusieurs
   fois dans la maison est précédé de sa pièce : « Chambre · Volet ne répond plus »). Exception gardée : la
-  carte « Demande à valider » d'un agent d'IA (voir plus bas) n'apparaît que quand une demande existe.
+  carte « Demande à valider » d'un agent d'IA (voir plus bas) n'apparaît que quand une demande existe, dans **toutes**
+  les vues (Liste, Plan, Températures, Caméras) et en haut de la feuille de Réglages.
 - **Liaison perdue** : après un premier état, la ligne d'alerte « Plus de connexion à la maison · Réessayer »
   (toutes vues), les dernières valeurs restent, les commandes sont inertes (`sendCommand` ne part pas, aucun
   message d'échec ; la fiche grise ses boutons). **Au démarrage à froid** (`coldStartPhase` de `api.js`) :
@@ -131,10 +132,12 @@ Ce qui suit décrit l'app avant la refonte iPhone ; les points que le lot 1 remp
   `protocol::status`, essayée par `tiles.test.mjs`) avec « À jour à HH:MM » ; carte « Installer sur
   l'iPhone » (étapes : raccourcis, widget, notifications, d'après `GET /api/tokens` et l'abonnement
   push) qui disparaît quand tout est fait ; pièces en cartes sur deux colonnes, une ligne par appareil.
-- **Demandes à valider** : en tête de l'accueil, une carte par demande d'un agent d'IA qui attend
+- **Demandes à valider** : en tête de toutes les vues et de Réglages, une carte par demande d'un agent d'IA qui attend
   **votre** accord (`GET /api/agent-requests`, relue toutes les 5 s tant qu'il y en a une, 20 s sinon) :
   « Claude Code demande », la phrase fabriquée par Ostal, pourquoi une personne doit valider, les
-  automatisations qui partiraient, un compte à rebours (5 minutes) et **Autoriser** / **Refuser**.
+  automatisations qui partiraient (leur vrai nombre, huit noms au plus), « Expire dans 4 min 36 s » et **Autoriser** /
+  **Refuser**. Une carte nouvelle ou déplacée garde ses boutons grisés 1 s (`createGuard`) : un double toucher
+  n'autorise jamais la demande suivante. Un texte coupé finit par « … ».
   Tout est écrit avec `textContent` (la logique pure est dans `agents.js`, essayée par
   `agents.test.mjs`). Voir [Agents d'IA](agents-ia.md#les-confirmations-e3).
 - **Mes agents** (retiré du téléphone par le lot 1 : la création est dans Ostal Server, sur le Mac ; ce paragraphe décrit l'ancien écran, dont la route `/api/agents` reste) : bouton en bas de l'accueil, à côté de « Mes connexions ». La feuille liste **vos**
