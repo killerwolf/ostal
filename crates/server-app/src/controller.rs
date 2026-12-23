@@ -21,7 +21,9 @@ use ostal_server::setup::{self, IdentityState};
 use protocol::wire::WireStatus;
 
 use crate::sleep::SleepGuard;
-use crate::startup::{self, Blocker, Decision, Failure, Inputs, LockOutcome, SetupNeed};
+use crate::startup::{
+    self, Blocker, Decision, Failure, Inputs, LockFailure, LockOutcome, SetupNeed,
+};
 use crate::status::{Health, Listed, Phase, Unreachable};
 use crate::{agent, system};
 
@@ -212,7 +214,7 @@ pub fn acquire_lock() -> (LockOutcome, Option<DataLock>) {
                 );
                 (LockOutcome::Held(holder), None)
             }
-            None => (LockOutcome::Failed(format!("{e:#}")), None),
+            None => (LockOutcome::Failed(LockFailure::of(&e)), None),
         },
     }
 }
@@ -428,8 +430,8 @@ impl Controller {
                 self.set_phase(Phase::Blocked(b));
             }
             Decision::Problem(e) => {
-                log::error!("{e}");
-                self.set_phase(Phase::Problem(Failure::data()));
+                log::error!("{}", e.detail);
+                self.set_phase(Phase::Problem(Failure::data(e.kind)));
             }
         }
     }

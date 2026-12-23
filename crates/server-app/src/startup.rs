@@ -6,7 +6,8 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use ostal_server::setup::IdentityState;
+use ostal_server::legacy::OldImportPending;
+use ostal_server::setup::{IdentityState, PrologueStep};
 
 /// Nom du binaire de cette application et du serveur en ligne de commande.
 pub const APP_BINARY: &str = "ostal-server-app";
@@ -205,7 +206,24 @@ pub enum SetupNeed {
 pub enum LockOutcome {
     Acquired,
     Held(Holder),
-    Failed(String),
+    Failed(LockFailure),
+}
+
+/// Le dossier de données n'a pas pu être préparé ni verrouillé : le détail pour le journal, et
+/// la nature de l'erreur du système, pour le conseil.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockFailure {
+    pub detail: String,
+    pub kind: Option<ErrorKind>,
+}
+
+impl LockFailure {
+    pub fn of(e: &anyhow::Error) -> LockFailure {
+        LockFailure {
+            detail: format!("{e:#}"),
+            kind: io_kind(e),
+        }
+    }
 }
 
 /// Tout ce que la décision observe.
@@ -225,7 +243,7 @@ pub enum Decision {
     Run,
     Setup(SetupNeed),
     Blocked(Blocker),
-    Problem(String),
+    Problem(LockFailure),
 }
 
 pub fn decide(i: &Inputs) -> Decision {
@@ -307,11 +325,13 @@ impl Failure {
     }
 
     /// Le dossier de données n'a pas pu être préparé ni verrouillé.
-    pub fn data() -> Failure {
+    pub fn data(kind: Option<ErrorKind>) -> Failure {
+        let (why, advice) =
+            why(kind).unwrap_or((".", "Lisez dans le journal technique ce qui bloque."));
         Failure::new(
-            "Les données d'Ostal Server sont inaccessibles.",
+            &format!("Les données d'Ostal Server sont inaccessibles{why}"),
             "Les données sont inaccessibles",
-            "Vérifiez qu'il reste de la place sur le disque de ce Mac, puis réessayez. Le journal technique donne le détail.",
+            advice,
             true,
         )
     }
@@ -319,9 +339,9 @@ impl Failure {
     /// La reprise d'une sauvegarde, ou la copie des données de l'ancienne application, a échoué.
     /// Les verrous sont alors relâchés : il faut quitter avant d'agir.
     pub fn prologue(e: &anyhow::Error) -> Failure {
-        // Les messages du serveur disent l'étape ; ils portent des chemins, on ne les montre pas.
-        let text = format!("{e:#}");
-        let restore = !text.contains("copie des données de") && text.contains("import");
+        // Les messages du serveur portent des chemins, on ne les montre pas : l'étape et la
+        // nature de l'erreur se lisent dans ses types.
+        let restore = e.downcast_ref::<PrologueStep>() == Some(&PrologueStep::Restore);
         let (cause, menu) = if restore {
             (
                 "La reprise d'une sauvegarde n'a pas pu se terminer",
@@ -333,23 +353,15 @@ impl Failure {
                 "La copie des données a échoué",
             )
         };
-        let kind = io_kind(e);
         let (why, advice) =
-            if kind == Some(ErrorKind::StorageFull) || text.contains("pas assez d'espace libre") {
-                (" : le disque est plein.", DISK_FULL)
-            } else if matches!(
-                kind,
-                Some(ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem)
-            ) {
-                (" : l'accès à un dossier est refusé.", DENIED)
-            } else if text.contains("dans l'ancien dossier") {
+            why(io_kind(e)).unwrap_or(if e.downcast_ref::<OldImportPending>().is_some() {
                 (
                     " : elle est restée inachevée dans l'ancienne application.",
                     "Ouvrez une fois Matter Home Server pour qu'elle la termine, puis fermez-la.",
                 )
             } else {
                 (".", "Lisez dans le journal technique ce qui bloque.")
-            };
+            });
         Failure::new(&format!("{cause}{why}"), menu, advice, false)
     }
 
@@ -371,6 +383,17 @@ impl Failure {
             "Quittez Ostal Server, puis rouvrez-le.",
             false,
         )
+    }
+}
+
+/// La fin de la phrase de cause et le conseil, pour les erreurs du système qui se disent.
+fn why(kind: Option<ErrorKind>) -> Option<(&'static str, &'static str)> {
+    match kind? {
+        ErrorKind::StorageFull => Some((" : le disque est plein.", DISK_FULL)),
+        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => {
+            Some((" : l'accès à un dossier est refusé.", DENIED))
+        }
+        _ => None,
     }
 }
 
@@ -568,9 +591,9 @@ mod tests {
         let e = |text: &str| anyhow::anyhow!("{text} {secret}");
         let all = [
             Failure::start(&e("écriture de"), 65535),
-            Failure::data(),
-            Failure::prologue(&e("import interrompu : impossible de mettre")),
-            Failure::prologue(&e("copie des données vers")),
+            Failure::data(None),
+            Failure::prologue(&e("x").context(PrologueStep::Restore)),
+            Failure::prologue(&e("x").context(PrologueStep::LegacyCopy)),
             Failure::stopped(),
             Failure::relaunch(),
         ];
@@ -583,24 +606,52 @@ mod tests {
 
     #[test]
     fn a_failed_prologue_says_why_and_asks_to_quit() {
-        // Les débuts de phrase sont ceux du serveur (`legacy.rs`, `backup.rs`).
-        let space = anyhow::anyhow!("pas assez d'espace libre pour copier les données");
-        let f = Failure::prologue(&space);
+        let copy = |e: anyhow::Error| Failure::prologue(&e.context(PrologueStep::LegacyCopy));
+        let io = |kind| anyhow::Error::from(std::io::Error::from(kind)).context("détail");
+        let f = copy(io(ErrorKind::StorageFull));
         assert!(f.cause.ends_with("le disque est plein."), "{f:?}");
         assert!(!f.retry);
-        let old = anyhow::anyhow!(
-            "un import de sauvegarde interrompu attend d'être terminé dans l'ancien dossier x"
-        );
-        let f = Failure::prologue(&old);
-        assert!(f.advice.contains("Matter Home Server"), "{f:?}");
-        let denied = anyhow::Error::from(std::io::Error::from(ErrorKind::PermissionDenied))
-            .context("copie des données de a vers b impossible");
-        let f = Failure::prologue(&denied);
+        let f = copy(io(ErrorKind::PermissionDenied));
         assert!(f.cause.starts_with("La copie des données"), "{f:?}");
         assert!(
             f.cause.ends_with("l'accès à un dossier est refusé."),
             "{f:?}"
         );
+        // La vraie erreur du serveur : un import interrompu attend dans l'ancien dossier.
+        let base = std::env::temp_dir().join(format!("ostal-app-ancien-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("ancien.import-nouveau")).unwrap();
+        std::fs::write(
+            base.join("ancien.import-nouveau/controller.json"),
+            "factice",
+        )
+        .unwrap();
+        let e = ostal_server::legacy::migrate_dir(&base.join("ancien"), &base.join("nouveau"))
+            .unwrap_err();
+        let f = copy(e);
+        assert!(f.advice.contains("Matter Home Server"), "{f:?}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_locked_out_data_folder_does_not_blame_the_disk() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("ostal-app-verrou-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let lock = base.join("donnees.lock");
+        std::fs::write(&lock, "").unwrap();
+        std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o444)).unwrap();
+        // Sous root, les droits n'arrêtent rien : l'essai n'a alors rien à montrer.
+        if let Err(e) = ostal_server::persistence::acquire_data_lock_at(&lock, &[]) {
+            let f = Failure::data(LockFailure::of(&e).kind);
+            assert!(
+                f.cause.ends_with("l'accès à un dossier est refusé."),
+                "{f:?}"
+            );
+            assert!(!f.advice.contains("place"), "{f:?}");
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     fn present() -> IdentityState {
@@ -669,8 +720,12 @@ mod tests {
         assert_eq!(decide(&i), Decision::Blocked(Blocker::Service));
         i.lock = LockOutcome::Held(Holder::OtherApp);
         assert_eq!(decide(&i), Decision::Blocked(Blocker::OtherApp));
-        i.lock = LockOutcome::Failed("disque".into());
-        assert_eq!(decide(&i), Decision::Problem("disque".into()));
+        let failure = LockFailure {
+            detail: "disque".into(),
+            kind: None,
+        };
+        i.lock = LockOutcome::Failed(failure.clone());
+        assert_eq!(decide(&i), Decision::Problem(failure));
     }
 
     #[test]

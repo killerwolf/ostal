@@ -72,6 +72,24 @@ fn sync_dir(dir: &Path) {
     let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
 }
 
+/// [`migrate_dir`] refuse de copier : un import interrompu attend dans l'ancien dossier.
+#[derive(Debug)]
+pub struct OldImportPending(pub PathBuf);
+
+impl std::fmt::Display for OldImportPending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "un import de sauvegarde interrompu attend d'être terminé dans l'ancien dossier {} : \
+             rien n'est copié. Ouvrez une fois l'ancienne application (Matter Home Server) pour \
+             qu'elle le termine, quittez-la, puis rouvrez Ostal Server.",
+            self.0.display()
+        )
+    }
+}
+
+impl std::error::Error for OldImportPending {}
+
 /// Ce que [`migrate_dir`] doit faire, sans rien toucher.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Plan {
@@ -112,12 +130,7 @@ pub fn plan(old: &Path, new: &Path) -> Plan {
 /// 5. Seulement alors, `old/controller.json` est renommé en [`NEUTRALIZED_IDENTITY`].
 pub fn migrate_dir(old: &Path, new: &Path) -> Result<Option<String>> {
     if crate::backup::recovery_needed(old) {
-        bail!(
-            "un import de sauvegarde interrompu attend d'être terminé dans l'ancien dossier {} : \
-             rien n'est copié. Ouvrez une fois l'ancienne application (Matter Home Server) pour \
-             qu'elle le termine, quittez-la, puis rouvrez Ostal Server.",
-            old.display()
-        );
+        return Err(OldImportPending(old.to_path_buf()).into());
     }
     let what = plan(old, new);
     if what == Plan::Nothing {
@@ -250,21 +263,25 @@ fn tree_size(dir: &Path) -> Result<u64> {
 fn check_space(source: &Path, dest: &Path) -> Result<()> {
     let needed = tree_size(source)?;
     if let Some((free, _)) = crate::detection::store::disk_space(dest) {
-        space_ok(needed, free).map_err(|m| anyhow::anyhow!("{m} ({})", dest.display()))?;
+        space_ok(needed, free)
+            .map_err(|e| std::io::Error::new(e.kind(), format!("{e} ({})", dest.display())))?;
     }
     Ok(())
 }
 
-fn space_ok(needed: u64, free: u64) -> std::result::Result<(), String> {
+fn space_ok(needed: u64, free: u64) -> std::io::Result<()> {
     if free >= needed.saturating_add(SPACE_MARGIN) {
         return Ok(());
     }
     let mo = |b: u64| b.div_ceil(1024 * 1024);
-    Err(format!(
-        "pas assez d'espace libre pour copier les données de Matter Home : il faut environ \
-         {} Mo, il en reste {} Mo. Libérez de la place sur ce disque, puis relancez Ostal Server",
-        mo(needed.saturating_add(SPACE_MARGIN)),
-        mo(free)
+    Err(std::io::Error::new(
+        std::io::ErrorKind::StorageFull,
+        format!(
+            "pas assez d'espace libre pour copier les données de Matter Home : il faut environ \
+             {} Mo, il en reste {} Mo. Libérez de la place sur ce disque, puis relancez Ostal Server",
+            mo(needed.saturating_add(SPACE_MARGIN)),
+            mo(free)
+        ),
     ))
 }
 
@@ -747,6 +764,8 @@ mod tests {
         assert!((100_000..101_000).contains(&size), "{size}");
         assert!(space_ok(size, size + SPACE_MARGIN).is_ok());
         let err = space_ok(size, size).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::StorageFull);
+        let err = err.to_string();
         assert!(err.contains("pas assez d'espace libre"), "{err}");
         assert!(err.contains("Mo"), "{err}");
         std::fs::remove_dir_all(base).unwrap();

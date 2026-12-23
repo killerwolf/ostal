@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 use crate::backup::{self, IdentityBrief, PendingKind};
 use crate::security::account;
@@ -38,18 +38,39 @@ pub fn prologue(apply: bool) -> Result<PathBuf> {
     prologue_with_migration(apply).map(|(dir, _)| dir)
 }
 
+/// L'étape de [`prologue`] qui a échoué, portée par l'erreur (`downcast_ref`) : Ostal Server en
+/// tire la cause à montrer, sans lire le texte du message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrologueStep {
+    /// Reprise d'une sauvegarde interrompue ou en attente.
+    Restore,
+    /// Copie des données de l'ancien nom.
+    LegacyCopy,
+}
+
+impl std::fmt::Display for PrologueStep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            PrologueStep::Restore => "reprise d'une sauvegarde",
+            PrologueStep::LegacyCopy => "copie des données de Matter Home",
+        })
+    }
+}
+
 /// [`prologue`], et le message de la copie des données de l'ancien nom si elle vient
 /// d'avoir lieu (pour le montrer, pas seulement le journaliser).
 pub fn prologue_with_migration(apply: bool) -> Result<(PathBuf, Option<String>)> {
     let mut notes: Vec<String> = Vec::new();
-    notes.extend(backup::recover(&persistence::current_data_dir())?);
+    notes.extend(backup::recover(&persistence::current_data_dir()).context(PrologueStep::Restore)?);
     // Anciens noms (« Matter Home », « matter-demo ») : leur dossier de données est copié au
     // premier lancement. Une copie nécessaire mais impossible arrête tout : sans elle, le
     // dossier d'Ostal n'aurait pas d'identité et l'on proposerait d'en créer une nouvelle.
-    let migrated = persistence::migrate_legacy_data_dir()?;
+    let migrated = persistence::migrate_legacy_data_dir().context(PrologueStep::LegacyCopy)?;
     notes.extend(migrated.clone());
     if apply {
-        notes.extend(backup::apply_pending(&persistence::data_dir())?);
+        notes.extend(
+            backup::apply_pending(&persistence::data_dir()).context(PrologueStep::Restore)?,
+        );
     }
     for m in &notes {
         log::warn!("{m}");
