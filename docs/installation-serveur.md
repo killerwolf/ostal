@@ -48,21 +48,23 @@ l'éditeur : voir [ce qui sort de la maison](../README.md#ce-qui-sort-de-la-mais
 ### Première configuration (une seule fois)
 
 Si le dossier de données n'a pas encore d'identité Matter ou de compte, une fenêtre s'ouvre, en
-trois étapes numérotées :
+quatre étapes :
 
-1. **Reprendre une sauvegarde** (fichier `.ostal`, ou `.matterhome` exporté depuis la v0.2.1 ou un
-   autre serveur) : l'application affiche le contenu du fichier et la comparaison des identités.
-   Cochez que l'ancienne application est arrêtée partout, puis confirmez. Aucun appareil à
-   réappairer. L'application ne remplace **jamais** une identité Matter différente sans que vous
-   l'ayez demandé explicitement, et ne crée **jamais** une identité sans que vous ayez choisi
-   « Créer une nouvelle maison ».
-   Ou **Créer une nouvelle maison**, pour une première installation sans aucun appareil.
-2. **Créer le compte** : un identifiant et un mot de passe (10 caractères au minimum), saisis
+1. **Votre maison**. **J'ai une sauvegarde…** (fichier `.ostal`, ou `.matterhome` exporté depuis
+   la v0.2.1 ou un autre serveur) : la page **Reprendre une sauvegarde** affiche le contenu du
+   fichier et la comparaison des identités. Cochez que l'ancienne application est arrêtée partout,
+   puis **Reprendre cette sauvegarde**. Aucun appareil à réappairer. L'application ne remplace
+   **jamais** une identité Matter différente sans que vous l'ayez demandé explicitement, et ne
+   crée **jamais** une identité sans que vous ayez choisi « Créer la maison ».
+   Ou **Nouvelle maison** puis **Créer la maison**, pour une première installation sans aucun
+   appareil.
+2. **Votre compte** : un identifiant et un mot de passe (10 caractères au minimum), saisis
    deux fois.
-3. L'écran de fin donne, pas à pas, **l'adresse du serveur** (`https://nom-du-mac.local:8443`) et
-   le **code de vérification** (l'empreinte du certificat) : dans le client, saisissez l'adresse,
-   comparez l'empreinte affichée avec celle-ci, puis connectez-vous. Les mêmes étapes restent
-   dans l'onglet **Connexion** de la fenêtre.
+3. **Ce Mac** : lancer ou non Ostal Server à l'ouverture de session.
+4. **C'est prêt** : comment connecter votre ordinateur, avec l'adresse du serveur
+   (`https://nom-du-mac.local:8443`) et le **code de vérification** (l'empreinte du certificat) :
+   dans le client, saisissez l'adresse, comparez l'empreinte affichée avec celle-ci, puis
+   connectez-vous. Ces informations restent ensuite dans la page **Ordinateurs** de la fenêtre.
 
 Si l'identité et le compte existent déjà (par exemple parce que vous avez déjà utilisé le serveur
 sur ce Mac), l'application démarre directement le serveur, sans rien demander ni importer.
