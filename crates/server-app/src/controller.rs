@@ -800,7 +800,7 @@ fn import(file: &std::path::Path, replace_identity: bool) -> Result<String, Stri
     let dir = persistence::data_dir();
     match setup::pending_for_import(&dir, file).map_err(|e| format!("{e:#}"))? {
         PendingKind::Other => {
-            return Err("Une autre sauvegarde est déjà en attente (import interrompu). Renoncez-y d'abord avec « Renoncer à l'import en attente ».".into())
+            return Err("Une autre sauvegarde est déjà en attente (import interrompu). Abandonnez-la d'abord avec « Abandonner la reprise de sauvegarde… ».".into())
         }
         PendingKind::None | PendingKind::SameFile => {}
     }

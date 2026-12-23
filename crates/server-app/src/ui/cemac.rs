@@ -30,7 +30,7 @@ impl App {
         });
         widgets::section(ui, "Sauvegarde", |ui| {
             ui.label("La sauvegarde se fait depuis l'app Mac Ostal (pas depuis cette fenêtre) : menu Fichier → « Exporter mes données… ». Elle produit un fichier « .ostal » à garder comme un secret (il contient les clés de la maison et les mots de passe des caméras).");
-            widgets::hint(ui, "Pour la reprendre sur un nouveau Mac : installez Ostal Server, et choisissez « Reprendre une sauvegarde » au premier lancement.");
+            widgets::hint(ui, "Pour la reprendre sur un nouveau Mac : installez Ostal Server, et choisissez « J'ai une sauvegarde… » au premier lancement.");
         });
         if !stopped {
             self.troubleshooting(ui, st);
