@@ -693,7 +693,7 @@ async fn run(
                             events.send(Event::Node(info));
                         }
                     }
-                    Command::SetCover { node_id, command } => {
+                    Command::SetCover { node_id, command, request } => {
                         let ctx = ctx.clone();
                         let actuator = actuator.clone();
                         tokio::spawn(async move {
@@ -702,13 +702,18 @@ async fn run(
                                 |r| r.name,
                             );
                             let what = format!("{name} : {}", command.label().to_lowercase());
-                            match actuator.set_cover(node_id, command).await {
+                            let result = actuator.set_cover(node_id, command).await;
+                            crate::cover_reply::answer(
+                                crate::cover_reply::take(request),
+                                crate::cover_reply::of_device(&result),
+                            );
+                            match result {
                                 Ok(()) => ctx.events.send(Event::Info(format!("{what} — commande envoyée."))),
                                 Err(e) => ctx.events.send(Event::Info(format!("{what} — échec : {e:#}"))),
                             }
                         });
                     }
-                    Command::SetOnOff { node_id, command } => {
+                    Command::SetOnOff { node_id, command, request } => {
                         let ctx = ctx.clone();
                         let actuator = actuator.clone();
                         tokio::spawn(async move {
@@ -717,7 +722,12 @@ async fn run(
                                 |r| r.name,
                             );
                             let what = format!("{name} : {}", command.label().to_lowercase());
-                            match actuator.set_on_off(node_id, command).await {
+                            let result = actuator.set_on_off(node_id, command).await;
+                            crate::cover_reply::answer(
+                                crate::cover_reply::take(request),
+                                crate::cover_reply::of_device(&result),
+                            );
+                            match result {
                                 Ok(()) => ctx.events.send(Event::Info(format!("{what} — commande envoyée."))),
                                 Err(e) => ctx.events.send(Event::Info(format!("{what} — échec : {e:#}"))),
                             }

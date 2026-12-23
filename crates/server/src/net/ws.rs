@@ -20,6 +20,8 @@ use crate::security::sessions::SessionInfo;
 const PING_EVERY: Duration = Duration::from_secs(20);
 /// Sans aucun signe de vie du client pendant ce temps, on ferme.
 const IDLE_LIMIT: Duration = Duration::from_secs(60);
+/// Le signe de vie, envoyé avec chaque « ping » à qui l'a demandé : ni état, ni numéro.
+const ALIVE: &str = r#"{"type":"alive"}"#;
 const SESSION_CHECK_EVERY: Duration = Duration::from_secs(2);
 /// Un client resynchronisé plus de `MAX_LAGS` fois dans `LAG_WINDOW` est déconnecté.
 const MAX_LAGS: usize = 3;
@@ -29,6 +31,10 @@ const LAG_WINDOW: Duration = Duration::from_secs(60);
 pub struct WsQuery {
     /// Version du protocole parlée par le client.
     protocol: Option<u32>,
+    /// `alive=1` : le client veut un signe de vie régulier ([`ALIVE`]). L'app web en a besoin : un
+    /// navigateur ne montre pas les « ping » du WebSocket. Sur demande seulement : un ancien client ne
+    /// connaît pas ce message.
+    alive: Option<u8>,
 }
 
 pub async fn upgrade(
@@ -37,7 +43,9 @@ pub async fn upgrade(
     query: Result<Query<WsQuery>, axum::extract::rejection::QueryRejection>,
     ws: WebSocketUpgrade,
 ) -> Response {
-    let protocol = query.ok().and_then(|Query(q)| q.protocol);
+    let (protocol, alive) = query
+        .map(|Query(q)| (q.protocol, q.alive == Some(1)))
+        .unwrap_or_default();
     // Toujours explicite : la version 3 ou la 4. Le serveur salue dans celle que le client parle.
     let Some(protocol) = protocol.and_then(|p| super::routes::negotiate(Some(p))) else {
         return ApiErr(ApiError::with_detail(
@@ -61,7 +69,7 @@ pub async fn upgrade(
         .max_message_size(64 * 1024)
         .on_upgrade(move |socket| async move {
             let _slot = slot;
-            client_loop(socket, state, session, protocol).await;
+            client_loop(socket, state, session, protocol, alive).await;
         })
 }
 
@@ -92,7 +100,13 @@ async fn close(socket: &mut WebSocket, code: u16, reason: &'static str, timeout:
     let _ = send(socket, Message::Close(Some(frame)), timeout).await;
 }
 
-async fn client_loop(mut socket: WebSocket, state: AppState, session: SessionInfo, protocol: u32) {
+async fn client_loop(
+    mut socket: WebSocket,
+    state: AppState,
+    session: SessionInfo,
+    protocol: u32,
+    alive: bool,
+) {
     let timeout = state.client_write_timeout;
     let hello = ServerMessage::Hello {
         protocol_version: protocol,
@@ -153,6 +167,9 @@ async fn client_loop(mut socket: WebSocket, state: AppState, session: SessionInf
                     return;
                 }
                 if !send(&mut socket, Message::Ping(Vec::new().into()), timeout).await {
+                    return;
+                }
+                if alive && !send(&mut socket, text(ALIVE), timeout).await {
                     return;
                 }
             }

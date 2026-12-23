@@ -432,10 +432,29 @@ fn commands_reach_devices_and_results_come_back_as_events() {
             )
             .await;
         assert_eq!(r.status, 202, "{}", r.text());
-        wait_event(&mut ws, "notice", 10 * SECOND, |e| {
-            e["text"].as_str().unwrap().contains("éteindre")
+        // Le numéro du `202` revient avec la fin de la commande (l'ordre des deux messages est libre).
+        let command = r.json()["command"].clone();
+        assert!(command.is_string(), "{}", r.text());
+        let done = wait_event(&mut ws, "command_result", 10 * SECOND, |e| {
+            e["command"] == command
         })
         .await;
+        assert_eq!(done["event"]["ok"], true);
+        assert_eq!(done["event"]["node_id"], text(PLUG));
+
+        // Un ordre arrivé après sa date limite (réseau figé) n'est pas exécuté ; à temps, il l'est.
+        let order = |valid_until: f64| json!({"command": "On", "valid_until": valid_until});
+        let now = ostal_server::events::now_unix();
+        let path = format!("/api/devices/{PLUG}/on-off");
+        let r = client
+            .send_json("POST", &path, &token, &order(now - 1.0))
+            .await;
+        assert_eq!((r.status, r.code().as_str()), (400, "bad_request"));
+        assert!(r.text().contains("trop tard"), "{}", r.text());
+        let r = client
+            .send_json("POST", &path, &token, &order(now + 60.0))
+            .await;
+        assert_eq!(r.status, 202, "{}", r.text());
 
         // Personnalisation puis retour à l'automatique.
         let r = client
@@ -1199,4 +1218,40 @@ fn cameras_are_listed_without_any_address_or_secret() {
     for needle in ["rtsp", "192.0.2.", "demo-camera-mdp", "ch00_"] {
         assert!(!log.contains(needle), "{needle} dans le journal");
     }
+}
+
+/// Un navigateur ne voit pas les « ping » du WebSocket : l'app web demande un signe de vie (`alive=1`).
+/// Un client qui ne le demande pas (app de bureau) ne reçoit jamais ce message.
+#[test]
+fn the_sign_of_life_is_sent_only_to_clients_that_ask() {
+    let dir = temp_dir("api-alive");
+    let server = Server::start(&dir);
+    let client = server.client();
+    runtime().block_on(async {
+        let token = client.login().await;
+        let mut asked = client.ws_alive(&token, PROTOCOL).await.unwrap();
+        let mut plain = client.ws(&token, PROTOCOL).await.unwrap();
+        for ws in [&mut asked, &mut plain] {
+            assert_eq!(next_json(ws, 10 * SECOND).await.unwrap()["type"], "hello");
+            assert_eq!(
+                next_json(ws, 10 * SECOND).await.unwrap()["type"],
+                "snapshot"
+            );
+        }
+        let mut seen = false;
+        for _ in 0..50 {
+            if next_json(&mut asked, 10 * SECOND).await.unwrap()["type"] == "alive" {
+                seen = true;
+                break;
+            }
+        }
+        assert!(seen, "signe de vie absent");
+        let until = std::time::Instant::now() + 3 * SECOND;
+        while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
+            match tokio::time::timeout(left, next_json(&mut plain, 10 * SECOND)).await {
+                Ok(message) => assert_ne!(message.unwrap()["type"], "alive"),
+                Err(_) => break,
+            }
+        }
+    });
 }

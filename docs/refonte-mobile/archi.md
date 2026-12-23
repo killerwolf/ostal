@@ -170,6 +170,8 @@ n'apparaît que pour un élément installé (rien de grisé), les étapes sur un
   un conseil selon l'endroit (« Le Mac serveur est éteint, en veille, ou n'est plus sur le Wi-Fi de la maison. » ; de
   loin : le réseau de cet appareil et l'accès à distance) + « Réessayer » ; la reprise automatique continue (M-01, M-20).
   « Tailscale » n'est jamais écrit.
+- **Ordres** (notification brève, avec « Réessayer ») : « Commande non envoyée » (le serveur l'a refusée), « Ordre non
+  exécuté » (l'appareil n'a pas obéi), « Ordre non confirmé » (aucune réponse). Jamais renvoyé tout seul.
 
 ## 5. La section de pièce (ex-tuile, v2 : coins droits, pleine largeur)
 

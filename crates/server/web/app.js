@@ -12,7 +12,7 @@
 import * as api from "./api.js";
 import { ICONS, eventIcon, modeIcon, mountIcons } from "./icons.js";
 import {
-  CLICK_GUARD_MS, EXPECT_TTL_MS, alertLine, bridgeRows, clockText, cutConfirmation, differsFromPlan, groups, isAssumedCover, isOn, isStale, loadRoomOrder, moveItem,
+  alertLine, bridgeRows, clockText, cutConfirmation, differsFromPlan, groups, isAssumedCover, isOn, isStale, loadRoomOrder, moveItem,
   needsCutConfirmation, roomModel, saveRoomOrder, sheetModel, sparkline, temperature, temperatureText, wholeOutage,
 } from "./tiles.js";
 import { mountTemps } from "./temps.js";
@@ -56,7 +56,6 @@ const state = {
   requests: [], // GET /api/agent-requests : les demandes d'agents d'IA qui attendent mon accord (cartes de agents.js)
   tokens: null, // GET /api/tokens : mes accès { items: [{ id, kind, label, created }], label, public_origin } (Réglages › Raccourcis et widget)
 };
-const expects = new Map(); // id -> { on, motion, at, acked, req, timer }
 let tab = "devices";
 let events = null;
 
@@ -77,6 +76,7 @@ function applySnapshot(s) {
   state.mode = state.hasMode ? s.mode : DEFAULT_MODE;
   state.loaded = true;
   state.updatedAt = Date.now();
+  orders.settleAll();
   scheduleRender(true);
 }
 
@@ -100,6 +100,7 @@ function applyEvent(e) {
       dev.status = e.status;
       break;
     }
+    case "command_result": orders.result(e); return;
     case "seen": if (d(e.node_id)) d(e.node_id).last_seen = e.at; break;
     case "mode": if (d(e.node_id)) d(e.node_id).mode = e.mode; break;
     case "reading": {
@@ -141,32 +142,34 @@ function applyEvent(e) {
     }
     default: return;
   }
-  settleExpect(e.node_id);
+  orders.settle(e.node_id);
   scheduleRender(false);
 }
 
 // ---------------------------------------------------------------------------
 // Commandes : retour visuel immédiat, jamais de double envoi
 // ---------------------------------------------------------------------------
-let requestCounter = 0;
-
-function expectSettled(dev, e) {
-  return (e.on == null || isOn(dev) === e.on) && (e.motion == null || dev.cover_motion === e.motion);
+/** Ce que la personne lit quand un ordre ne s'est pas passé comme prévu. L'état montré redevient celui du serveur. */
+function tellOrder(what, id, detail, retry) {
+  const name = state.devices.get(id)?.info.name ?? "Appareil";
+  const why = detail ? ` (${detail.replace(/\.$/, "")})` : "";
+  const text = what === "refused" ? `Commande non envoyée${why}.`
+    : what === "failed" ? `Ordre non exécuté : ${name}${why}.`
+      : `Ordre non confirmé : ${name}. Vérifiez son état avant de recommencer.`;
+  toast(text, { error: true, retry: () => { if (!state.lostAt) retry(); } });
+  // Sans réponse, la liaison est peut-être figée : une connexion neuve rapporte le vrai état.
+  if (what === "unconfirmed") events?.restart();
 }
 
-function settleExpect(id) {
-  const e = expects.get(id);
-  const dev = state.devices.get(id);
-  if (e && dev && e.acked && expectSettled(dev, e)) clearExpect(id);
-}
-
-function clearExpect(id) {
-  const e = expects.get(id);
-  if (!e) return;
-  clearTimeout(e.timer);
-  expects.delete(id);
-  scheduleRender(false);
-}
+const orders = api.createOrders({
+  post: (id, kind, body) => api.request("POST", `/api/devices/${id}/${kind}`, body, { timeout: api.ORDER_TIMEOUT_MS }),
+  matches: (id, o) => {
+    const dev = state.devices.get(id);
+    return Boolean(dev) && (o.on == null || isOn(dev) === o.on) && (o.motion == null || dev.cover_motion === o.motion);
+  },
+  changed: () => scheduleRender(false),
+  tell: tellOrder,
+});
 
 /** Une notification brève, posée au-dessus de la barre d'onglets (jamais sur le titre) : une seule à la
  *  fois. `error` : bord rouge, icône ; `retry` : un bouton « Réessayer » qui refait le geste manqué. */
@@ -235,26 +238,11 @@ function showModeNotice(text) {
   toast(text);
 }
 
-/** Envoie une commande. Une tuile avec une commande en cours ignore un nouveau tap (ni double
- *  envoi, ni annulation par un double-tap) ; la tuile montre aussitôt l'effet attendu. Liaison perdue :
- *  les contrôles sont inertes (rien ne part, aucun message d'échec : la ligne d'alerte le dit déjà). */
-async function sendCommand(dev, kind, command, expectation) {
-  if (state.lostAt) return;
-  const id = dev.id;
-  const existing = expects.get(id);
-  if (existing && (!existing.acked || Date.now() - existing.at < CLICK_GUARD_MS)) return;
-  const e = { ...expectation, at: Date.now(), acked: false, req: ++requestCounter };
-  e.timer = setTimeout(() => clearExpect(id), EXPECT_TTL_MS);
-  clearTimeout(existing?.timer);
-  expects.set(id, e);
-  scheduleRender(false);
-  try {
-    await api.request("POST", `/api/devices/${id}/${kind}`, { command });
-    if (expects.get(id)?.req === e.req) { e.acked = true; settleExpect(id); }
-  } catch (error) {
-    if (expects.get(id)?.req === e.req) clearExpect(id);
-    if (error.code !== "unauthorized") toast("Commande non envoyée.", { error: true, retry: () => sendCommand(dev, kind, command, expectation) });
-  }
+/** Envoie une commande (suivi : `createOrders`, api.js). Une tuile avec une commande en cours ignore un nouveau tap
+ *  (ni double envoi, ni annulation par un double-tap) ; la tuile montre l'effet attendu, atténuée jusqu'à la réponse de
+ *  l'appareil. Liaison perdue : les contrôles sont inertes (rien ne part : la ligne d'alerte le dit déjà). */
+function sendCommand(dev, kind, command, expectation) {
+  if (!state.lostAt) orders.send(dev.id, kind, command, expectation);
 }
 
 /** Ce qu'on attend d'un ordre de volet : un mouvement, sauf pour un volet sans retour d'état
@@ -262,7 +250,7 @@ async function sendCommand(dev, kind, command, expectation) {
 const coverExpect = (dev, motion) => (isAssumedCover(dev) ? {} : { motion });
 
 function actOn(dev, action) {
-  const e = expects.get(dev.id);
+  const e = orders.of(dev.id);
   const on = e?.on ?? isOn(dev);
   switch (action) {
     case "toggle": return sendCommand(dev, "on-off", on ? "Off" : "On", { on: !on });
@@ -491,7 +479,7 @@ const pick = { open: false, first: false, choice: "", phones: null, busy: false,
 
 async function loadPhones(refresh = false) {
   try {
-    state.phones = await api.request(refresh ? "POST" : "GET", refresh ? "/api/wifi/refresh" : "/api/wifi/phones");
+    state.phones = await api.request(refresh ? "POST" : "GET", refresh ? "/api/wifi/refresh" : "/api/wifi/phones", undefined, { timeout: 60_000 });
     pick.error = "";
   } catch (error) {
     if (presence.isMissingRoute(error)) state.phones = null;
@@ -743,10 +731,7 @@ function fillRoom(section, title, model, lost) {
   if (focus) [...section.querySelectorAll("[data-focus]")].find((n) => n.dataset.focus === focus)?.focus({ preventScroll: true });
 }
 
-const liveExpect = (id) => {
-  const e = expects.get(id);
-  return e && Date.now() - e.at < EXPECT_TTL_MS ? e : null;
-};
+const liveExpect = (id) => orders.of(id);
 
 // ---- Maison : l'ordre des pièces (mode Modifier à poignées, archi.md § 5 bis) ----------------------------
 // L'ordre est enregistré SUR L'APPAREIL (localStorage « ostal.rooms ») ; un stockage refusé laisse l'ordre en mémoire.
@@ -1462,7 +1447,7 @@ function renderPlan() {
       getPlan: () => state.plan,
       getDevices: () => state.devices,
       getCameras: () => state.cameras,
-      getExpect: (id) => expects.get(id) ?? null,
+      getExpect: liveExpect,
       get loaded() { return state.loaded; },
       floorsHost: $("#maison-bar"), // le segment d'étages dans la barre d'outils : une seule ligne dès la tablette
       onOpenDevice: (id) => openDetail(id),
@@ -3846,6 +3831,7 @@ function showLogin(message, info = false) {
   state.lostAt = null;
   state.startedAt = null;
   state.tokens = null;
+  orders.clear();
   stopPresence();
   stopRequests();
   pick.asked = false;

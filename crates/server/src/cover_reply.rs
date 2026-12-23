@@ -1,10 +1,13 @@
-//! La réponse d'un ordre de volet d'**extension** (Somfy) demandé par une règle (#40).
+//! La réponse d'un ordre : l'appareil a-t-il obéi ? Deux cas : un ordre de volet d'**extension**
+//! (Somfy) demandé par une règle (#40), et une commande envoyée par une personne (`Hub::track`).
 //!
 //! Le moteur d'automatisations ne pilote pas lui-même ces volets : il émet
 //! `Event::CoverRequested`, que la pompe d'événements passe au hub, qui met l'ordre dans la file de
 //! l'extension ; l'ordre part plus tard, depuis un autre fil. Pour que la règle sache si l'ordre est
 //! vraiment parti, elle inscrit ici une attente ([`register`]) et met son numéro dans l'événement ;
 //! la pompe la reprend ([`take`]) et la donne avec l'ordre, et le fil de l'extension y répond.
+//! Pour une personne, l'attente voyage dans `Command::SetOnOff` ou `Command::SetCover` (`request`) :
+//! la tâche Matter y répond quand l'appareil a obéi, refusé ou n'a rien dit.
 //! Une attente abandonnée (ordre remplacé par un plus récent, file vidée, extension éteinte) se
 //! lit côté règle comme une erreur de réception.
 
@@ -53,6 +56,21 @@ pub fn take(id: u64) -> Option<Reply> {
         .and_then(|m| m.remove(&id))
 }
 
+/// Le résultat d'une commande Matter, dit simplement (le texte brut reste au journal technique).
+pub fn of_device(result: &anyhow::Result<()>) -> Outcome {
+    result.as_ref().map(|_| ()).map_err(|e| {
+        let raw = format!("{e:#}");
+        Failure {
+            why: if raw.contains("refusée par l'appareil") {
+                "l'appareil a refusé l'ordre".into()
+            } else {
+                protocol::status::unreachable_reason(&raw).into()
+            },
+            retry: true,
+        }
+    })
+}
+
 /// Répond, si quelqu'un attend encore.
 pub fn answer(reply: Option<Reply>, outcome: Outcome) {
     if let Some(reply) = reply {
@@ -63,6 +81,18 @@ pub fn answer(reply: Option<Reply>, outcome: Outcome) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_device_failure_is_told_simply() {
+        assert_eq!(of_device(&Ok(())), Ok(()));
+        let why = |raw: &str| of_device(&Err(anyhow::anyhow!("{raw}"))).unwrap_err().why;
+        assert_eq!(
+            why("commande refusée par l'appareil (statut 0x01)"),
+            "l'appareil a refusé l'ordre"
+        );
+        assert_eq!(why("pas de réponse à la commande"), "ne répond pas");
+        assert_eq!(why("appareil non connecté pour l'instant"), "ne répond pas");
+    }
 
     #[test]
     fn a_waiting_order_is_taken_once_and_answered() {

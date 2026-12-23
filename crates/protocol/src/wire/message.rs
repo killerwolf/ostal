@@ -272,6 +272,33 @@ pub enum WireEvent {
     Unknown,
 }
 
+/// La fin d'une commande envoyée par l'API (`POST /api/devices/{id}/on-off` ou `/cover`) : l'appareil
+/// a obéi, ou non. `command` est le numéro rendu par le `202` : seule l'app qui l'a reçu s'en sert.
+///
+/// C'est un événement comme les autres sur le fil (`{"type": "command_result", …}`, avec son `seq`),
+/// mais pas une variante de [`WireEvent`] : un client qui ne le connaît pas, app de bureau comprise,
+/// le lit comme [`WireEvent::Unknown`] et l'ignore.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename = "command_result")]
+pub struct CommandResult {
+    #[serde(with = "text_id")]
+    pub command: u64,
+    #[serde(with = "text_id")]
+    pub node_id: u64,
+    pub ok: bool,
+    /// Pourquoi l'ordre n'a pas été exécuté, en français (« ne répond pas »).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// L'enveloppe d'un événement hors de [`WireEvent`] : la même que `ServerMessage::Event`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "type", rename = "event")]
+pub struct ExtraEvent<T> {
+    pub seq: u64,
+    pub event: T,
+}
+
 /// État complet, envoyé à la connexion puis chaque fois qu'un client a pris du retard.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {

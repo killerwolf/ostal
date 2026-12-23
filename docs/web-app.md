@@ -76,6 +76,10 @@ Caméras, Événements et Plan (lot 3).
   automatique continue derrière. Un seul rendu pour les quatre vues. Le conseil (`houseHint` de `api.js`, repris par
   l'écran de connexion) dépend de l'endroit : appareil sans réseau ; adresse d'accès à distance (le réseau de
   l'appareil, puis l'accès à distance) ; sinon le Mac et le Wi-Fi de la maison. « Tailscale » n'y est jamais écrit.
+- **Liaison figée** (Mac endormi, réseau muet) : l'app demande un signe de vie (`/api/ws?…&alive=1`, toutes les 20 s) ;
+  sans rien pendant 45 s, ou sans premier état après 10 s, elle annonce la liaison perdue et repart d'une connexion
+  neuve. Toute requête a un délai (30 s, 8 s pour un ordre, plus pour un clip). Au retour, la liste des événements
+  et les courbes ratées sont relues ; une lecture ratée ne vide pas une courbe déjà affichée.
 - **Feuille** (`showSheet` / `closeSheet` / `enableSheetDrag` dans `app.js`) : poignée de 16 pt, barre de 52
   (titre centré, « Fermer »), **hauteur du contenu** plafonnée (au-delà, le contenu défile dans la feuille),
   se ferme par « Fermer », le voile, Échap, ou **en la tirant vers le bas** (poignée et barre de titre) ; le
@@ -108,7 +112,9 @@ Caméras, Événements et Plan (lot 3).
   actif : sans choix, un message sous la liste demande d'en choisir un), sans phrase d'explication.
 - **Alertes et notifications brèves** : l'alerte de confirmation est une carte de 270 pt, boutons empilés
   (« Annuler » puis l'action, en rouge si elle détruit). Une erreur de commande est une ligne de 44 pt posée
-  au-dessus de la barre d'onglets : « Commande non envoyée. · Réessayer » (le bouton refait le même ordre).
+  au-dessus de la barre d'onglets : « Commande non envoyée. · Réessayer » (le serveur l'a refusée), « Ordre non exécuté : Plafonnier (ne répond pas). »
+  (l'appareil n'a pas obéi) ou « Ordre non confirmé : Plafonnier. Vérifiez son état avant de recommencer. » (aucune
+  réponse). Un ordre n'est **jamais** renvoyé tout seul : seul « Réessayer » le refait.
 - **Essais** : `for f in crates/server/web/*.test.mjs; do node "$f"; done` (alerte, démarrage à froid, valeurs
   des rangées de Réglages, présence, catégories de notification…).
 
@@ -216,7 +222,9 @@ pas de framework, pas de nouvelle dépendance Rust.
     (`POST /api/devices/{id}/retry`). « Informations techniques » : repliées, sous le contenu.
   - Garde-fous : retour visuel immédiat (la tuile montre l'effet attendu et un contour pendant
     l'envoi), pas de double envoi (un nouveau tap est ignoré tant que la commande n'est pas
-    acquittée et pendant 400 ms), l'attente cesse à l'événement attendu, au refus, ou après 5 s.
+    acquittée et pendant 400 ms). L'attente (`createOrders` de `api.js`) cesse à l'événement attendu, au refus, ou
+    quand l'appareil a répondu (`command_result`) ; sans réponse, l'app dit « Ordre non confirmé ». Chaque ordre porte
+    une date limite (20 s) : bloqué en route, il n'est pas exécuté plus tard.
   - (Avant le lot 1) Tout en bas : **Notifications** (alertes sur l'iPhone ou l'iPad même app fermée, catégories,
     appareils abonnés ; voir [Notifications](notifications.md)), **Widgets et raccourcis** (voir
     plus bas) et « Se déconnecter ».

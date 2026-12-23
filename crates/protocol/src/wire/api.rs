@@ -179,6 +179,24 @@ pub struct CoverRequest {
     pub command: CoverCommand,
 }
 
+/// La date limite d'une commande (`POST /api/devices/{id}/on-off` et `/cover`), à côté de `command`
+/// dans le même corps JSON : en secondes Unix, **à l'heure du serveur**. Passé cette date (réseau figé,
+/// Mac endormi), le serveur n'exécute pas l'ordre. Absente (anciens clients, app de bureau) : aucune.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct CommandDeadline {
+    #[serde(default)]
+    pub valid_until: Option<f64>,
+}
+
+/// Réponse `202` à une commande : `accepted` comme avant, et le numéro que portera l'événement
+/// [`CommandResult`](super::CommandResult) quand l'appareil aura obéi, ou non.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandAccepted {
+    pub accepted: bool,
+    #[serde(with = "super::text_ids::text_id")]
+    pub command: u64,
+}
+
 /// `PUT /api/mode` : le mode voulu. Accepté avec un jeton de session **ou** avec le jeton de mode
 /// (Raccourcis de l'iPhone), qui ne peut rien faire d'autre. `source` (facultatif, ajouté après
 /// la 2.0) : qui le demande ; le serveur ne retient que ce que le jeton permet

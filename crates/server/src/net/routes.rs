@@ -16,14 +16,15 @@ use protocol::automation::RuleSet;
 use protocol::home::HomePlan;
 use protocol::mode::ModeSource;
 use protocol::wire::{
-    self, Accepted, ApiError, CamerasResponse, ConnectionView, ConnectionsResponse, CoverRequest,
-    CustomizeRequest, ErrorBody, ErrorCode, HistoryQuery, HistoryResponse, ImportResponse,
-    LoginRequest, LoginResponse, ModeRequest, ModeResponse, OnOffRequest, PairRequest, Snapshot,
-    TextIds, VersionInfo, Via,
+    self, Accepted, ApiError, CamerasResponse, CommandAccepted, CommandDeadline, CommandResult,
+    ConnectionView, ConnectionsResponse, CoverRequest, CustomizeRequest, ErrorBody, ErrorCode,
+    HistoryQuery, HistoryResponse, ImportResponse, LoginRequest, LoginResponse, ModeRequest,
+    ModeResponse, OnOffRequest, PairRequest, Snapshot, TextIds, VersionInfo, Via,
 };
 
 use super::AppState;
 use crate::audit::{Action, ConnRef, Entry, ModeCause, Origin, Outcome, Who};
+use crate::hub::Tracked;
 use crate::rights::Capability;
 use crate::security::account::Verdict;
 use crate::security::network::ClientIp;
@@ -1395,27 +1396,114 @@ async fn customize(
     Ok(accepted())
 }
 
+/// Le corps d'une commande : l'ordre, et sa date limite si le client en donne une.
+#[derive(serde::Deserialize)]
+struct Dated<T> {
+    #[serde(flatten)]
+    order: T,
+    #[serde(flatten)]
+    deadline: CommandDeadline,
+}
+
+/// Un ordre resté bloqué en route (réseau figé, Mac endormi) ne s'exécute pas des minutes plus tard :
+/// la personne a déjà lu « ordre non confirmé ».
+fn check_deadline(deadline: CommandDeadline) -> ApiResult<()> {
+    match deadline.valid_until {
+        Some(limit) if crate::events::now_unix() > limit => Err(ApiErr(ApiError::with_detail(
+            ErrorCode::BadRequest,
+            "ordre arrivé trop tard : il n'a pas été exécuté",
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// Au-delà, on n'attend plus la réponse de l'appareil (une commande Matter est bornée à 30 s, un
+/// ordre Somfy peut attendre son tour).
+const COMMAND_RESULT_LIMIT: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// Attend la fin d'une commande acceptée, l'écrit au journal, puis la dit aux apps.
+async fn follow_command(
+    hub: std::sync::Arc<crate::hub::Hub>,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+    node_id: u64,
+    entry: Entry,
+    sent: Tracked,
+) {
+    let log = hub.audit().clone();
+    let record = |entry: Entry| tokio::task::spawn_blocking(move || log.record(entry));
+    let failure = tokio::select! {
+        outcome = tokio::time::timeout(COMMAND_RESULT_LIMIT, sent.outcome) => match outcome {
+            Ok(Ok(Ok(()))) => None,
+            Ok(Ok(Err(failure))) => Some(failure.why),
+            Ok(Err(_)) => Some("ordre remplacé ou annulé avant son envoi".to_string()),
+            Err(_) => Some("ne répond pas".to_string()),
+        },
+        // Arrêt du serveur : l'ordre était accepté, sa fin reste inconnue.
+        _ = shutdown.changed() => {
+            let _ = record(entry).await;
+            return;
+        }
+    };
+    let result = failure.as_ref().map_or(Outcome::Ok, |_| Outcome::Error);
+    let _ = record(entry.result(result)).await;
+    hub.publish_command_result(CommandResult {
+        command: sent.id,
+        node_id,
+        ok: failure.is_none(),
+        detail: failure,
+    });
+}
+
+/// La suite d'une commande : refusée tout de suite, elle est notée en échec et l'erreur part ; acceptée,
+/// le `202` part aussitôt avec son numéro, et le journal (une seule ligne, à l'heure de l'ordre) comme
+/// l'app apprennent la fin quand l'appareil a répondu.
+async fn command_reply(
+    state: &AppState,
+    node_id: u64,
+    entry: Entry,
+    sent: ApiResult<Tracked>,
+) -> ApiResult<Response> {
+    let sent = match sent {
+        Ok(sent) => sent,
+        Err(e) => {
+            audit(state, entry.result(Outcome::Error)).await;
+            return Err(e);
+        }
+    };
+    let command = sent.id;
+    tokio::spawn(follow_command(
+        state.hub.clone(),
+        state.shutdown.clone(),
+        node_id,
+        entry,
+        sent,
+    ));
+    let body = CommandAccepted {
+        accepted: true,
+        command,
+    };
+    Ok((StatusCode::ACCEPTED, Json(body)).into_response())
+}
+
 async fn on_off(
     State(state): State<AppState>,
     Ctx(who): Ctx,
     Extension(session): Extension<SessionInfo>,
     Path(id): Path<String>,
-    ApiJson(request): ApiJson<OnOffRequest>,
+    ApiJson(request): ApiJson<Dated<OnOffRequest>>,
 ) -> ApiResult<Response> {
     require(&state, &session.user_id, Capability::ControlDevices)?;
     let id = parse_id(&id)?;
-    let name = state.hub.device_name(id);
-    let result = state.hub.set_on_off(id, request.command);
-    audit(
-        &state,
-        Entry::new(Action::DeviceCommand, &who)
-            .target(name.unwrap_or_default())
-            .detail(on_off_word(request.command))
-            .outcome(&result),
-    )
-    .await;
-    result?;
-    Ok(accepted())
+    let command = request.order.command;
+    let entry = Entry::new(Action::DeviceCommand, &who)
+        .target(state.hub.device_name(id).unwrap_or_default())
+        .detail(on_off_word(command));
+    let sent = check_deadline(request.deadline).and_then(|()| {
+        Ok(state
+            .hub
+            .track(|request| state.hub.set_on_off_for(id, command, request))?)
+    });
+    command_reply(&state, id, entry, sent).await
 }
 
 async fn cover(
@@ -1423,22 +1511,20 @@ async fn cover(
     Ctx(who): Ctx,
     Extension(session): Extension<SessionInfo>,
     Path(id): Path<String>,
-    ApiJson(request): ApiJson<CoverRequest>,
+    ApiJson(request): ApiJson<Dated<CoverRequest>>,
 ) -> ApiResult<Response> {
     require(&state, &session.user_id, Capability::ControlDevices)?;
     let id = parse_id(&id)?;
-    let name = state.hub.device_name(id);
-    let result = state.hub.set_cover(id, request.command);
-    audit(
-        &state,
-        Entry::new(Action::DeviceCommand, &who)
-            .target(name.unwrap_or_default())
-            .detail(cover_word(request.command))
-            .outcome(&result),
-    )
-    .await;
-    result?;
-    Ok(accepted())
+    let command = request.order.command;
+    let entry = Entry::new(Action::DeviceCommand, &who)
+        .target(state.hub.device_name(id).unwrap_or_default())
+        .detail(cover_word(command));
+    let sent = check_deadline(request.deadline).and_then(|()| {
+        Ok(state
+            .hub
+            .track(|request| state.hub.set_cover_for(id, command, request))?)
+    });
+    command_reply(&state, id, entry, sent).await
 }
 
 // ---------------------------------------------------------------------------
@@ -1652,5 +1738,37 @@ mod tests {
             assert_eq!((status.as_u16(), code.as_str()), (405, "MethodNotAllowed"));
             assert!(allow.unwrap().to_str().unwrap().contains("GET"));
         });
+    }
+
+    /// Acceptée puis refusée par l'appareil : une seule ligne au journal, en échec, et l'app
+    /// l'apprend par l'événement `command_result`.
+    #[tokio::test]
+    async fn a_command_the_device_refuses_is_recorded_as_failed_and_told() {
+        let dir = std::env::temp_dir().join(format!("ostal-follow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (hub, _commands) = crate::hub::tests::hub_with(&dir, 16);
+        let hub = std::sync::Arc::new(hub);
+        let mut rx = hub.subscribe().rx;
+        let sent = hub.track(|_| Ok(())).unwrap();
+        crate::cover_reply::answer(
+            crate::cover_reply::take(sent.id),
+            crate::cover_reply::of_device(&Err(anyhow::anyhow!("pas de réponse à la commande"))),
+        );
+        let command = sent.id.to_string();
+        let (_stop, shutdown) = tokio::sync::watch::channel(false);
+        let entry = Entry::new(Action::DeviceCommand, &Who::default()).target("Lampe");
+        follow_command(hub.clone(), shutdown, 7, entry, sent).await;
+
+        let lines = hub.audit().read(&crate::audit::Filter::default());
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].result, Outcome::Error);
+        let told: serde_json::Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+        assert_eq!(
+            told["event"],
+            serde_json::json!({"type": "command_result", "command": command, "node_id": "7",
+                "ok": false, "detail": "ne répond pas"})
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

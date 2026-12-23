@@ -611,18 +611,28 @@ async fn run(mut commands: mpsc::UnboundedReceiver<Command>, ui: EventSink) {
                             events.send(Event::Node(info.clone()));
                         }
                     }
-                    Command::SetCover { node_id, command } => {
+                    Command::SetCover { node_id, command, request } => {
                         let name = infos.get(&node_id).map_or_else(|| format!("{node_id:016X}"), |i| i.name.clone());
                         let what = format!("{name} : {}", command.label().to_lowercase());
-                        match actuator.set_cover(node_id, command).await {
+                        let result = actuator.set_cover(node_id, command).await;
+                        crate::cover_reply::answer(
+                            crate::cover_reply::take(request),
+                            crate::cover_reply::of_device(&result),
+                        );
+                        match result {
                             Ok(()) => events.send(Event::Info(format!("{what} — commande envoyée (simulé)."))),
                             Err(e) => events.send(Event::Info(format!("{what} — échec : {e:#}"))),
                         }
                     }
-                    Command::SetOnOff { node_id, command } => {
+                    Command::SetOnOff { node_id, command, request } => {
                         let name = infos.get(&node_id).map_or_else(|| format!("{node_id:016X}"), |i| i.name.clone());
                         let what = format!("{name} : {}", command.label().to_lowercase());
-                        match actuator.set_on_off(node_id, command).await {
+                        let result = actuator.set_on_off(node_id, command).await;
+                        crate::cover_reply::answer(
+                            crate::cover_reply::take(request),
+                            crate::cover_reply::of_device(&result),
+                        );
+                        match result {
                             Ok(()) => events.send(Event::Info(format!("{what} — commande envoyée (simulé)."))),
                             Err(e) => events.send(Event::Info(format!("{what} — échec : {e:#}"))),
                         }
@@ -1223,6 +1233,7 @@ mod tests {
             .send(Command::SetCover {
                 node_id: open_shutter,
                 command: CoverCommand::Close,
+                request: 0,
             })
             .unwrap();
         let motion = |ev: &[Event], id: u64, wanted: CoverMotion| {
@@ -1249,6 +1260,7 @@ mod tests {
             .send(Command::SetCover {
                 node_id: open_shutter,
                 command: CoverCommand::Position(50),
+                request: 0,
             })
             .unwrap();
         assert!(wait_until(&rx, &mut seen, mark, 300, |ev| {
@@ -1262,6 +1274,7 @@ mod tests {
             .send(Command::SetCover {
                 node_id: rts,
                 command: CoverCommand::Open,
+                request: 0,
             })
             .unwrap();
         assert!(wait_until(&rx, &mut seen, mark, 100, |ev| motion(

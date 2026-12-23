@@ -7,8 +7,6 @@ import { ICONS, shutterIcon } from "./icons.js";
 
 export const NO_VALUE = "—";
 export const NOT_RESPONDING = "Ne répond plus";
-export const EXPECT_TTL_MS = 5000;
-export const CLICK_GUARD_MS = 400;
 
 const metric = (d, name) => d.latest[name];
 export const isOn = (d) => (metric(d, "on_off") ? metric(d, "on_off").value > 0.5 : null);
@@ -408,7 +406,7 @@ function rowOf(d, expect, room = null) {
   const kind = kindOf(d);
   const stale = isStale(d);
   const t = tileOf(d, expect);
-  const row = { id: d.id, kind, name: d.info.name, icon: "rowGeneric", tone: "", value: "", valueWarn: false, valueTail: null, control: null, stale, pending: Boolean(expect) && !expect.acked, label: "" };
+  const row = { id: d.id, kind, name: d.info.name, icon: "rowGeneric", tone: "", value: "", valueWarn: false, valueTail: null, control: null, stale, pending: Boolean(expect) && !expect.done, label: "" };
   const on = expect?.on ?? isOn(d);
   switch (kind) {
     case "light": row.icon = "rowLight"; row.tone = on ? "lueur" : ""; break;

@@ -77,9 +77,19 @@ pub enum Command {
         icon: Option<Symbol>,
     },
     /// Ouvrir, fermer, arrêter un volet ou l'amener à une position (boutons de la fiche).
-    SetCover { node_id: u64, command: CoverCommand },
-    /// Allumer, éteindre ou inverser une prise ou une lampe.
-    SetOnOff { node_id: u64, command: OnOffCommand },
+    /// `request` : le numéro de l'attente de celui qui veut savoir si l'appareil a obéi
+    /// (`ostal_server::cover_reply`) ; 0 : personne n'attend.
+    SetCover {
+        node_id: u64,
+        command: CoverCommand,
+        request: u64,
+    },
+    /// Allumer, éteindre ou inverser une prise ou une lampe (`request` : comme `SetCover`).
+    SetOnOff {
+        node_id: u64,
+        command: OnOffCommand,
+        request: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]

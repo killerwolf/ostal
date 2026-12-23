@@ -210,6 +210,13 @@ pub struct Hub {
 
 type ApiResult<T> = Result<T, ApiError>;
 
+/// Une commande acceptée dont on attend la fin (voir `Hub::track`).
+pub struct Tracked {
+    /// Le numéro donné à l'app, repris par l'événement `command_result`.
+    pub id: u64,
+    pub outcome: tokio::sync::oneshot::Receiver<crate::cover_reply::Outcome>,
+}
+
 /// Le droit de changer les jetons, sans attendre : une préparation en cours (signature des
 /// raccourcis, quelques secondes) répond « occupé » au lieu de faire la queue.
 fn try_change(store: &UserTokens) -> ApiResult<Change<'_>> {
@@ -748,6 +755,20 @@ impl Hub {
         let message = ServerMessage::Event { seq: st.seq, event };
         if let Some(json) = to_json(&message) {
             // `send` ne bloque jamais : au pire, les lecteurs trop lents perdent des messages.
+            let _ = self.tx.send(json);
+        }
+    }
+
+    /// Dit à toutes les apps comment une commande s'est terminée ; seule celle qui a reçu ce numéro
+    /// s'en sert.
+    pub fn publish_command_result(&self, result: wire::CommandResult) {
+        let mut st = self.lock();
+        st.seq += 1;
+        if self.tx.receiver_count() == 0 {
+            return;
+        }
+        let seq = st.seq;
+        if let Some(json) = to_json(&wire::ExtraEvent { seq, event: result }) {
             let _ = self.tx.send(json);
         }
     }
@@ -1381,20 +1402,56 @@ impl Hub {
         })
     }
 
+    /// Envoie une commande et garde de quoi apprendre comment elle finit : `send` reçoit le numéro
+    /// de l'attente ([`Hub::set_on_off_for`], [`Hub::set_cover_for`]).
+    pub fn track(&self, send: impl FnOnce(u64) -> ApiResult<()>) -> ApiResult<Tracked> {
+        let (id, outcome) = crate::cover_reply::register();
+        match send(id) {
+            Ok(()) => Ok(Tracked { id, outcome }),
+            Err(e) => {
+                drop(crate::cover_reply::take(id));
+                Err(e)
+            }
+        }
+    }
+
     pub fn set_on_off(&self, node_id: u64, command: OnOffCommand) -> ApiResult<()> {
+        self.set_on_off_for(node_id, command, 0)
+    }
+
+    pub fn set_on_off_for(
+        &self,
+        node_id: u64,
+        command: OnOffCommand,
+        request: u64,
+    ) -> ApiResult<()> {
         if !self.device_info(node_id)?.caps.on_off {
             return Err(ApiError::with_detail(
                 ErrorCode::BadRequest,
                 "cet appareil n'a pas de marche/arrêt",
             ));
         }
-        self.send(Command::SetOnOff { node_id, command })
+        self.send(Command::SetOnOff {
+            node_id,
+            command,
+            request,
+        })
     }
 
     pub fn set_cover(&self, node_id: u64, command: CoverCommand) -> ApiResult<()> {
+        self.set_cover_for(node_id, command, 0)
+    }
+
+    pub fn set_cover_for(
+        &self,
+        node_id: u64,
+        command: CoverCommand,
+        request: u64,
+    ) -> ApiResult<()> {
         let info = self.device_info(node_id)?;
         if protocol::events::is_extension_id(node_id) {
-            return self.extension_cover(node_id, command);
+            let mut reply = crate::cover_reply::take(request);
+            return self.extension_cover_replying(node_id, command, &mut reply);
         }
         if !info.caps.cover {
             return Err(ApiError::with_detail(
@@ -1408,13 +1465,11 @@ impl Hub {
                 "position invalide (0 à 100)",
             ));
         }
-        self.send(Command::SetCover { node_id, command })
-    }
-
-    /// Un ordre à un volet d'extension (Somfy) : mis en file (jamais d'appel réseau ici), montré
-    /// aussitôt comme « dernier ordre ». Un volet RTS ne sait qu'ouvrir et fermer.
-    fn extension_cover(&self, node_id: u64, command: CoverCommand) -> ApiResult<()> {
-        self.extension_cover_replying(node_id, command, &mut None)
+        self.send(Command::SetCover {
+            node_id,
+            command,
+            request,
+        })
     }
 
     /// Un ordre de volet demandé par une règle (`Event::CoverRequested`) : `reply` apprend si
@@ -1457,6 +1512,8 @@ impl Hub {
         result
     }
 
+    /// Un ordre à un volet d'extension (Somfy) : mis en file (jamais d'appel réseau ici), montré
+    /// aussitôt comme « dernier ordre ». Un volet RTS ne sait qu'ouvrir et fermer.
     /// `reply` n'est pris (et répondu par la file) que si l'ordre atteint l'extension.
     fn extension_cover_replying(
         &self,
@@ -2900,6 +2957,54 @@ pub(crate) mod tests {
         assert_eq!(hub.current_snapshot().seq, seq, "pas de trou de numéro");
         status(NodeStatus::Online);
         assert_eq!(now(), WireStatus::Online);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Une commande suivie : l'appareil qui refuse est connu de celui qui attend ; l'événement est
+    /// ignoré par un client qui ne le connaît pas (app de bureau).
+    #[test]
+    fn a_tracked_command_tells_how_it_ended() {
+        let dir = temp("tracked");
+        let (hub, mut commands) = hub_with(&dir, 16);
+        hub.apply(&node(1));
+        let mut sent = hub
+            .track(|id| hub.set_on_off_for(1, OnOffCommand::Off, id))
+            .unwrap();
+        let Ok(Command::SetOnOff { request, .. }) = commands.try_recv() else {
+            panic!("commande non transmise");
+        };
+        assert_eq!(request, sent.id);
+        crate::cover_reply::answer(
+            crate::cover_reply::take(request),
+            crate::cover_reply::of_device(&Err(anyhow::anyhow!("pas de réponse"))),
+        );
+        assert_eq!(
+            sent.outcome.try_recv().unwrap().unwrap_err().why,
+            "ne répond pas"
+        );
+        // Refusée tout de suite : aucune attente ne reste.
+        assert!(hub
+            .track(|id| hub.set_cover_for(1, CoverCommand::Position(101), id))
+            .is_err());
+
+        let mut rx = hub.subscribe().rx;
+        hub.publish_command_result(wire::CommandResult {
+            command: sent.id,
+            node_id: 1,
+            ok: false,
+            detail: Some("ne répond pas".into()),
+        });
+        let json = rx.try_recv().unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["event"]["type"], "command_result");
+        assert_eq!(value["event"]["command"], sent.id.to_string());
+        let ServerMessage::Event { seq, event } = serde_json::from_str(&json).unwrap() else {
+            panic!("ce n'est pas un événement : {json}");
+        };
+        assert_eq!(
+            (seq, event),
+            (hub.current_snapshot().seq, WireEvent::Unknown)
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 

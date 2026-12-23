@@ -106,7 +106,7 @@ première connexion (`protocol::discovery`, `ostal_server::announce`, `ostal_cli
 | `DELETE /api/devices/{id}` | oublier l'appareil (202) |
 | `PUT /api/devices/{id}/customization` | `{name, icon}` ; `null` = automatique (202) |
 | `POST /api/devices/{id}/on-off` | `{command: "On" \| "Off" \| "Toggle"}` (202) |
-| `POST /api/devices/{id}/cover` | `{command: "Open" \| "Close" \| "Stop" \| {"Position": 40}}` (202) |
+| `POST /api/devices/{id}/cover` | `{command: "Open" \| "Close" \| "Stop" \| {"Position": 40}}` (202) ; voir « La fin d'une commande » plus bas |
 | `GET /api/devices/{id}/history` | historique à la demande (voir ci-dessous) |
 | `GET /api/devices/{id}/history.csv` | CSV température et humidité (même fenêtre, 7 jours par défaut) |
 | `DELETE /api/devices/{id}/history` | effacer l'historique (202) |
@@ -161,10 +161,21 @@ Aucun message ne part du client (ses commandes passent par l'API). Le serveur en
 Événements (`event.type`) : `device_updated`, `device_removed`, `status`, `seen`, `mode`,
 `reading` (mesure ou état), `cover_motion`, `rule_run`, `pairing_progress`, `pairing_done`,
 `pairing_failed`, `notice`, `notification`, `plan_changed`, `rules_changed`, `cameras_changed`,
-`mode_changed`, `detection`.
+`mode_changed`, `detection`, `command_result`.
 
 **Appareil en panne** : un appareil `unreachable` le reste pendant les nouveaux essais de connexion, jusqu'à `online`
 (événements et état complet). `connecting` veut dire « jamais joint depuis le démarrage du serveur ».
+
+**La fin d'une commande** (ajoutée après la 2.1, sans changer la version du protocole) : `on-off` et `cover` répondent
+`202 {"accepted": true, "command": "12"}` ; quand l'appareil a obéi ou non, tous les clients reçoivent
+`{"type": "command_result", "command": "12", "node_id": "7", "ok": false, "detail": "ne répond pas"}`, et seul celui qui a
+reçu ce numéro s'en sert. Il peut arriver avant le `202`. Un client plus ancien l'ignore (`Unknown`). La ligne du journal
+d'activité s'écrit à ce moment, avec le vrai résultat. Le corps peut porter `"valid_until"` (secondes Unix, à l'heure du
+serveur : `server_time` de l'état complet) : passé cette date, l'ordre est refusé (400) et n'est pas exécuté. Les commandes
+d'un agent d'IA (MCP) ne sont pas suivies ainsi.
+
+**Signe de vie** : avec `?alive=1`, le serveur envoie aussi `{"type": "alive"}` (sans `seq`) toutes les 20 s, le premier
+tout de suite : un navigateur ne voit pas les « ping » du WebSocket.
 
 Le `seq` croît de 1 à chaque événement : un client qui voit un trou rouvre une connexion.
 **Client lent** : le serveur ne l'attend jamais. S'il prend du retard, il reçoit un nouveau
