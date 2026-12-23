@@ -14,9 +14,8 @@ use crate::net::NetError;
 /// La liste des demandes en attente de la personne connectée.
 pub const PATH: &str = "/api/agent-requests";
 
-/// Au plus ce qu'on montre : un texte venu du serveur ne déborde jamais de la carte.
-const TEXT_MAX: usize = 300;
-const LIST_MAX: usize = 8;
+/// Le libellé de l'agent est choisi librement : coupé, avec « … », au-delà.
+const AGENT_MAX: usize = 300;
 
 /// Une carte.
 #[derive(Debug, Clone, PartialEq)]
@@ -46,13 +45,9 @@ pub fn decision_path(id: &str, approve: bool) -> String {
     format!("{PATH}/{id}/{verb}")
 }
 
+/// Tout entier : ce qu'on autorise ne se lit jamais à moitié, et la carte défile.
 fn text(value: &Value) -> String {
-    value
-        .as_str()
-        .unwrap_or_default()
-        .chars()
-        .take(TEXT_MAX)
-        .collect()
+    value.as_str().unwrap_or_default().to_string()
 }
 
 fn list(value: &Value) -> Vec<String> {
@@ -61,9 +56,16 @@ fn list(value: &Value) -> Vec<String> {
         .into_iter()
         .flatten()
         .filter(|v| v.is_string())
-        .take(LIST_MAX)
         .map(text)
         .collect()
+}
+
+fn short(mut label: String) -> String {
+    if let Some((end, _)) = label.char_indices().nth(AGENT_MAX) {
+        label.truncate(end);
+        label.push('…');
+    }
+    label
 }
 
 fn is_id(id: &str) -> bool {
@@ -80,7 +82,7 @@ pub fn cards(response: &Value, now: f64) -> Vec<AgentRequest> {
         .filter_map(|r| {
             let id = r["id"].as_str().filter(|id| is_id(id))?;
             let expires = r["expires"].as_f64().filter(|e| *e > now)?;
-            let agent = text(&r["agent"]);
+            let agent = short(text(&r["agent"]));
             Some(AgentRequest {
                 id: id.to_string(),
                 agent: if agent.is_empty() {
@@ -210,14 +212,25 @@ mod tests {
     }
 
     #[test]
-    fn server_text_is_cut_short_and_never_interpreted() {
+    fn what_is_being_approved_is_never_cut_and_never_interpreted() {
+        let names: Vec<String> = (1..=12).map(|n| format!("Règle {n}")).collect();
         let response = json!({"requests": [{"id": ID, "agent": 5, "text": "é".repeat(1000),
-            "details": ["ok", 3, null, "<b>"], "rules": vec!["r"; 20], "expires": 400}]});
+            "details": ["ok", 3, null, "<b>"], "rules": names, "expires": 400}]});
         let c = &cards(&response, 0.0)[0];
         assert_eq!(c.title(), "Un agent d'IA demande");
-        assert_eq!(c.text.chars().count(), TEXT_MAX);
+        assert_eq!(c.text.chars().count(), 1000);
         assert_eq!(c.details, ["ok", "<b>"]);
-        assert_eq!(c.rules.len(), LIST_MAX);
+        let sentence = rules_text(&c.rules).unwrap();
+        assert!(sentence.starts_with("Elle ferait partir 12 automatisations"));
+        assert!(sentence.ends_with("« Règle 12 »."), "{sentence}");
+    }
+
+    #[test]
+    fn a_very_long_agent_label_is_cut_with_a_mark() {
+        let response = json!({"requests": [{"id": ID, "agent": "é".repeat(400), "expires": 400}]});
+        let agent = &cards(&response, 0.0)[0].agent;
+        assert_eq!(agent.chars().count(), AGENT_MAX + 1);
+        assert!(agent.ends_with('…'));
     }
 
     #[test]

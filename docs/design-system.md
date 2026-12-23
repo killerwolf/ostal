@@ -140,6 +140,9 @@ composants.
   demande », le temps restant, la phrase exacte de l'action, les motifs, les automatisations qui
   partiraient, « Autoriser » (`primary_button`) et « Refuser ». Ni bouton par défaut, ni raccourci,
   ni focus d'office ; Entrée n'autorise pas, même avec le focus sur « Autoriser » (Espace, exprès).
+  « Autoriser » reste grisé 1 s après être apparu ou avoir bougé (double clic, clic destiné à
+  autre chose). La phrase de l'action et les noms d'automatisations ne sont jamais coupés. Une
+  réponse refusée (trop tard) reste affichée après le départ de la carte, jusqu'à « Fermer ».
   Au-delà de 260 px, les cartes défilent.
 - **Écran de connexion de l'app de bureau** : tant que rien n'est tapé, le serveur trouvé sur le
   réseau est proposé seul (« Ostal Server trouvé »). Dès la première frappe dans une adresse, les

@@ -2,7 +2,8 @@
 //! toutes les vues tant que la liaison est là. Les mêmes mots que l'app web.
 //!
 //! L'accord porte sur la demande affichée (son identifiant), jamais par accident : ni bouton par
-//! défaut, ni raccourci, ni focus donné d'office, et Entrée n'autorise pas (Espace, exprès).
+//! défaut, ni raccourci, ni focus donné d'office, Entrée n'autorise pas (Espace, exprès), et
+//! « Autoriser » reste grisé un instant quand il vient d'apparaître ou de bouger sous la souris.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
@@ -16,6 +17,9 @@ use super::{theme, MatterApp, Pending};
 
 /// La hauteur au-delà de laquelle les cartes défilent.
 const MAX_H: f32 = 260.0;
+/// Le temps, en secondes, pendant lequel « Autoriser » ne répond pas après être apparu ou avoir
+/// bougé : un double clic ou un clic destiné à autre chose ne l'atteint pas.
+const ARM_S: f64 = 1.0;
 
 #[derive(Default)]
 pub(super) struct AgentRequests {
@@ -28,9 +32,11 @@ pub(super) struct AgentRequests {
     busy: BTreeSet<String>,
     /// Déjà décidées : une liste demandée avant la décision ne les ramène pas.
     decided: BTreeSet<String>,
-    errors: BTreeMap<String, String>,
-    /// Les boutons « Autoriser » de la dernière image.
-    approve_buttons: Vec<egui::Id>,
+    /// Les décisions refusées, avec le nom de l'agent. Le message reste quand la carte part
+    /// (accord arrivé trop tard), jusqu'à « Fermer ».
+    errors: BTreeMap<String, (String, String)>,
+    /// Où est chaque bouton « Autoriser », et depuis quand.
+    approve_at: BTreeMap<String, (egui::Rect, f64)>,
 }
 
 impl MatterApp {
@@ -65,9 +71,6 @@ impl MatterApp {
                 let state = &mut self.requests;
                 state.cards = requests::cards(&body, now_unix());
                 state.cards.retain(|c| !state.decided.contains(&c.id));
-                state
-                    .errors
-                    .retain(|id, _| state.cards.iter().any(|c| &c.id == id));
             }
             Err(e) if requests::is_missing_route(&e) => {
                 self.requests.unsupported = true;
@@ -100,7 +103,13 @@ impl MatterApp {
             }
             Err(e) => {
                 let text = requests::decision_error(&e).to_string();
-                self.requests.errors.insert(id, text);
+                let agent = self
+                    .requests
+                    .cards
+                    .iter()
+                    .find(|c| c.id == id)
+                    .map_or_else(|| "un agent d'IA".to_string(), |c| c.agent.clone());
+                self.requests.errors.insert(id, (agent, text));
             }
         }
         // La liste se relit au prochain passage.
@@ -111,19 +120,25 @@ impl MatterApp {
     pub(super) fn requests_band(&mut self, ui: &mut egui::Ui) {
         let now = now_unix();
         self.requests.cards.retain(|c| c.expires > now);
-        // Entrée est retirée avant que le bouton « Autoriser » qui a le focus ne la voie.
-        let focused = ui.ctx().memory(|m| m.focused());
-        if focused.is_some_and(|id| self.requests.approve_buttons.contains(&id)) {
-            super::take_enter(ui.ctx());
-        }
-        self.requests.approve_buttons.clear();
-        if self.requests.cards.is_empty() {
+        let cards = self.requests.cards.clone();
+        self.requests
+            .approve_at
+            .retain(|id, _| cards.iter().any(|c| &c.id == id));
+        // Les messages dont la carte n'est plus là.
+        let late: Vec<(String, String, String)> = self
+            .requests
+            .errors
+            .iter()
+            .filter(|(id, _)| !cards.iter().any(|c| &&c.id == id))
+            .map(|(id, (agent, text))| (id.clone(), agent.clone(), text.clone()))
+            .collect();
+        if cards.is_empty() && late.is_empty() {
             return;
         }
+        // egui « clique » le bouton qui a le focus sur Entrée, même si Tab vient de l'y mettre.
+        let (time, enter) = ui.input(|i| (i.time, i.key_pressed(egui::Key::Enter)));
         let p = *theme::palette(ui);
-        let cards = self.requests.cards.clone();
         let mut decision = None;
-        let mut buttons = Vec::new();
         egui::Panel::top("agent_requests")
             .frame(
                 egui::Frame::new()
@@ -142,8 +157,23 @@ impl MatterApp {
                 );
                 egui::ScrollArea::vertical()
                     .max_height(MAX_H)
+                    // Sans cela, le bandeau reste à la hauteur de sa première image et rogne les boutons.
+                    .min_scrolled_height(MAX_H)
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
+                        for (id, agent, text) in &late {
+                            ui.push_id(id, |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.colored_label(
+                                        p.error,
+                                        format!("Demande de {agent} : {text}"),
+                                    );
+                                    if ui.button("Fermer").clicked() {
+                                        self.requests.errors.remove(id);
+                                    }
+                                });
+                            });
+                        }
                         for (i, card) in cards.iter().enumerate() {
                             if i > 0 {
                                 ui.separator();
@@ -168,13 +198,15 @@ impl MatterApp {
                                 if let Some(rules) = requests::rules_text(&card.rules) {
                                     ui.label(RichText::new(rules).color(p.text_secondary));
                                 }
-                                if let Some(error) = self.requests.errors.get(&card.id) {
+                                if let Some((_, error)) = self.requests.errors.get(&card.id) {
                                     ui.colored_label(p.error, error);
                                 }
                                 let free = !self.requests.busy.contains(&card.id);
                                 ui.horizontal(|ui| {
+                                    let known = self.requests.approve_at.get(&card.id).copied();
+                                    let armed = known.is_some_and(|(_, t)| time - t >= ARM_S);
                                     let approve = ui
-                                        .add_enabled_ui(free, |ui| {
+                                        .add_enabled_ui(free && armed, |ui| {
                                             theme::primary_button(ui, "Autoriser")
                                         })
                                         .inner;
@@ -183,19 +215,33 @@ impl MatterApp {
                                             theme::secondary_button(ui, "Refuser")
                                         })
                                         .inner;
-                                    for (button, verb) in
-                                        [(&approve, "Autoriser"), (&refuse, "Refuser")]
-                                    {
+                                    for (button, verb, enabled) in [
+                                        (&approve, "Autoriser", free && armed),
+                                        (&refuse, "Refuser", free),
+                                    ] {
                                         button.widget_info(|| {
                                             egui::WidgetInfo::labeled(
                                                 egui::Role::Button,
-                                                free,
+                                                enabled,
                                                 format!("{verb} la demande de {}", card.agent),
                                             )
                                         });
                                     }
-                                    buttons.push(approve.id);
-                                    if approve.clicked() {
+                                    // Apparu ou déplacé : le délai repart.
+                                    let still = known
+                                        .filter(|(r, _)| r.min.distance(approve.rect.min) < 0.5);
+                                    let since = still.map_or(time, |(_, t)| t);
+                                    self.requests
+                                        .approve_at
+                                        .insert(card.id.clone(), (approve.rect, since));
+                                    if time - since < ARM_S {
+                                        ui.ctx().request_repaint_after(
+                                            std::time::Duration::from_secs_f64(
+                                                ARM_S - (time - since),
+                                            ),
+                                        );
+                                    }
+                                    if approve.clicked() && still.is_some() && !enter {
                                         decision = Some((card.id.clone(), true));
                                     }
                                     if refuse.clicked() {
@@ -206,7 +252,6 @@ impl MatterApp {
                         }
                     });
             });
-        self.requests.approve_buttons = buttons;
         if let Some((id, approve)) = decision {
             self.decide(id, approve);
         }

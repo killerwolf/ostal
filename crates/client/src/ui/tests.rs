@@ -2801,7 +2801,7 @@ fn the_faces_screens_draw_and_name_the_events() {
 // Fenêtres au clavier, « Voir l'appareil », vignettes de caméra
 // ---------------------------------------------------------------------------
 
-use super::headless::{key, Screen};
+use super::headless::{click_at, key, Screen};
 
 fn pairs(f: &Fixture) -> usize {
     f.app
@@ -3031,6 +3031,14 @@ fn ok(body: serde_json::Value) -> Result<Response, NetError> {
     })
 }
 
+/// Une image, une image, puis le temps que « Autoriser » réponde.
+fn armed_band(f: &mut Fixture, view: &mut Screen) {
+    band(f, view, vec![]);
+    band(f, view, vec![]);
+    view.time += 2.0;
+    band(f, view, vec![]);
+}
+
 /// Une demande en attente, lue comme à la connexion.
 fn with_request() -> Fixture {
     let mut f = Fixture::new();
@@ -3062,8 +3070,7 @@ fn decisions(f: &Fixture) -> usize {
 fn a_request_shows_the_exact_action_and_enter_never_approves_it() {
     let mut f = with_request();
     let mut view = Screen::new();
-    band(&mut f, &mut view, vec![]);
-    band(&mut f, &mut view, vec![]);
+    armed_band(&mut f, &mut view);
     for text in [
         "Demande à valider",
         "Claude Code demande",
@@ -3089,6 +3096,17 @@ fn a_request_shows_the_exact_action_and_enter_never_approves_it() {
         band(&mut f, &mut view, vec![enter]);
         assert_eq!(decisions(&f), 0);
     }
+    // Ni quand Tab amène le focus et qu'Entrée suit dans la même image.
+    for tabs in 1..=4 {
+        let mut f = with_request();
+        let mut view = Screen::new();
+        armed_band(&mut f, &mut view);
+        let mut events = vec![key(egui::Key::Tab); tabs];
+        events.push(key(egui::Key::Enter));
+        band(&mut f, &mut view, events);
+        band(&mut f, &mut view, vec![]);
+        assert_eq!(decisions(&f), 0, "{tabs} tabulations");
+    }
     // Un clic (ou VoiceOver) l'autorise, une seule fois.
     let click = view.click(approve);
     band(&mut f, &mut view, vec![click]);
@@ -3106,8 +3124,7 @@ fn a_request_shows_the_exact_action_and_enter_never_approves_it() {
 fn a_refused_decision_is_explained_and_nothing_survives_a_lost_link() {
     let mut f = with_request();
     let mut view = Screen::new();
-    band(&mut f, &mut view, vec![]);
-    band(&mut f, &mut view, vec![]);
+    armed_band(&mut f, &mut view);
     let click = view.click("Refuser la demande de Claude Code");
     band(&mut f, &mut view, vec![click]);
     answer(
@@ -3146,4 +3163,84 @@ fn an_older_server_without_the_route_is_not_asked_again() {
     f.app
         .maintain_requests(&ctx, start + Duration::from_secs(3600));
     assert!(pending_of(&f, |p| matches!(p, Pending::AgentRequests)).is_none());
+}
+
+/// Deux demandes en attente.
+fn with_two_requests() -> Fixture {
+    let mut f = with_request();
+    let mut second = f.app.requests.cards[0].clone();
+    second.id = "f".repeat(32);
+    second.agent = "Cursor".into();
+    f.app.requests.cards.push(second);
+    f
+}
+
+#[test]
+fn a_double_click_on_approve_never_reaches_the_next_request() {
+    let mut f = with_two_requests();
+    let mut view = Screen::new();
+    let first = "Autoriser la demande de Claude Code";
+    // À l'apparition, grisé : un clic destiné à ce qui était là n'autorise rien.
+    band(&mut f, &mut view, vec![]);
+    band(&mut f, &mut view, vec![]);
+    assert!(view.disabled(first));
+    let at = view.rect(first).center();
+    band(&mut f, &mut view, click_at(at));
+    assert_eq!(decisions(&f), 0, "à l'apparition");
+    view.time += 2.0;
+    band(&mut f, &mut view, vec![]);
+    band(&mut f, &mut view, click_at(at));
+    assert_eq!(decisions(&f), 1);
+    // La réponse arrive, la première carte part, la suivante prend sa place : second clic.
+    answer(
+        &mut f,
+        |p| matches!(p, Pending::AgentDecision { .. }),
+        ok(serde_json::json!({"accepted": true})),
+    );
+    view.time += 0.1;
+    band(&mut f, &mut view, vec![]);
+    assert!(view.rect("Autoriser la demande de Cursor").contains(at));
+    band(&mut f, &mut view, click_at(at));
+    band(&mut f, &mut view, click_at(at));
+    assert_eq!(decisions(&f), 0, "le second clic du double clic");
+    view.time += 2.0;
+    band(&mut f, &mut view, vec![]);
+    band(&mut f, &mut view, click_at(at));
+    assert_eq!(decisions(&f), 1);
+}
+
+#[test]
+fn a_late_answer_stays_on_screen_after_its_card_is_gone() {
+    let mut f = with_request();
+    let mut view = Screen::new();
+    armed_band(&mut f, &mut view);
+    let click = view.mouse("Autoriser la demande de Claude Code");
+    band(&mut f, &mut view, click);
+    answer(
+        &mut f,
+        |p| matches!(p, Pending::AgentDecision { .. }),
+        Err(NetError::Api {
+            status: 404,
+            code: Some(ErrorCode::NotFound),
+            detail: None,
+            retry_after_s: None,
+        }),
+    );
+    // La liste relue ne la contient plus.
+    let ctx = egui::Context::default();
+    f.app.maintain_requests(&ctx, Instant::now());
+    answer(
+        &mut f,
+        |p| matches!(p, Pending::AgentRequests),
+        ok(serde_json::json!({"requests": []})),
+    );
+    let message = "Demande de Claude Code : Cette demande n'existe plus (expirée, déjà traitée ou agent révoqué).";
+    view.time += 30.0;
+    band(&mut f, &mut view, vec![]);
+    band(&mut f, &mut view, vec![]);
+    assert!(view.has(message));
+    let close = view.mouse("Fermer");
+    band(&mut f, &mut view, close);
+    band(&mut f, &mut view, vec![]);
+    assert!(!view.has(message));
 }

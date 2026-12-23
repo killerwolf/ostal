@@ -8,6 +8,9 @@ pub struct Screen {
     nodes: std::collections::BTreeMap<accesskit::NodeId, accesskit::Node>,
     tree: accesskit::TreeId,
     focus: accesskit::NodeId,
+    pub size: egui::Vec2,
+    /// L'horloge d'egui, en secondes.
+    pub time: f64,
 }
 
 impl Screen {
@@ -19,16 +22,16 @@ impl Screen {
             nodes: Default::default(),
             tree: accesskit::TreeId::ROOT,
             focus: accesskit::NodeId(0),
+            size: egui::vec2(1200.0, 800.0),
+            time: 0.0,
         }
     }
 
-    /// Une image de 1200 × 800 px avec ces événements.
+    /// Une image (1200 × 800 px par défaut) avec ces événements.
     pub fn frame(&mut self, events: Vec<egui::Event>, mut draw: impl FnMut(&mut egui::Ui)) {
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1200.0, 800.0),
-            )),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)),
+            time: Some(self.time),
             focused: true,
             events,
             ..Default::default()
@@ -56,6 +59,23 @@ impl Screen {
 
     pub fn has(&self, name: &str) -> bool {
         self.find(name).is_some()
+    }
+
+    /// La place de l'élément, en points (l'échelle vaut 1).
+    pub fn rect(&self, name: &str) -> egui::Rect {
+        let id = self
+            .find(name)
+            .unwrap_or_else(|| panic!("élément introuvable : {name}"));
+        let b = self.nodes[&id].bounds().expect("élément sans place");
+        egui::Rect::from_min_max(
+            egui::pos2(b.x0 as f32, b.y0 as f32),
+            egui::pos2(b.x1 as f32, b.y1 as f32),
+        )
+    }
+
+    /// Un vrai clic de souris au milieu de l'élément.
+    pub fn mouse(&self, name: &str) -> Vec<egui::Event> {
+        click_at(self.rect(name).center())
     }
 
     pub fn disabled(&self, name: &str) -> bool {
@@ -122,4 +142,14 @@ pub fn key(key: egui::Key) -> egui::Event {
         repeat: false,
         modifiers: Default::default(),
     }
+}
+
+pub fn click_at(pos: egui::Pos2) -> Vec<egui::Event> {
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    vec![egui::Event::PointerMoved(pos), button(true), button(false)]
 }
