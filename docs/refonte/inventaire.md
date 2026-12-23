@@ -270,7 +270,7 @@ Relecture automatique toutes les 2 s (l'édition en cours n'est pas écrasée).
 ### Alertes natives (rfd, bloquent le fil principal)
 | id | titre | boutons | déclencheur | fichier | capture |
 |---|---|---|---|---|---|
-| A01 | Quitter Ostal Server ? | Annuler / Quitter | menu « Quitter Ostal Server… » (⌘Q) | `ui.rs:118` | pas capturé |
+| A01 | Quitter Ostal Server ? (pendant l'installation : Quitter avant la fin de l'installation ?) | Annuler / Quitter | menu « Quitter Ostal Server… » (⌘Q), serveur en marche, au démarrage ou en installation ; aucune alerte à l'arrêt | `confirm.rs` | pas capturé |
 | A02 | Supprimer le code ? | Annuler / Supprimer | E12.4 « Supprimer le code… » | `confirm.rs` | pas capturé |
 | A03 | Révoquer le jeton de lecture ? | Annuler / Révoquer | E12.4 | idem | pas capturé |
 | A04 | Renoncer à l'import en attente ? | Annuler / Renoncer | E02.d | idem | pas capturé |

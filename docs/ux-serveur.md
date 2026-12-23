@@ -143,9 +143,11 @@ Réglages…                         ⌘,
 Quitter Ostal Server…             ⌘Q
 ```
 
-⌘Q, fenêtre au premier plan comme menu ouvert, pose la même question que « Quitter Ostal
-Server… » ; « Annuler » est le bouton par défaut. La fermeture de session du Mac ne demande rien.
-La croix et ⌘W cachent seulement la fenêtre.
+⌘Q, fenêtre au premier plan comme menu ouvert, fait la même chose que « Quitter Ostal
+Server… » : une question tant que le serveur tourne ou démarre, une autre pendant la première
+installation, aucune quand le serveur est à l'arrêt. « Annuler » est le bouton par défaut. La
+fermeture de session du Mac ne demande rien. La croix cache seulement la fenêtre. ⌘W la cache
+aussi, mais ne fait rien sous une feuille ni pendant la première installation.
 
 Aucune ligne n'a plus de 40 caractères. L'icône garde ses quatre formes.
 

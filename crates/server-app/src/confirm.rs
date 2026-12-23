@@ -8,6 +8,8 @@
 
 use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 
+use crate::status::Phase;
+
 /// Le bouton qui annule.
 pub const CANCEL: &str = "Annuler";
 
@@ -16,6 +18,8 @@ pub const CANCEL: &str = "Annuler";
 pub enum Confirmation {
     /// Quitter l'application : le serveur s'arrête (menu « Quitter » et ⌘Q).
     Quit,
+    /// Quitter pendant la première installation : le serveur ne tourne pas encore.
+    QuitSetup,
     /// Supprimer le code secret (jeton de mode).
     DeleteModeToken,
     /// Révoquer le jeton de lecture (widget de l'iPhone).
@@ -78,6 +82,11 @@ impl Confirmation {
             Confirmation::Quit => (
                 "Quitter Ostal Server ?".into(),
                 "Si vous quittez, les automatismes (règles) ne s'exécutent plus, les capteurs ne sont plus lus et l'app Ostal ne peut plus se connecter, jusqu'à la prochaine ouverture d'Ostal Server.".into(),
+                "Quitter",
+            ),
+            Confirmation::QuitSetup => (
+                "Quitter avant la fin de l'installation ?".into(),
+                "Le serveur de la maison ne démarrera pas tant que l'installation n'est pas terminée. Les étapes déjà validées sont gardées : vous reprendrez à la prochaine ouverture d'Ostal Server.".into(),
                 "Quitter",
             ),
             Confirmation::DeleteModeToken => (
@@ -207,6 +216,16 @@ impl Confirmation {
     }
 }
 
+/// La question à poser avant de quitter, selon ce qui serait interrompu. `None` : le serveur est
+/// à l'arrêt, il n'y a rien à perdre.
+pub fn quit_question(phase: &Phase) -> Option<Confirmation> {
+    match phase {
+        Phase::Starting | Phase::Running | Phase::Stopping => Some(Confirmation::Quit),
+        Phase::NeedsSetup => Some(Confirmation::QuitSetup),
+        Phase::Blocked(_) | Phase::Problem(_) => None,
+    }
+}
+
 /// `true` seulement si la réponse est le bouton destructif.
 pub fn is_confirmed(result: &MessageDialogResult, action: &str) -> bool {
     matches!(result, MessageDialogResult::Custom(clicked) if clicked == action)
@@ -289,6 +308,7 @@ mod tests {
     fn all() -> Vec<Confirmation> {
         vec![
             Confirmation::Quit,
+            Confirmation::QuitSetup,
             Confirmation::DeleteModeToken,
             Confirmation::RevokeReadToken,
             Confirmation::RevokeSubscription {
@@ -369,6 +389,21 @@ mod tests {
                 "{what:?}"
             );
         }
+    }
+
+    #[test]
+    fn quitting_only_asks_when_something_would_be_lost() {
+        use crate::startup::{Blocker, Failure};
+        assert_eq!(quit_question(&Phase::Running), Some(Confirmation::Quit));
+        assert_eq!(quit_question(&Phase::Starting), Some(Confirmation::Quit));
+        assert_eq!(
+            quit_question(&Phase::NeedsSetup),
+            Some(Confirmation::QuitSetup)
+        );
+        assert_eq!(quit_question(&Phase::Blocked(Blocker::Service)), None);
+        assert_eq!(quit_question(&Phase::Problem(Failure::stopped())), None);
+        let setup = Confirmation::QuitSetup.dialog();
+        assert!(!setup.body.contains("automatismes"), "{}", setup.body);
     }
 
     #[test]

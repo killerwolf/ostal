@@ -38,7 +38,7 @@ use crate::presence_ui::PresenceUi;
 use eframe::egui::{self, RichText};
 use ostal_server::backup;
 use ostal_server::setup::{self, IdentityComparison};
-use ostal_server_app::confirm::{self, Confirmation};
+use ostal_server_app::confirm;
 use ostal_server_app::controller::{Cmd, Handle, Notice, State};
 use ostal_server_app::dest::{Dest, Page, Sheet};
 use ostal_server_app::labels;
@@ -868,24 +868,26 @@ impl App {
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
     }
 
-    /// Demande confirmation puis arrête le serveur. rfd fait afficher l'alerte par le fil
+    /// Quitte, après confirmation s'il y a quelque chose à interrompre. rfd fait afficher l'alerte par le fil
     /// principal (`CFUserNotificationDisplayAlert`, synchrone) : tant qu'elle est ouverte, ce fil
     /// est bloqué, donc ni menu, ni icône, ni `logic()` ne tournent ; les clics arrivés entre-temps
     /// sont traités à sa fermeture. Le fil à part ne fait qu'attendre la réponse pendant que le fil
     /// principal affiche l'alerte ; le garde `quit_dialog_open` (pas de seconde alerte) est donc
     /// sans effet réel ici, mais inoffensif : on le laisse.
     fn ask_quit(&self) {
-        // La démonstration n'a rien à protéger : pas de confirmation, on en sort d'un clic.
-        if self.demo {
+        // La démonstration n'a rien à protéger, un serveur à l'arrêt non plus : pas de
+        // confirmation, on en sort d'un clic.
+        let question = confirm::quit_question(&self.handle.snapshot().phase).filter(|_| !self.demo);
+        let Some(question) = question else {
             let _ = self.handle.tx.send(Cmd::Quit);
             return;
-        }
+        };
         if self.quit_dialog_open.swap(true, Ordering::SeqCst) {
             return;
         }
         let (tx, open) = (self.handle.tx.clone(), self.quit_dialog_open.clone());
         std::thread::spawn(move || {
-            let confirmed = confirm::ask(&Confirmation::Quit);
+            let confirmed = confirm::ask(&question);
             open.store(false, Ordering::SeqCst);
             if confirmed {
                 let _ = tx.send(Cmd::Quit);
