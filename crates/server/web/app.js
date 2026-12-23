@@ -2552,8 +2552,9 @@ function renderPush() {
   const mine = pushUi.mine && st.subscriptions.find((s) => s.id === pushUi.mine.id);
   if (pushUi.error) note(stack, pushUi.error, "group-note error").setAttribute("role", "alert");
 
-  // Cet appareil.
+  // Cet appareil : « mes » notifications, à ne pas confondre avec celles de toute la maison, plus bas.
   const device = make("div", "group");
+  device.appendChild(make("h3", "group-title", "Sur cet appareil"));
   const authorize = make("div", "list");
   const blocked = !mine && (!support.ok || !st.public_key);
   authorize.appendChild(switchRow("Autoriser", Boolean(mine), (on) => {
@@ -2622,10 +2623,22 @@ function renderPush() {
 
   // Pour toute la maison : l'interrupteur du serveur. Coupé, rien n'est envoyé, à aucun appareil.
   const house = make("div", "group");
+  house.appendChild(make("h3", "group-title", "Pour toute la maison"));
   const houseList = make("div", "list");
-  houseList.appendChild(switchRow("Notifications de la maison", st.enabled, () => pushAction(() => api.request("PUT", "/api/push", { enabled: !st.enabled })), { disabled: pushUi.busy }));
+  houseList.appendChild(switchRow("Notifications de la maison", st.enabled, async (on, input) => {
+    // Couper prive tout le monde des alertes : on le dit, et on demande.
+    if (!on && !await askConfirm({
+      title: "Couper les notifications de toute la maison ?",
+      text: `Plus personne ne sera prévenu, sur aucun appareil : ni panne, ni passage devant une caméra.${mine ? " Pour ne couper que les vôtres, éteignez « Autoriser »." : ""}`,
+      action: "Couper pour tous",
+    })) {
+      input.checked = true; // l'interrupteur reprend sa place
+      return;
+    }
+    pushAction(() => api.request("PUT", "/api/push", { enabled: on }));
+  }, { disabled: pushUi.busy }));
   house.appendChild(houseList);
-  if (!st.enabled) note(house, "Coupées : rien n'est envoyé, à aucun appareil.");
+  note(house, st.enabled ? "Coupe ou rallume les notifications de tout le monde." : "Coupées : rien n'est envoyé, à aucun appareil.");
   stack.appendChild(house);
 
   if (st.subscriptions.length) {

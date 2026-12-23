@@ -96,10 +96,10 @@ Caméras, Événements et Plan (lot 3).
   **Se déconnecter** (alerte de confirmation) ; une seule phrase en pied : « Agents IA et journal : dans Ostal Server,
   sur le Mac. Plan : à dessiner dans l'app de bureau. ». Le journal d'activité n'existe pas dans l'app web ; le plan s'y lit, mais se dessine dans l'app de bureau. Les valeurs (Activées, Installés, 1 active, 2 connexions) arrivent en tâche de
   fond et se posent sur place. Les pages s'empilent dans la même feuille (« ‹ Retour ») :
-  - **Notifications** : « Autoriser » (cet appareil) ; « Me prévenir pour » (détections de caméra, pile
+  - **Notifications** : « Sur cet appareil » : « Autoriser » ; « Me prévenir pour » (détections de caméra, pile
     faible, un appareil ne répond plus, demande d'un agent, automatismes « Notifier ») ; « Envoyer un essai » ;
-    l'interrupteur « Notifications de la maison » (il coupe tout, pour tous les appareils) et les appareils
-    abonnés (« Retirer l'accès ») restent dessous.
+    « Pour toute la maison » : l'interrupteur « Notifications de la maison » (il coupe tout, pour tous les appareils ;
+    le couper demande une confirmation, « Couper pour tous ») ; puis les appareils abonnés (« Retirer l'accès »).
   - **Raccourcis et widget** : une rangée par élément (« Installés » / « À installer »), « Retirer l'accès »
     seulement pour ce qui est installé, les liens des raccourcis et les 4 étapes du widget après l'installation.
   - **Extensions** (lecture seule) : nom, Active / Inactive, « Se règle dans Ostal Server, sur le Mac ».
