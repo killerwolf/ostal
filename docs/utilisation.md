@@ -8,13 +8,13 @@ Au premier lancement, l'application demande l'adresse du serveur (par exemple
 `192.168.1.20:8443` ou `mac-mini.local`), l'identifiant et le mot de passe du compte créé sur le
 serveur (`ostal-server create-account`).
 
-1. L'application lit le certificat du serveur et affiche son **empreinte SHA-256**. Comparez-la à
-   celle affichée par le serveur à son lancement (ou par `ostal-server fingerprint`), puis
-   cliquez **Approuver et se connecter**. Seul ce certificat sera accepté ensuite.
+1. L'application lit le certificat du serveur et affiche son **code de vérification**.
+   Comparez-le à celui d'Ostal Server › Ordinateurs (ou de `ostal-server fingerprint`), puis
+   cliquez **Approuver et se connecter**. Seul ce serveur sera accepté ensuite.
 2. Les fois suivantes, la connexion est automatique (jeton conservé, pas le mot de passe).
    Si la session expire ou est révoquée, l'écran de connexion revient avec l'adresse remplie.
-3. Si l'empreinte change (serveur réinstallé, ou autre appareil qui se fait passer pour lui), la
-   connexion est **refusée** avec les deux empreintes affichées ; un geste explicite est nécessaire
+3. Si le code change (serveur réinstallé, ou autre appareil qui se fait passer pour lui), la
+   connexion est **refusée** avec les deux codes affichés ; un geste explicite est nécessaire
    pour approuver le nouveau certificat.
 
 Sans serveur, la phrase d'état devient « Plus de connexion à la maison », l'adresse de la barre

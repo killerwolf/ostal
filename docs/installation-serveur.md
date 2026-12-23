@@ -78,9 +78,9 @@ terminer).
 Le menu répond à « la maison va bien ? » : un titre (« La maison va bien. », « Une chose à
 regarder », « Le serveur est à l'arrêt »), une ligne par sujet (appareils, caméras et détection,
 accès à distance) et, seulement quand quelque chose ne va pas, une action (« Voir l'appareil
-injoignable… »). Viennent ensuite le sous-menu « Mode de la maison », puis « Ouvrir Ostal
-Server… », « Connecter un Mac ou un iPhone… », « Caméras… », « Réglages… » (ils ouvrent la fenêtre
-sur l'onglet correspondant) et « Quitter ». Quitter demande confirmation : les automatismes
+injoignable… »). Viennent ensuite le sous-menu « Mode de la maison », les sous-menus « Ajouter »
+et « Connecter » (« Un ordinateur… », « L'iPhone hors de la maison… »), puis « Ouvrir Ostal
+Server », « Réglages… » et « Quitter Ostal Server… ». Quitter demande confirmation : les automatismes
 s'arrêtent tant que l'application n'est pas rouverte.
 
 ### La fenêtre
