@@ -1204,6 +1204,112 @@ fn only_the_first_message_of_an_outage_waits_for_the_silent_devices() {
     }
 }
 
+fn titles(fake: &Fake, to: &str) -> Vec<String> {
+    fake.to(to).into_iter().map(|m| m.title).collect()
+}
+
+/// Une porte, puis 3 caméras avec un événement toutes les 11 min (règle et détection) : la file déborde
+/// de messages en double, aucune alerte ne se perd.
+#[test]
+fn an_older_alarm_is_not_pushed_out_by_twin_messages() {
+    let (push, fake, _dir) = rig("pleine-doubles");
+    push.subscribe(request(APPLE), "").unwrap();
+    fake.cut(&[APPLE]);
+    let titled = |t: &str| content::payload(&|s| s.to_string(), t, "x", "/app/".into(), None);
+    push.notify(Category::Rules, titled("Alarme"));
+    push.advance(minutes(1));
+    for n in 0..6 {
+        for camera in [ENTRY, BEDROOM, BEDROOM + 1] {
+            let e = passage_at(camera, n as f64 * 660.0);
+            rule_in(&push, &e, HomeMode::Absent);
+            closed_in(&push, &e, HomeMode::Absent);
+        }
+        push.advance(minutes(if n < 5 { 11 } else { 1 }));
+    }
+    assert_eq!(lock(&push.retries).len(), retry::PER_DEVICE);
+    fake.cut(&[]);
+    push.advance(minutes(1));
+    let got = titles(&fake, APPLE);
+    assert_eq!(got.len(), 19, "{got:?}");
+    assert_eq!(got[0], "Alarme");
+}
+
+/// Remis en tête après un essai raté, le message le plus complet reste ; son jumeau s'en va.
+#[test]
+fn a_full_queue_keeps_the_message_that_says_more() {
+    let (push, fake, _dir) = rig("pleine-complet");
+    push.subscribe(request(APPLE), "").unwrap();
+    fake.cut(&[APPLE]);
+    let mut cat = nth(ENTRY, 0);
+    cat.classes = vec![DetectedClass::Chat];
+    rule_in(&push, &cat, HomeMode::Absent);
+    closed_in(&push, &nth(ENTRY, 1), HomeMode::Absent);
+    push.advance(minutes(2));
+    let other = content::payload(&|s| s.to_string(), "Autre", "x", "/app/".into(), None);
+    for _ in 0..31 {
+        push.notify(Category::Rules, other.clone());
+    }
+    push.run_pending();
+    fake.cut(&[]);
+    push.advance(minutes(2));
+    let mut got = titles(&fake, APPLE);
+    assert_eq!(got.len(), 32);
+    got.retain(|t| t != "Autre");
+    assert_eq!(got, ["Personne · Entrée"]);
+}
+
+/// Un message décoché, encore en file, ne fait pas jeter son jumeau quand la file déborde.
+#[test]
+fn a_full_queue_never_keeps_an_unwanted_message_instead_of_a_wanted_one() {
+    let (push, fake, _dir) = rig("pleine-choix");
+    let v = push.subscribe(request(APPLE), "").unwrap();
+    // Le service demande d'attendre : aucun essai ne fait le tri entre-temps.
+    *fake.retry_after.lock().unwrap() = Some(Duration::from_secs(600));
+    fake.reply(&[Ok(503)]);
+    push.notify(Category::Battery, rule_message());
+    push.run_pending();
+    rule_in(&push, &nth(ENTRY, 0), HomeMode::Absent);
+    let no_rules = PushUpdateRequest {
+        categories: Some(PushCategories {
+            rules: false,
+            ..PushCategories::default()
+        }),
+        label: None,
+    };
+    push.update(&v.id, no_rules).unwrap();
+    closed_in(&push, &nth(ENTRY, 0), HomeMode::Absent);
+    for _ in 0..40 {
+        push.notify(Category::Battery, rule_message());
+    }
+    push.run_pending();
+    push.advance(minutes(11));
+    assert!(titles(&fake, APPLE).contains(&"Personne · Entrée".to_string()));
+}
+
+/// Un passage sans visage attend, un inconnu s'y ajoute, puis Anna est reconnue : sa question ne doit
+/// pas faire taire l'alerte.
+#[test]
+fn a_question_does_not_hide_a_stranger_seen_before() {
+    for (tag, first) in [("sans-visage", true), ("inconnu-seul", false)] {
+        let (push, fake, _dir) = two_phones(&format!("inconnu-{tag}"));
+        fake.cut(&[APPLE]);
+        if first {
+            ask_in(&push, &nth(ENTRY, 0), HomeMode::Absent);
+        }
+        let mut unknown = nth(ENTRY, 1);
+        unknown.faces = passage_with("1800000000-0", &[None]).faces;
+        ask_in(&push, &unknown, HomeMode::Absent);
+        let mut anna = nth(ENTRY, 2);
+        anna.faces = passage_with("1800000000-0", &[Some("anna")]).faces;
+        ask_in(&push, &anna, HomeMode::Absent);
+        fake.cut(&[]);
+        push.advance(minutes(2));
+        let got = titles(&fake, APPLE);
+        assert_eq!(got.len(), 2, "{tag} : {got:?}");
+        assert!(got.contains(&"Est-ce bien vous ? · Entrée".to_string()));
+    }
+}
+
 #[test]
 fn an_alarm_is_not_pushed_out_by_less_urgent_messages() {
     let (push, fake, _dir) = rig("coupure-pleine");

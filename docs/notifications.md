@@ -93,8 +93,8 @@ de push refuse pour l'instant (429, 5xx), **attend et repart** :
 - un message attend au plus **sa durée de vie** : 1 heure pour les règles et les détections (comptée
   depuis le dernier passage de l'événement), 24 heures pour une pile, 6 heures pour un appareil
   injoignable, 5 minutes pour une demande d'agent, 10 minutes pour un essai. **32 messages** au plus par
-  appareil : au-delà, les moins urgents (piles, appareils injoignables) sont abandonnés d'abord, puis les
-  plus anciens ;
+  appareil : au-delà, sont abandonnés d'abord ceux dont un autre message en attente dit déjà
+  l'événement, puis les moins urgents (piles, appareils injoignables), puis les plus anciens ;
 - parti avec plus d'une minute de retard, il **dit l'heure de l'événement** : « À 14:05 : … » (« Le 22/12
   à 14:05 : … » un autre jour), sauf si son texte la donne déjà ;
 - un message **devenu faux** ne part pas : l'appareil répond de nouveau, la pile a été changée, la demande

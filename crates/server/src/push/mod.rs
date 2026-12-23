@@ -1377,7 +1377,10 @@ impl Push {
             if lock(&self.shared.queue).closed {
                 return;
             }
-            if !lock(&self.retries).join(&sub.id, item.clone(), self.now().mono) {
+            let waits = lock(&self.retries).join(&sub.id, item.clone(), self.now().mono, |job| {
+                job.is_for(&sub, active.as_ref())
+            });
+            if !waits {
                 self.attempt(&sub, item.clone());
             }
         }

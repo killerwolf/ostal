@@ -87,8 +87,10 @@ impl Passage {
             && self.start - p.end < CALM_S
     }
 
-    /// Prolonge l'événement jusqu'à couvrir la durée de `p`.
+    /// Prolonge l'événement jusqu'à couvrir la durée de `p`, et retient qu'un inconnu y est passé : un
+    /// message qui ne nomme que des gens reconnus n'en tiendra pas lieu.
     pub fn extend(&mut self, p: &Passage) {
+        self.unknown |= p.unknown;
         self.start = self.start.min(p.start);
         self.end = self.end.max(p.end);
     }
