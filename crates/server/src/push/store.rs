@@ -52,6 +52,10 @@ pub struct Subscription {
     /// d'autre ne change dans le fichier).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_id: Option<String>,
+    /// La connexion qui l'a créé (voir [`super::links`]) : il vit autant qu'elle. Absent des
+    /// abonnements d'avant ce champ, jusqu'à la prochaine ouverture de l'app sur l'appareil.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<String>,
 }
 
 /// Le contenu de `push.json`.
@@ -66,6 +70,12 @@ pub struct Stored {
     /// Appareils dont un pourcentage de pile a déjà été lu : pour eux, seul le pourcentage
     /// annonce (sous 15 %) et réarme (20 % ou plus), jamais le drapeau « pile faible ».
     pub battery_percent: BTreeSet<u64>,
+    /// Jusqu'à quand un abonnement sans connexion reçoit encore (secondes Unix).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unlinked_until: Option<f64>,
+    /// Les abonnements partis : accès retiré, ou connexion fermée.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub former: Vec<super::links::Former>,
 }
 
 impl Default for Stored {
@@ -75,6 +85,8 @@ impl Default for Stored {
             subscriptions: Vec::new(),
             battery_alerted: BTreeSet::new(),
             battery_percent: BTreeSet::new(),
+            unlinked_until: None,
+            former: Vec::new(),
         }
     }
 }

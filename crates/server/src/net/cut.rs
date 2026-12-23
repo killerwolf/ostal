@@ -1,6 +1,7 @@
 //! Couper une connexion (un téléphone perdu, un ordinateur rendu) : une seule fonction pour l'app web
 //! (`DELETE /api/me/installations/{id}`) et la fenêtre d'Ostal Server. Tout ce qui vient d'elle tombe
-//! avec elle : sa session, ses raccourcis, son widget et les agents d'IA qu'elle a créés.
+//! avec elle : sa session, ses raccourcis, son widget, les agents d'IA qu'elle a créés et ses
+//! notifications.
 
 use protocol::wire::{ApiError, ErrorCode};
 
@@ -65,6 +66,8 @@ pub fn cut_connection(
         Ok(found)
     };
     if let Some(hub) = hub {
+        // Sa session est refusée : plus rien ne part déjà vers elle, ceci n'est que du ménage.
+        hub.push().drop_connection(user_id, id);
         for agent in &agents {
             hub.audit()
                 .record(Entry::new(Action::AgentRevoked, who).target(&agent.label));

@@ -258,3 +258,282 @@ fn a_subscribed_device_gets_encrypted_clean_notifications_and_can_be_revoked() {
     });
     assert_eq!(fake.sent.lock().unwrap().len(), 3);
 }
+
+// ---------------------------------------------------------------------------
+// Un abonnement vit autant que sa connexion, et un accès retiré ne revient pas tout seul
+// ---------------------------------------------------------------------------
+
+const PHONE: &str = "https://web.push.apple.com/telephone";
+const PHONE_RENEWED: &str = "https://web.push.apple.com/telephone-renouvele";
+const MAC: &str = "https://web.push.apple.com/ordinateur";
+
+async fn login_from(client: &Client, password: &str, id: &str) -> String {
+    let body = json!({
+        "username": in_process::USER, "password": password,
+        "protocol_version": PROTOCOL_VERSION,
+        "installation": {"id": id, "name": id, "kind": "browser", "device": "iphone"},
+    });
+    let r = client
+        .request(
+            "POST",
+            "/api/login",
+            None,
+            Some(body.to_string().as_bytes()),
+        )
+        .await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    r.json()["token"].as_str().unwrap().to_string()
+}
+
+/// `explicit` : la personne a touché « Autoriser » ; sinon le renvoi de l'app à son démarrage.
+async fn post(client: &Client, token: &str, endpoint: &str, explicit: bool) -> common::Resp {
+    let mut body = json!({
+        "endpoint": endpoint, "keys": {"p256dh": UA_PUBLIC, "auth": AUTH}, "label": "iPhone"
+    });
+    if explicit {
+        body["explicit"] = json!(true);
+    }
+    send(client, "POST", "/api/push/subscriptions", token, body).await
+}
+
+async fn subscriptions(client: &Client, token: &str) -> Vec<Value> {
+    client.get("/api/push", token).await.json()["subscriptions"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+/// Envoie un message à tous ; rend les adresses qui l'ont reçu, triées. Le Mac, toujours abonné, dit
+/// que le tour a commencé (un seul fil, un faux service immédiat).
+fn reached(rig: &in_process::Rig, fake: &FakeService) -> Vec<String> {
+    let before = fake.sent.lock().unwrap().len();
+    rig.hub.apply(&Event::Notification {
+        title: "Porte".into(),
+        message: "Ouverte".into(),
+        at: 0.0,
+        passage: None,
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut settled = false;
+    loop {
+        let mut got: Vec<String> = fake.sent.lock().unwrap()[before..]
+            .iter()
+            .map(|r| r.endpoint.clone())
+            .collect();
+        if got.iter().any(|e| e == MAC) {
+            if settled {
+                got.sort();
+                return got;
+            }
+            settled = true;
+            std::thread::sleep(Duration::from_millis(400));
+            continue;
+        }
+        assert!(Instant::now() < deadline, "rien n'est parti");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_subscription_ends_with_its_connection_and_comes_back_with_its_choices() {
+    let rig = rig("push-lien");
+    let fake = Arc::new(FakeService::default());
+    rig.hub.push().set_transport(fake.clone());
+    let client = Client::new(rig.server.addr, &rig.fingerprint);
+    let rt = common::runtime();
+    let (phone, mac) = rt.block_on(async {
+        let phone = login_from(&client, PASSWORD, "iphone-a-001").await;
+        let mac = login_from(&client, PASSWORD, "mac-demo-0001").await;
+        let sub = post(&client, &phone, PHONE, true).await;
+        assert_eq!(sub.status, 200, "{}", sub.text());
+        let id = sub.json()["id"].as_str().unwrap().to_string();
+        let r = send(
+            &client,
+            "PUT",
+            &format!("/api/push/subscriptions/{id}"),
+            &phone,
+            json!({"label": "Mon téléphone", "categories": {"battery": false}}),
+        )
+        .await;
+        assert_eq!(r.status, 200);
+        assert_eq!(post(&client, &mac, MAC, true).await.status, 200);
+        (phone, mac)
+    });
+    assert_eq!(reached(&rig, &fake), [MAC, PHONE]);
+
+    // Coupé depuis le Mac.
+    rt.block_on(async {
+        let r = client
+            .request(
+                "DELETE",
+                "/api/me/installations/iphone-a-001",
+                Some(&mac),
+                None,
+            )
+            .await;
+        assert_eq!(r.status, 204);
+        assert_eq!(subscriptions(&client, &mac).await.len(), 1);
+        assert_eq!(client.get("/api/push", &phone).await.status, 401);
+    });
+    assert_eq!(reached(&rig, &fake), [MAC]);
+
+    // Le même téléphone se reconnecte : l'app renvoie son abonnement, qui retrouve ses choix.
+    let phone = rt.block_on(async {
+        let phone = login_from(&client, PASSWORD, "iphone-a-001").await;
+        let back = post(&client, &phone, PHONE, false).await;
+        assert_eq!(back.status, 200, "{}", back.text());
+        assert_eq!(back.json()["categories"]["battery"], false);
+        assert_eq!(back.json()["label"], "Mon téléphone");
+        phone
+    });
+    assert_eq!(reached(&rig, &fake).len(), 2);
+
+    // Déconnexion.
+    rt.block_on(async {
+        let r = client
+            .request("POST", "/api/logout", Some(&phone), None)
+            .await;
+        assert_eq!(r.status, 204);
+        assert_eq!(subscriptions(&client, &mac).await.len(), 1);
+    });
+    assert_eq!(reached(&rig, &fake), [MAC]);
+}
+
+#[test]
+fn a_new_password_stops_the_notifications_of_every_device() {
+    let dir = common::temp_dir("push-mdp");
+    let rig = in_process::start(in_process::Setup {
+        data_dir: &dir,
+        listen: "127.0.0.1:0",
+        password: PASSWORD,
+        camera_addr: "127.0.0.1:0",
+        camera: Default::default(),
+        client_write_timeout: Duration::from_secs(10),
+    });
+    let fake = Arc::new(FakeService::default());
+    rig.hub.push().set_transport(fake.clone());
+    let client = Client::new(rig.server.addr, &rig.fingerprint);
+    let rt = common::runtime();
+    rt.block_on(async {
+        let phone = login_from(&client, PASSWORD, "iphone-a-001").await;
+        assert_eq!(post(&client, &phone, PHONE, true).await.status, 200);
+    });
+    let new = "un-nouveau-mot-de-passe-jetable";
+    let sdir = ostal_server::security::server_dir(&dir).unwrap();
+    ostal_server::security::account::set_password(&sdir, in_process::USER, new).unwrap();
+    rt.block_on(async {
+        let mac = login_from(&client, new, "mac-demo-0001").await;
+        assert_eq!(post(&client, &mac, MAC, true).await.status, 200);
+    });
+    // Avant même le ménage de chaque minute.
+    assert_eq!(reached(&rig, &fake), [MAC]);
+    rig.hub.push().sweep_links();
+    assert_eq!(rig.hub.push().status().subscriptions.len(), 1);
+}
+
+#[test]
+fn a_removed_device_does_not_subscribe_itself_again() {
+    let rig = rig("push-retire");
+    let fake = Arc::new(FakeService::default());
+    rig.hub.push().set_transport(fake.clone());
+    let client = Client::new(rig.server.addr, &rig.fingerprint);
+    common::runtime().block_on(async {
+        let phone = login_from(&client, PASSWORD, "iphone-a-001").await;
+        let mac = login_from(&client, PASSWORD, "mac-demo-0001").await;
+        let id = post(&client, &phone, PHONE, true).await.json()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let path = format!("/api/push/subscriptions/{id}");
+        send(
+            &client,
+            "PUT",
+            &path,
+            &phone,
+            json!({"categories": {"detections": false}}),
+        )
+        .await;
+        // « Retirer l'accès », depuis le Mac.
+        assert_eq!(
+            client
+                .request("DELETE", &path, Some(&mac), None)
+                .await
+                .status,
+            202
+        );
+        // L'app se rouvre sur le téléphone : même adresse, adresse renouvelée, puis après une
+        // reconnexion.
+        for endpoint in [PHONE, PHONE_RENEWED] {
+            let r = post(&client, &phone, endpoint, false).await;
+            assert_eq!((r.status, r.code().as_str()), (403, "forbidden"));
+            assert!(r.text().contains("Autoriser"), "{}", r.text());
+        }
+        let phone = login_from(&client, PASSWORD, "iphone-a-001").await;
+        assert_eq!(post(&client, &phone, PHONE, false).await.status, 403);
+        assert!(subscriptions(&client, &phone).await.is_empty());
+        // Un autre appareil n'est pas concerné.
+        assert_eq!(post(&client, &mac, MAC, false).await.status, 200);
+        // « Autoriser » le remet, sans tout recocher ; les renvois suivants passent.
+        let again = post(&client, &phone, PHONE_RENEWED, true).await;
+        assert_eq!(again.status, 200, "{}", again.text());
+        assert_eq!(again.json()["categories"]["detections"], false);
+        assert_eq!(
+            post(&client, &phone, PHONE_RENEWED, false).await.status,
+            200
+        );
+    });
+}
+
+/// Un `push.json` d'avant le lien : le téléphone reçoit toujours, puis se rattache en rouvrant l'app.
+#[test]
+fn a_subscription_from_before_the_link_keeps_working_until_the_app_links_it() {
+    let dir = common::temp_dir("push-ancien");
+    // La clé du serveur existe déjà (sinon les abonnements sont oubliés).
+    drop(ostal_server::push::Push::new(&dir, false));
+    let file = dir.join("serveur/push.json");
+    std::fs::write(
+        &file,
+        json!({"enabled": true, "subscriptions": [{
+            "id": "0123456789abcdef", "endpoint": PHONE, "p256dh": UA_PUBLIC, "auth": AUTH,
+            "label": "iPhone", "created_at": 1_700_000_000.0,
+        }], "battery_alerted": [], "battery_percent": []})
+        .to_string(),
+    )
+    .unwrap();
+    let rig = in_process::start(in_process::Setup {
+        data_dir: &dir,
+        listen: "127.0.0.1:0",
+        password: PASSWORD,
+        camera_addr: "127.0.0.1:0",
+        camera: Default::default(),
+        client_write_timeout: Duration::from_secs(10),
+    });
+    let fake = Arc::new(FakeService::default());
+    rig.hub.push().set_transport(fake.clone());
+    let client = Client::new(rig.server.addr, &rig.fingerprint);
+    let rt = common::runtime();
+    let (phone, mac) = rt.block_on(async {
+        let phone = login_from(&client, PASSWORD, "iphone-a-001").await;
+        let mac = login_from(&client, PASSWORD, "mac-demo-0001").await;
+        assert_eq!(post(&client, &mac, MAC, true).await.status, 200);
+        (phone, mac)
+    });
+    rig.hub.push().sweep_links();
+    assert_eq!(reached(&rig, &fake), [MAC, PHONE]);
+    let saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert!(saved["unlinked_until"].as_f64().unwrap() > 1_700_000_000.0);
+    rt.block_on(async {
+        let r = post(&client, &phone, PHONE, false).await;
+        assert_eq!(r.json()["id"], "0123456789abcdef", "le même abonnement");
+        let cut = client
+            .request(
+                "DELETE",
+                "/api/me/installations/iphone-a-001",
+                Some(&mac),
+                None,
+            )
+            .await;
+        assert_eq!(cut.status, 204);
+    });
+    assert_eq!(reached(&rig, &fake), [MAC]);
+}

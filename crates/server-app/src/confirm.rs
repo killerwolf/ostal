@@ -85,7 +85,7 @@ impl Confirmation {
             ),
             Confirmation::RevokeSubscription { .. } => (
                 "Retirer cet appareil ?".into(),
-                "Il ne recevra plus de notifications de la maison.".into(),
+                "Il ne recevra plus de notifications de la maison, jusqu'à ce qu'on y touche de nouveau « Autoriser » dans l'app.".into(),
                 "Retirer",
             ),
             Confirmation::AbandonImport => (
@@ -120,7 +120,7 @@ impl Confirmation {
             ),
             Confirmation::CutConnection { name } => (
                 format!("Couper la connexion « {name} » ?"),
-                "Elle se ferme tout de suite, et les raccourcis, le widget et les agents créés depuis elle cessent de marcher. Ce téléphone ou cet ordinateur devra se reconnecter avec son identifiant et son mot de passe.".into(),
+                "Elle se ferme tout de suite et ne reçoit plus de notifications ; les raccourcis, le widget et les agents créés depuis elle cessent de marcher. Ce téléphone ou cet ordinateur devra se reconnecter avec son identifiant et son mot de passe.".into(),
                 "Couper",
             ),
             Confirmation::RevokeAgent { label } => (

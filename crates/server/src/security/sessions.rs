@@ -383,6 +383,16 @@ impl SessionStore {
             .map(|s| s.connection().id)
     }
 
+    /// Les époques des sessions vivantes de cette connexion pour cette personne.
+    pub fn epochs_of(&self, user_id: &str, connection_id: &str) -> Vec<u64> {
+        let t = now();
+        self.lock()
+            .iter()
+            .filter(|s| s.is_open(t) && Self::is_connection(s, Some(user_id), connection_id))
+            .map(|s| s.epoch)
+            .collect()
+    }
+
     fn is_connection(s: &Stored, user_id: Option<&str>, connection_id: &str) -> bool {
         s.connection().id == connection_id && user_id.is_none_or(|u| u == s.user_id)
     }

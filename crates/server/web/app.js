@@ -2383,9 +2383,13 @@ function refreshSettingsRoot() {
 }
 
 async function confirmLogout() {
-  if (!await askConfirm({ title: "Se déconnecter ?", text: "Il faudra saisir de nouveau l'identifiant et le mot de passe.", action: "Se déconnecter" })) return;
-  await api.logout();
+  if (!await askConfirm({ title: "Se déconnecter ?", text: "Il faudra saisir de nouveau l'identifiant et le mot de passe. D'ici là, cet appareil ne recevra plus de notifications.", action: "Se déconnecter" })) return;
+  const done = await api.logout();
   showLogin();
+  // La maison n'a pas pu l'enregistrer : l'appareil se désabonne lui-même, pour ne plus rien recevoir.
+  if (!done && "serviceWorker" in navigator) {
+    loadRegistration().then((registration) => registration?.pushManager && push.forgetHere(registration)).catch(() => {});
+  }
 }
 
 // ---- Notifications (web push, ticket n° 17) ---------------------------------------------------------
@@ -2589,10 +2593,12 @@ function renderPush() {
       revoke.setAttribute("aria-label", `Retirer l'accès de ${s.label}`);
       revoke.disabled = pushUi.busy;
       revoke.addEventListener("click", async () => {
-        if (!await askConfirm({ title: `Retirer l'accès de « ${s.label} » ?`, text: "Il ne recevra plus de notifications.", action: "Retirer l'accès" })) return;
+        if (!await askConfirm({ title: `Retirer l'accès de « ${s.label} » ?`, text: "Il ne recevra plus de notifications, jusqu'à ce qu'on y touche de nouveau « Autoriser ».", action: "Retirer l'accès" })) return;
         pushAction(async () => {
-          await api.request("DELETE", `/api/push/subscriptions/${s.id}`);
-          if (pushUi.mine?.id === s.id) pushUi.mine = null;
+          if (pushUi.mine?.id === s.id) {
+            await push.unsubscribe(pushDeps(), s.id);
+            pushUi.mine = null;
+          } else await api.request("DELETE", `/api/push/subscriptions/${s.id}`);
         });
       });
       row.append(text, revoke);
@@ -2624,7 +2630,7 @@ async function loadConnections() {
 const THIS_DEVICE = { iphone: "Cet iPhone", ipad: "Cet iPad", android: "Ce téléphone", computer: "Cet ordinateur" };
 
 async function cutConnection(c) {
-  const text = `« ${c.name} » est déconnecté tout de suite, et les raccourcis, le widget et les agents créés depuis cette connexion cessent de marcher.`;
+  const text = `« ${c.name} » est déconnecté tout de suite et ne reçoit plus de notifications. Les raccourcis, le widget et les agents créés depuis cette connexion cessent de marcher.`;
   if (!await askConfirm({ title: `Retirer l'accès de « ${c.name} » ?`, text, action: "Retirer l'accès" })) return;
   connUi.busy = true;
   connUi.error = "";

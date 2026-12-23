@@ -23,6 +23,7 @@
 pub mod content;
 pub mod crypto;
 mod episode;
+pub mod links;
 pub mod store;
 pub mod transport;
 
@@ -42,6 +43,7 @@ use protocol::wire::{
 
 use crate::events::{now_unix, Event, MeasureKind, NodeStatus, StateKind};
 use crypto::VapidKey;
+use links::{Link, LinkFilter};
 use store::{Files, Stored, Subscription};
 use transport::{PushRequest, Transport};
 
@@ -106,6 +108,8 @@ pub enum PushError {
     NotFound,
     Disabled,
     Storage,
+    /// Une personne a retiré l'accès de cet appareil : il ne se réabonne pas tout seul.
+    Refused,
 }
 
 struct Job {
@@ -214,9 +218,9 @@ pub struct Push {
     outages: Mutex<BTreeMap<u64, Outage>>,
     /// Attente avant le nouvel essai quand la réponse ne dit pas `retry-after`.
     retry_default: Mutex<Duration>,
-    /// Le compte de cette personne est-il actif ? Les appareils d'une personne désactivée ne
-    /// reçoivent plus rien (sans filtre : tout le monde reçoit).
-    owner_active: Mutex<Option<OwnerFilter>>,
+    /// L'état d'un abonnement d'après sa personne et sa connexion (voir [`links`]). Sans filtre :
+    /// tout le monde reçoit.
+    link: Mutex<Option<LinkFilter>>,
     /// Quand chaque personne a reçu sa dernière question « Est-ce bien vous ? » : au plus une toutes
     /// les [`QUESTION_GAP`] (puis l'alerte ordinaire).
     questions: Mutex<HashMap<String, Instant>>,
@@ -224,9 +228,6 @@ pub struct Push {
     /// Ce que chaque appareil a déjà reçu pour chaque caméra.
     episodes: Mutex<episode::Episodes>,
 }
-
-/// Voir `Push::set_owner_filter`.
-pub type OwnerFilter = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 impl Push {
     /// Lit `serveur/push-vapid.json` et `serveur/push.json` (créés au besoin). En démonstration,
@@ -282,6 +283,12 @@ impl Push {
                 }
             }
         }
+        // Ceux d'avant le lien avec une connexion ont une échéance.
+        if links::set_deadline(&mut stored, now_unix()) {
+            if let Err(e) = files.save(&stored) {
+                log::warn!("notifications : {e:#}");
+            }
+        }
         let transport: Arc<dyn Transport> = if demo || cfg!(test) {
             Arc::new(transport::NullTransport)
         } else {
@@ -300,7 +307,7 @@ impl Push {
             detections: Mutex::new(Detections::default()),
             outages: Mutex::new(BTreeMap::new()),
             retry_default: Mutex::new(Duration::from_secs(2)),
-            owner_active: Mutex::new(None),
+            link: Mutex::new(None),
             questions: Mutex::new(HashMap::new()),
             question_gap: Mutex::new(QUESTION_GAP),
             episodes: Mutex::new(episode::Episodes::default()),
@@ -321,10 +328,37 @@ impl Push {
         })
     }
 
-    /// Dit si le compte d'une personne est actif : les appareils des personnes désactivées ne
+    /// Dit quels abonnements vivent encore (compte actif, connexion ouverte) : les autres ne
     /// reçoivent plus de notifications.
-    pub fn set_owner_filter(&self, filter: OwnerFilter) {
-        *lock(&self.owner_active) = Some(filter);
+    pub fn set_link_filter(&self, filter: LinkFilter) {
+        *lock(&self.link) = Some(filter);
+    }
+
+    /// Oublie les abonnements dont la connexion n'existe plus (chaque minute ; d'ici là, le filtre
+    /// les prive déjà de tout envoi).
+    pub fn sweep_links(&self) {
+        let filter = lock(&self.link).clone();
+        let now = now_unix();
+        let n = self.update_stored(|s| {
+            let until = s.unlinked_until;
+            links::retire(s, false, now, |sub| {
+                links::link_of(sub, until, now, filter.as_ref()) == Link::Dead
+            })
+        });
+        if let Ok(n @ 1..) = n {
+            log::info!("notifications : {n} abonnement(s) sans connexion oublié(s)");
+        }
+    }
+
+    /// Oublie les abonnements d'une connexion coupée ou déconnectée. `owner` : limite à une personne.
+    pub fn drop_connection(&self, owner: Option<&str>, connection_id: &str) {
+        // Un échec d'écriture est au journal : le filtre coupe déjà l'envoi, et
+        // [`Push::sweep_links`] recommence.
+        let _ = self.update_stored(|s| {
+            links::retire(s, false, now_unix(), |sub| {
+                sub.connection_id.as_deref() == Some(connection_id) && owns(owner, sub)
+            })
+        });
     }
 
     /// Remplace l'envoi (tests d'intégration : un faux service local, jamais le réseau).
@@ -416,7 +450,7 @@ impl Push {
         request: PushSubscribeRequest,
         user_agent: &str,
     ) -> Result<PushSubscriptionView, PushError> {
-        self.subscribe_inner(None, request, user_agent)
+        self.subscribe_inner(None, None, request, user_agent)
     }
 
     /// Enregistre l'abonnement d'un appareil au nom de cette personne (ou met à jour celui de la
@@ -427,12 +461,24 @@ impl Push {
         request: PushSubscribeRequest,
         user_agent: &str,
     ) -> Result<PushSubscriptionView, PushError> {
-        self.subscribe_inner(Some(owner), request, user_agent)
+        self.subscribe_inner(Some(owner), None, request, user_agent)
+    }
+
+    /// Comme [`Push::subscribe_for`], rattaché à la connexion qui le demande : il vit autant qu'elle.
+    pub fn subscribe_from(
+        &self,
+        owner: &str,
+        connection_id: &str,
+        request: PushSubscribeRequest,
+        user_agent: &str,
+    ) -> Result<PushSubscriptionView, PushError> {
+        self.subscribe_inner(Some(owner), Some(connection_id), request, user_agent)
     }
 
     fn subscribe_inner(
         &self,
         owner: Option<&str>,
+        connection_id: Option<&str>,
         request: PushSubscribeRequest,
         user_agent: &str,
     ) -> Result<PushSubscriptionView, PushError> {
@@ -466,6 +512,15 @@ impl Push {
             .take(200)
             .collect();
         self.update_stored(|s| {
+            let known = s.subscriptions.iter().any(|x| x.endpoint == endpoint);
+            if !known && s.subscriptions.len() >= PUSH_MAX_SUBSCRIPTIONS {
+                return Err(PushError::TooMany);
+            }
+            let former = match owner {
+                Some(owner) => links::admit(s, owner, connection_id, &endpoint, request.explicit)
+                    .map_err(|()| PushError::Refused)?,
+                None => None,
+            };
             if let Some(existing) = s.subscriptions.iter_mut().find(|x| x.endpoint == endpoint) {
                 existing.p256dh = crypto::b64url(&p256dh);
                 existing.auth = crypto::b64url(&auth);
@@ -485,23 +540,29 @@ impl Push {
                     }
                     existing.user_id = Some(owner.to_string());
                 }
+                if let Some(connection) = connection_id {
+                    existing.connection_id = Some(connection.to_string());
+                }
                 return Ok(view(existing));
             }
-            if s.subscriptions.len() >= PUSH_MAX_SUBSCRIPTIONS {
-                return Err(PushError::TooMany);
-            }
+            // Un appareil qui revient retrouve son nom et ses choix.
+            let (label, before) = match former {
+                Some(f) => (f.label, f.categories),
+                None => (label.clone(), PushCategories::default()),
+            };
             let sub = Subscription {
                 id: new_id(&s.subscriptions),
                 endpoint: endpoint.clone(),
                 p256dh: crypto::b64url(&p256dh),
                 auth: crypto::b64url(&auth),
-                label: label.clone(),
+                label,
                 user_agent: user_agent.clone(),
                 created_at: now_unix(),
                 last_sent_at: None,
                 last_error: None,
-                categories: request.categories.unwrap_or_default(),
+                categories: request.categories.unwrap_or(before),
                 user_id: owner.map(str::to_string),
+                connection_id: connection_id.map(str::to_string),
             };
             let v = view(&sub);
             s.subscriptions.push(sub);
@@ -550,7 +611,8 @@ impl Push {
         })?
     }
 
-    /// Révoque un abonnement (l'appareil ne reçoit plus rien).
+    /// Révoque un abonnement (l'appareil ne reçoit plus rien, et ne se réabonne pas tout seul : il
+    /// faut toucher « Autoriser »).
     pub fn remove(&self, id: &str) -> Result<(), PushError> {
         self.remove_inner(None, id)
     }
@@ -562,9 +624,8 @@ impl Push {
 
     fn remove_inner(&self, owner: Option<&str>, id: &str) -> Result<(), PushError> {
         self.update_stored(|s| {
-            let before = s.subscriptions.len();
-            s.subscriptions.retain(|x| !(x.id == id && owns(owner, x)));
-            if s.subscriptions.len() == before {
+            let n = links::retire(s, true, now_unix(), |x| x.id == id && owns(owner, x));
+            if n == 0 {
                 Err(PushError::NotFound)
             } else {
                 Ok(())
@@ -1108,7 +1169,8 @@ impl Push {
     }
 
     fn process(&self, job: &Job) {
-        let active = lock(&self.owner_active).clone();
+        let link = lock(&self.link).clone();
+        let started = now_unix();
         let targets: Vec<Subscription> = {
             let stored = lock(&self.stored);
             if !stored.enabled {
@@ -1117,11 +1179,10 @@ impl Push {
             stored
                 .subscriptions
                 .iter()
-                // Une personne désactivée ne reçoit plus rien ; un appareil sans propriétaire
+                // Personne désactivée, connexion fermée : plus rien ; un appareil sans propriétaire
                 // (aucun compte à l'époque) reçoit comme avant.
-                .filter(|s| match (&active, &s.user_id) {
-                    (Some(active), Some(owner)) => active(owner),
-                    _ => true,
+                .filter(|s| {
+                    links::link_of(s, stored.unlinked_until, started, link.as_ref()) == Link::Alive
                 })
                 .filter(|s| {
                     job.owner

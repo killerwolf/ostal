@@ -34,6 +34,7 @@ use tokio::sync::{watch, Semaphore};
 use tower::ServiceExt;
 
 use crate::hub::Hub;
+use crate::push::links::Link;
 use crate::security::account::AccountStore;
 use crate::security::limiter::LoginLimiter;
 pub use crate::security::network::ClientIp;
@@ -151,6 +152,32 @@ impl Auth {
         self.sessions.is_live(&session.id)
             && self.accounts.is_current(&session.user_id, session.epoch)
     }
+
+    /// L'état d'un abonnement aux notifications, d'après sa personne et la connexion qui l'a créé
+    /// (`None` : abonnement d'avant ce lien ; il vaut tant que le mot de passe n'a pas changé).
+    pub fn push_link(&self, user_id: &str, connection: Option<&str>) -> Link {
+        // Sans aucun compte (liste illisible ou vide), rien n'est jugé fini.
+        if !self.accounts.exists() {
+            return Link::Paused;
+        }
+        let Some(connection) = connection else {
+            return match self.accounts.user(user_id) {
+                Some(u) if u.access_epoch != 0 => Link::Dead,
+                Some(u) if u.active => Link::Alive,
+                _ => Link::Paused,
+            };
+        };
+        let open = self
+            .sessions
+            .epochs_of(user_id, connection)
+            .into_iter()
+            .any(|epoch| self.accounts.is_current(user_id, epoch));
+        if open {
+            Link::Alive
+        } else {
+            Link::Dead
+        }
+    }
 }
 
 /// Adresses Tailscale **directes** de cette machine (`https://100.x.y.z:port`, une par interface
@@ -238,13 +265,15 @@ pub fn start(
         signer: config.shortcut_signer,
         listen: addr,
     };
-    // Les appareils d'une personne désactivée ne reçoivent plus de notifications.
+    // Un téléphone coupé, déconnecté, ou d'une personne désactivée ne reçoit plus de notifications.
     {
         let auth = state.auth.clone();
         state
             .hub
             .push()
-            .set_owner_filter(Arc::new(move |user| auth.accounts.is_active(user)));
+            .set_link_filter(Arc::new(move |user, connection| {
+                auth.push_link(user, connection)
+            }));
     }
     // Le nom d'un compte, pour les notifications de visages (« Personne · Anna »).
     {
@@ -329,9 +358,14 @@ async fn sweep_agent_reads(hub: Arc<Hub>, auth: Arc<Auth>, mut shutdown: watch::
                 write(&hub, auth.agent_reads.flush_due(crate::events::now_unix())).await;
                 // Les demandes d'agent restées sans réponse : une ligne « expirée » chacune.
                 write(&hub, auth.confirmations.sweep()).await;
-                // Un mot de passe changé en ligne de commande ou depuis la fenêtre.
+                // Un mot de passe changé en ligne de commande ou depuis la fenêtre ; une
+                // connexion fermée ou expirée.
                 let hub = hub.clone();
-                let _ = tokio::task::spawn_blocking(move || hub.purge_stale_tokens()).await;
+                let _ = tokio::task::spawn_blocking(move || {
+                    hub.purge_stale_tokens();
+                    hub.push().sweep_links();
+                })
+                .await;
             }
             _ = shutdown.changed() => return,
         }

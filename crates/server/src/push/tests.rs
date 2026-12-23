@@ -340,6 +340,7 @@ fn request(endpoint: &str) -> PushSubscribeRequest {
         },
         label: "iPhone\nde test".into(),
         categories: None,
+        explicit: false,
     }
 }
 
@@ -484,7 +485,13 @@ fn messages_go_to_every_active_person_with_their_own_categories() {
     push.run_pending();
     assert_eq!(fake.count(), 3);
     // Une personne désactivée ne reçoit plus rien.
-    push.set_owner_filter(Arc::new(|user| user != "adam"));
+    push.set_link_filter(Arc::new(|user, _| {
+        if user == "adam" {
+            links::Link::Paused
+        } else {
+            links::Link::Alive
+        }
+    }));
     push.notify(Category::Battery, rule_message());
     push.run_pending();
     assert_eq!(fake.count(), 4);
@@ -545,7 +552,13 @@ fn an_agent_request_goes_to_the_devices_of_its_owner_only_and_says_nothing_of_th
     push.run_pending();
     assert_eq!(fake.count(), 1);
     push.set_enabled(true).unwrap();
-    push.set_owner_filter(Arc::new(|user| user != "adam"));
+    push.set_link_filter(Arc::new(|user, _| {
+        if user == "adam" {
+            links::Link::Paused
+        } else {
+            links::Link::Alive
+        }
+    }));
     push.notify_user("adam", Category::AgentRequests, payload);
     push.run_pending();
     assert_eq!(fake.count(), 1);

@@ -40,6 +40,10 @@ fn error(e: PushError) -> ApiErr {
             "notifications coupées sur le serveur",
         ),
         PushError::Storage => ApiError::new(ErrorCode::Internal),
+        PushError::Refused => ApiError::with_detail(
+            ErrorCode::Forbidden,
+            "l'accès de cet appareil aux notifications a été retiré : touchez « Autoriser » pour les remettre",
+        ),
     })
 }
 
@@ -88,10 +92,16 @@ async fn subscribe(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
+    // L'abonnement vit autant que la connexion qui le demande.
+    let connection = state
+        .auth
+        .sessions
+        .connection_of(&session.id)
+        .ok_or_else(|| ApiErr(ApiError::new(ErrorCode::Unauthorized)))?;
     let push = state.hub.push().clone();
     Ok(Json(
         blocking(move || {
-            push.subscribe_for(&session.user_id, request, &user_agent)
+            push.subscribe_from(&session.user_id, &connection, request, &user_agent)
                 .map_err(|e| error(e).0)
         })
         .await?,

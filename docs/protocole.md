@@ -48,7 +48,7 @@ se créent sur le serveur (`create-account` pour le premier, `user add` ensuite,
 dans Ostal Server) ; le mot de passe est haché en argon2id. Un nouveau mot de passe ou une
 désactivation coupe les sessions de ce compte, et d'elles seules. Un nouveau mot de passe coupe
 aussi, pour de bon, ses jetons de mode et de lecture et ses agents d'IA : les raccourcis, le widget
-et les agents sont à réinstaller. Les échecs sont aussi comptés
+et les agents sont à réinstaller ; les notifications reprennent quand l'appareil se reconnecte. Les échecs sont aussi comptés
 par identifiant (10 échecs, attente plafonnée à 5 min). Après 5 échecs depuis une adresse,
 la connexion de **cette adresse** est mise en attente 30 s, doublée à chaque échec (15 min au
 plus) : `too_many_attempts` (HTTP 429, `Retry-After`). Il n'y a **pas** de blocage global : une
@@ -94,11 +94,11 @@ première connexion (`protocol::discovery`, `ostal_server::announce`, `ostal_cli
 | `GET /api/version` | version du protocole et du serveur (sans jeton) |
 | `POST /api/login` | `{username, password, protocol_version, installation?}` → `{token, expires_at, …, tailnet_urls?, public_url?}` (sans jeton) |
 | `GET /api/me/installations` | les connexions ouvertes sur le compte de la personne : `{connections: [{id, name, kind, device, last_seen, via, current, unknown}]}` |
-| `DELETE /api/me/installations/{id}` | coupe une connexion de la personne (204, ou 404) : son jeton cesse de marcher, ses flux se ferment, et les raccourcis, le widget et les agents d'IA créés depuis elle sont révoqués. `500` si la coupure n'a pas pu être enregistrée : elle est refusée tout de suite mais reste dans la liste, à recommencer |
+| `DELETE /api/me/installations/{id}` | coupe une connexion de la personne (204, ou 404) : son jeton cesse de marcher, ses flux se ferment, ses notifications s'arrêtent, et les raccourcis, le widget et les agents d'IA créés depuis elle sont révoqués. `500` si la coupure n'a pas pu être enregistrée : elle est refusée tout de suite mais reste dans la liste, à recommencer |
 | `POST /mcp` | serveur MCP des agents d'IA (JSON-RPC, jeton d'agent `ostal_agent_…` en `Authorization: Bearer`, **404 tant que l'interrupteur est éteint**, 403 si `Origin`, 405 pour GET et DELETE) : voir [Agents d'IA](agents-ia.md). Hors de ce protocole `/api/` : ni session, ni jeton de mode ou de lecture n'y valent |
 | `GET /api/agents`, `POST /api/agents`, `DELETE /api/agents/{id}` | « Mes agents » : **les agents d'IA de cette personne** (`{enabled, default_days, max_days, max_devices, agents: [{id, label, scopes, devices, created, expires, expired, last_used, calls_today}], never, sensitive, can}`), en créer un (`{label, days?, scopes, devices?}` → `201 {agent, token}` : le jeton **une seule fois**, `Cache-Control: no-store`), le révoquer (`202`). **Sous une session seulement** ; le compte ne donne que les droits qu'il a lui-même ; `400` pour toute entrée refusée (droit inconnu, appareil inexistant, « jamais », 17e agent, libellé pris…), `404` pour l'agent d'une autre personne comme pour un inconnu. L'interrupteur et les listes ne se règlent pas par l'API. L'écran de création est dans Ostal Server (même validation, `agent_create`). Voir [Agents d'IA](agents-ia.md#créer-un-agent-ostal-server) |
 | `GET /api/agent-requests`, `POST /api/agent-requests/{id}/approve`, `POST /api/agent-requests/{id}/refuse` | les demandes d'un agent d'IA qui attendent **l'accord de cette personne** (`{requests: [{id, agent, text, details, rules, created, expires}]}`), puis l'autoriser ou la refuser (`202`). **Sous une session seulement** (jamais un jeton d'agent, de mode ou de lecture) ; `404` pour toute demande qui n'est pas la sienne ; `400` si elle n'est plus à valider ; `403` si le compte n'a pas le droit de faire la chose lui-même. Les textes sont fabriqués par le serveur. Voir [Agents d'IA](agents-ia.md#les-confirmations-e3) |
-| `POST /api/logout` | révoque le jeton (204) ; le WebSocket de cette session se ferme. `500` si cela n'a pas pu être enregistré |
+| `POST /api/logout` | révoque le jeton (204) ; le WebSocket de cette session se ferme et ses notifications s'arrêtent. `500` si cela n'a pas pu être enregistré |
 | `GET /api/state` | état complet (même contenu que le premier message du WebSocket). Avec un **jeton de lecture** (widget) : un état réduit, `{seq, server_time, devices, mode}` seulement, sans règles, exécutions, plan ni caméras |
 | `GET /api/ws?protocol=2` | temps réel (WebSocket) |
 | `GET /api/cameras` | les caméras, **sans adresse ni mot de passe** (voir « Caméras ») |
@@ -476,7 +476,7 @@ un abonnement inconnu ; `unavailable` pour l'essai quand les notifications sont 
 |---|---|---|
 | `GET /api/push` | | `{"enabled", "public_key", "subscriptions": […]}` (**les appareils de la personne connectée** seulement) ; `public_key` : clé VAPID (base64url) pour `pushManager.subscribe` |
 | `PUT /api/push` | `{"enabled": bool}` | comme `GET` |
-| `POST /api/push/subscriptions` | `PushSubscription.toJSON()` (`endpoint`, `keys.p256dh`, `keys.auth`) plus `label` et, facultatif, `categories` | l'abonnement ; la même adresse garde le même `id` |
+| `POST /api/push/subscriptions` | `PushSubscription.toJSON()` (`endpoint`, `keys.p256dh`, `keys.auth`) plus `label` et, facultatifs, `categories` et `explicit` (`true` : la personne vient de toucher « Autoriser ») | l'abonnement, lié à la connexion qui le demande ; la même adresse garde le même `id`. `403` (`forbidden`) si l'accès de l'appareil a été retiré et que `explicit` manque |
 | `PUT /api/push/subscriptions/{id}` | `{"categories"?, "label"?}` | l'abonnement |
 | `DELETE /api/push/subscriptions/{id}` | | `202` |
 | `POST /api/push/subscriptions/{id}/test` | | `202` (une notification d'essai part) |

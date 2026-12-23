@@ -5,7 +5,7 @@
 //! |---|---|---|
 //! | `GET /api/push` | | [`PushStatus`] (clé publique VAPID, réglage, abonnements) |
 //! | `PUT /api/push` | [`PushSettingsRequest`] | [`PushStatus`] |
-//! | `POST /api/push/subscriptions` | [`PushSubscribeRequest`] | [`PushSubscriptionView`] (même `id` pour la même adresse) |
+//! | `POST /api/push/subscriptions` | [`PushSubscribeRequest`] | [`PushSubscriptionView`] (même `id` pour la même adresse) ; `403` si l'accès de l'appareil a été retiré et que `explicit` manque |
 //! | `PUT /api/push/subscriptions/{id}` | [`PushUpdateRequest`] | [`PushSubscriptionView`] |
 //! | `DELETE /api/push/subscriptions/{id}` | | `202` ; `404` s'il n'existe pas |
 //! | `POST /api/push/subscriptions/{id}/test` | | `202` : une notification d'essai part vers cet appareil |
@@ -118,6 +118,10 @@ pub struct PushSubscribeRequest {
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub categories: Option<PushCategories>,
+    /// La personne vient de toucher « Autoriser ». Absent : un renvoi automatique, refusé (`403`) si
+    /// l'accès de cet appareil a été retiré.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub explicit: bool,
 }
 
 /// `PUT /api/push/subscriptions/{id}`.
@@ -179,6 +183,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(r.label, "iPhone");
-        assert!(r.categories.is_none());
+        assert!(r.categories.is_none() && !r.explicit);
     }
 }

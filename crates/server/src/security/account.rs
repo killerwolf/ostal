@@ -625,6 +625,11 @@ impl AccountStore {
         self.with_users(|users| users.iter().map(User::from).collect())
     }
 
+    /// Ce compte, s'il existe.
+    pub fn user(&self, user_id: &str) -> Option<User> {
+        self.with_users(|users| users.iter().find(|u| u.id == user_id).map(User::from))
+    }
+
     /// Ce compte existe-t-il et est-il actif ? (Les jetons de raccourci d'un compte désactivé
     /// cessent de marcher.)
     pub fn is_active(&self, user_id: &str) -> bool {

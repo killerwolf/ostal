@@ -80,6 +80,11 @@ Le service de push renouvelle parfois un abonnement : le service worker se réab
 et l'app web renvoie l'abonnement au serveur **à chaque démarrage** (sans rien demander). Le nom
 d'un appareil abonné n'est donné qu'à la création : un renvoi ne l'écrase pas.
 
+**Un abonnement vit autant que la connexion qui l'a créé.** Déconnexion, « Retirer l'accès » à la
+connexion depuis un autre écran, connexion expirée, nouveau mot de passe, compte désactivé : l'appareil
+ne reçoit plus rien, tout de suite, et son abonnement est oublié dans la minute. Quand le même appareil
+se reconnecte, l'app renvoie son abonnement et il retrouve son nom et ses choix.
+
 ## Ce qui sort du serveur
 
 C'est le seul passage par un service extérieur, et il est réduit au minimum :
@@ -109,6 +114,10 @@ envoyé.
   le service de push répond alors « abonnement inconnu » (404 ou 410) au prochain envoi, et le
   serveur l'oublie de lui-même.
 
+Un accès retiré **ne revient pas tout seul** : l'app renvoie son abonnement à chaque ouverture, mais le
+serveur refuse ce renvoi (403) tant que personne n'a touché **« Autoriser »** sur l'appareil, même après
+une reconnexion. Il retrouve alors les choix qu'il avait.
+
 ## Fichiers
 
 Dans `serveur/` (dossier 0700, fichiers 0600), **jamais exportés** dans une sauvegarde
@@ -119,7 +128,9 @@ Dans `serveur/` (dossier 0700, fichiers 0600), **jamais exportés** dans une sau
   à l'ancienne) : rouvrez la feuille Notifications sur chaque appareil et touchez « Activer ».
   Après l'import d'une sauvegarde sur un autre Mac, il faut aussi réabonner les appareils.
 - `push.json` : le réglage général, les abonnements (adresse, clés de l'appareil, nom, date,
-  catégories, dernier envoi) et les appareils déjà signalés pour leur pile.
+  catégories, dernier envoi, connexion qui l'a créé) et les appareils déjà signalés pour leur pile. Il
+  garde aussi les 64 derniers abonnements partis (personne, connexion, **empreinte** de l'adresse, nom,
+  catégories, accès retiré ou non), pour reconnaître un appareil qui revient.
 
 ## Limites
 
@@ -127,6 +138,11 @@ Dans `serveur/` (dossier 0700, fichiers 0600), **jamais exportés** dans une sau
 - Le Mac du serveur doit être allumé et joindre Internet (le service d'Apple) ; l'iPhone, lui, n'a
   pas besoin d'être sur le tailnet pour **recevoir** une notification, seulement pour ouvrir la
   fiche ensuite.
+- **Une connexion inutilisée 30 jours expire** (180 jours au plus en tout), et ses notifications avec elle :
+  un téléphone qui n'ouvre jamais l'app cesse de recevoir. Rouvrir l'app et se connecter les remet.
+- **Appareils abonnés avant cette règle** : ils reçoivent comme avant et se rattachent à leur connexion en
+  ouvrant l'app. Ceux qui ne l'ouvrent pas dans les 30 jours qui suivent la mise à jour, ou dont le mot de
+  passe du compte change avant, sont oubliés.
 - 20 appareils abonnés au plus. Un message trop long est coupé (80 caractères de titre, 240 de corps).
 - Si le service de push est saturé (429, 5xx), un seul nouvel essai ; ensuite le message est perdu
   (l'erreur s'affiche sur la ligne de l'appareil).
@@ -141,7 +157,8 @@ Dans `serveur/` (dossier 0700, fichiers 0600), **jamais exportés** dans une sau
 Chaque appareil abonné appartient à la personne qui l'a abonné : elle ne voit, ne règle, n'essaie et ne
 révoque que les siens (`404` pour celui d'un autre), et il reçoit selon **ses** catégories. Les messages
 de la maison (règles, détections, piles, injoignables) partent vers les appareils de **toutes** les
-personnes actives ; ceux d'une personne désactivée ne reçoivent plus rien. Un téléphone qui s'abonne
+personnes actives ; ceux d'une personne désactivée ne reçoivent plus rien (réactivée, elle se
+reconnecte et ils reprennent). Un téléphone qui s'abonne
 depuis un autre compte passe à la nouvelle personne (avec les choix par défaut). Au démarrage, les
 abonnements d'avant les comptes nominatifs sont rattachés au premier utilisateur (le champ `user_id`
 s'ajoute dans `push.json`, rien d'autre ne change). La fenêtre du serveur voit tous les appareils. Le

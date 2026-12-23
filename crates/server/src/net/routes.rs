@@ -1181,9 +1181,17 @@ async fn logout(
     Ctx(who): Ctx,
     Extension(session): Extension<SessionInfo>,
 ) -> ApiResult<StatusCode> {
-    let auth = state.auth.clone();
+    let (auth, hub) = (state.auth.clone(), state.hub.clone());
     let result = blocking(move || {
-        auth.sessions.revoke(&session.id).map_err(|e| {
+        let connection = auth.sessions.connection_of(&session.id);
+        let revoked = auth.sessions.revoke(&session.id);
+        // Ses notifications s'arrêtent avec elle (ses raccourcis, son widget et ses agents, non :
+        // c'est « Retirer l'accès » depuis un autre appareil qui les coupe).
+        if let Some(connection) = connection {
+            hub.push()
+                .drop_connection(Some(&session.user_id), &connection);
+        }
+        revoked.map_err(|e| {
             log::error!("déconnexion non enregistrée : {e:#}");
             ApiError::with_detail(
                 ErrorCode::Internal,

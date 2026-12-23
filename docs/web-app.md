@@ -420,7 +420,8 @@ Sources : `crates/server/web/` (`index.html`, `app.css`, `app.js` et ses modules
   mêmes limites d'essais, argon2). Le **mot de passe n'est jamais gardé**. Le **jeton** (révocable,
   expire côté serveur) est gardé dans le `localStorage` de l'origine de l'app, l'équivalent de
   `connexion.json` du client ; la CSP sans script en ligne en réduit l'exposition. « Se
-  déconnecter » appelle `POST /api/logout` (jeton révoqué) puis l'efface.
+  déconnecter » appelle `POST /api/logout` (jeton révoqué, notifications de l'appareil arrêtées) puis
+  l'efface ; si le serveur n'a pas pu l'enregistrer, l'app désabonne elle-même le navigateur.
 - **WebSocket d'un navigateur** : un `WebSocket` ne peut pas poser d'en-tête `Authorization`, et le
   jeton ne va jamais dans l'URL. L'app propose donc
   `Sec-WebSocket-Protocol: ostal.v1, bearer.<jeton>`. Le serveur ne lit cette entrée que sur
