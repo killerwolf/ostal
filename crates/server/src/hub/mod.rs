@@ -1600,8 +1600,16 @@ impl Hub {
                 }
             }
         }
-        for event in &events {
-            self.apply_with(event, true);
+        for event in events {
+            self.apply_with(&event, true);
+            // Le moteur des règles apprend aussi ces appareils : leur nom, et s'ils sont injoignables
+            // (#46). Pas la position : un volet RTS n'en a pas, ce n'est que le dernier ordre.
+            if matches!(
+                event,
+                Event::Node(_) | Event::NodeRemoved(_) | Event::Status { .. }
+            ) {
+                let _ = self.send(Command::ExtensionDevice(Box::new(event)));
+            }
         }
     }
 

@@ -1551,6 +1551,8 @@ pub enum EngineCommand {
     Described(Box<protocol::wire::DetectionEventView>),
     /// Les visages d'un passage sont reconnus, ou ne le seront pas, avec le nom de chacun.
     Faces(Box<protocol::wire::DetectionEventView>, Vec<String>),
+    /// La fiche ou l'état d'un appareil d'extension (volet Somfy), que le backend ne connaît pas.
+    Device(Box<Event>),
 }
 
 /// Lance le moteur dans le runtime courant.
@@ -1608,6 +1610,7 @@ pub fn spawn(
                     Some(EngineCommand::Detection(event, opening, awaiting, faces)) => engine_of().on_detection_with(&event, opening, awaiting, faces, &Clock::local()),
                     Some(EngineCommand::Faces(event, who)) => engine_of().on_faces(&event, &who, &Clock::local()),
                     Some(EngineCommand::Described(event)) => engine_of().on_described(&event, &Clock::local()),
+                    Some(EngineCommand::Device(event)) => engine_of().on_event(&event, &Clock::local()),
                     Some(EngineCommand::Test(id)) => {
                         trial = true;
                         engine_of()

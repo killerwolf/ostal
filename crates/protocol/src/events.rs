@@ -70,6 +70,10 @@ pub enum Command {
     DetectionDescribed {
         event: Box<crate::wire::DetectionEventView>,
     },
+    /// La fiche (`Node`, `NodeRemoved`) ou l'état (`Status`) d'un appareil d'**extension** (volet
+    /// Somfy) : le backend ne le connaît pas, le moteur d'automatisations en a besoin pour son nom et
+    /// pour « injoignable ».
+    ExtensionDevice(Box<Event>),
     /// Nom et icône choisis par l'utilisateur ; `None` = revenir à l'automatique.
     Customize {
         node_id: u64,

@@ -114,7 +114,7 @@ service, chez tout le monde, et l'app dit que l'enregistrement a échoué. Il en
 - **Appareil injoignable** : le décompte continue pendant un redémarrage, et la règle ne prévient
   qu'une fois par absence. Après un redémarrage, l'appareil doit rester injoignable encore 5 minutes
   (moins si la règle demande moins) avant qu'elle parte : le réseau du Mac met parfois un moment à
-  revenir.
+  revenir. Les volets Somfy comptent aussi (compte refusé).
 - **À heure fixe** : une fois par jour, même si le serveur redémarre. Un horaire manqué de **10 minutes
   au plus** (redémarrage, Mac en veille) est rattrapé, et le journal le dit ; au-delà, la règle ne part
   pas et une notification « Règle non exécutée » le signale (sauf si le mode de la maison ne convient

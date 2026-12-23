@@ -604,6 +604,9 @@ async fn run(mut commands: mpsc::UnboundedReceiver<Command>, ui: EventSink) {
                     Command::DetectionDescribed { event } => {
                         let _ = engine_tx.send(automation::EngineCommand::Described(event));
                     }
+                    Command::ExtensionDevice(event) => {
+                        let _ = engine_tx.send(automation::EngineCommand::Device(event));
+                    }
                     Command::Customize { node_id, name, icon } => {
                         if let Some(info) = infos.get_mut(&node_id) {
                             info.custom_name = name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());

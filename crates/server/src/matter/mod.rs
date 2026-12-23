@@ -695,6 +695,9 @@ async fn run(
                     Command::DetectionDescribed { event } => {
                         let _ = engine_tx.send(automation::EngineCommand::Described(event));
                     }
+                    Command::ExtensionDevice(event) => {
+                        let _ = engine_tx.send(automation::EngineCommand::Device(event));
+                    }
                     Command::Customize { node_id, name, icon } => {
                         let name = name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
                         if let Some(info) = ctx.customize(node_id, name, icon) {

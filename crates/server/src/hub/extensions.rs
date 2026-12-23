@@ -210,6 +210,7 @@ mod tests {
     use super::super::tests::{hub_with, temp};
     use super::*;
     use crate::audit::Filter;
+    use crate::events::{Command, Event};
 
     fn audit_details(hub: &Hub) -> Vec<String> {
         hub.audit()
@@ -424,7 +425,7 @@ mod tests {
     #[test]
     fn unlinking_somfy_forgets_the_account_but_keeps_the_shutter_ids() {
         let dir = temp("ext-somfy-unlink");
-        let (hub, _rx) = hub_with(&dir, 16);
+        let (hub, mut commands) = hub_with(&dir, 16);
         let who = Who::server_app();
         hub.extension_update(
             somfy::ID,
@@ -445,11 +446,30 @@ mod tests {
             .map(|e| e.id)
             .collect();
         assert_eq!(ids.len(), 2);
+        // Le moteur des règles les connaît aussi, avec leur état (#46).
+        let mut heard = |wanted: fn(&Event) -> Option<u64>| -> Vec<u64> {
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .filter_map(|c| match c {
+                    Command::ExtensionDevice(event) => wanted(&event),
+                    _ => None,
+                })
+                .collect()
+        };
+        let known = heard(|e| match e {
+            Event::Status { node_id, .. } => Some(*node_id),
+            _ => None,
+        });
+        assert!(ids.iter().all(|id| known.contains(id)), "{known:?}");
         // « Actualiser » trop tôt après la première lecture : refusé, sans appel.
         assert_eq!(hub.somfy_refresh(), Err(RefreshError::TooSoon));
 
         hub.somfy_unlink(&who).unwrap();
         assert!(!hub.extensions().is_enabled(somfy::ID));
+        let gone = heard(|e| match e {
+            Event::NodeRemoved(id) => Some(*id),
+            _ => None,
+        });
+        assert_eq!(gone, ids);
         assert!(hub
             .extensions()
             .secret(somfy::ID, somfy::PASSWORD)
