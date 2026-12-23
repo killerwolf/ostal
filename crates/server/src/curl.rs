@@ -1,5 +1,5 @@
-//! Le `curl` du système, en sous-processus : le chemin réseau commun de la box (`wifi/bbox.rs`) et
-//! des extensions (`extensions/`). Un environnement **vide** (ni proxy hérité, ni `~/.curlrc`),
+//! Le `curl` du système, en sous-processus : le chemin réseau commun de la box (`wifi/bbox.rs`), des
+//! extensions (`extensions/`) et des webhooks (`automation.rs`). Un environnement **vide** (ni proxy hérité, ni `~/.curlrc`),
 //! l'adresse et les secrets par l'entrée standard (`-K -`, jamais en argument : visibles dans `ps`),
 //! des schémas permis explicites (aussi après redirection), un délai et une taille bornés.
 
@@ -34,11 +34,59 @@ pub(crate) fn run(
     proto: &str,
     max_bytes: usize,
 ) -> Result<Reply, CurlError> {
+    let output = spawn(
+        config,
+        timeout,
+        proto,
+        &["-i", "--max-filesize", &max_bytes.to_string()],
+    )?;
+    if !output.status.success() {
+        return Err(CurlError);
+    }
+    parse_reply(&output.stdout).ok_or(CurlError)
+}
+
+/// Comme [`run`], pour qui ne veut que le statut (les webhooks) : le corps de la réponse est jeté,
+/// quelle que soit sa taille. `Err` : pourquoi il n'y a pas de réponse, sans jamais citer
+/// l'adresse (elle peut porter une clé).
+pub(crate) fn run_status(
+    config: &str,
+    timeout: Duration,
+    proto: &str,
+) -> Result<u16, &'static str> {
+    let output = spawn(
+        config,
+        timeout,
+        proto,
+        &["-o", "/dev/null", "-w", "%{http_code}"],
+    )
+    .map_err(|_| "appel impossible")?;
+    if !output.status.success() {
+        return Err(match output.status.code() {
+            Some(5 | 6) => "adresse introuvable",
+            Some(7) => "connexion refusée",
+            Some(28) => "pas de réponse à temps",
+            Some(35 | 51 | 53 | 54 | 58 | 59 | 60 | 77) => "certificat ou liaison HTTPS refusés",
+            _ => "pas de réponse exploitable",
+        });
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse()
+        .map_err(|_| "pas de réponse exploitable")
+}
+
+/// Le `curl` commun : `-q` en premier (ignore `~/.curlrc`), la configuration par l'entrée standard.
+fn spawn(
+    config: &str,
+    timeout: Duration,
+    proto: &str,
+    output: &[&str],
+) -> Result<std::process::Output, CurlError> {
     let mut child = curl_command()
         .args([
             "-q",
             "-sS",
-            "-i",
             "-m",
             &timeout.as_secs().max(1).to_string(),
             "--connect-timeout",
@@ -50,11 +98,9 @@ pub(crate) fn run(
             "-g",
             "--noproxy",
             "*",
-            "--max-filesize",
-            &max_bytes.to_string(),
-            "-K",
-            "-",
         ])
+        .args(output)
+        .args(["-K", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -67,11 +113,7 @@ pub(crate) fn run(
             return Err(CurlError);
         }
     }
-    let output = child.wait_with_output().map_err(|_| CurlError)?;
-    if !output.status.success() {
-        return Err(CurlError);
-    }
-    parse_reply(&output.stdout).ok_or(CurlError)
+    child.wait_with_output().map_err(|_| CurlError)
 }
 
 /// Une valeur entre guillemets pour un fichier de configuration de `curl`, **avec** échappement

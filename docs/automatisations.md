@@ -82,6 +82,15 @@ L'action « Appeler une URL » fait un GET, ou un POST si un corps est saisi (en
 s'il commence par `{`, en texte sinon). Seules les adresses `http://` et `https://` sont
 acceptées ; délai maximal de 10 s. Pratique pour IFTTT, ntfy, Slack, Home Assistant…
 
+**Variables dans l'adresse** : leur valeur est encodée (« Porte d'entrée » devient
+`Porte%20d%27entr%C3%A9e`), donc un espace, un accent, `&` ou `#` dans un nom ne casse plus l'appel. Ce que
+vous tapez autour ne change pas : un espace tapé dans l'adresse reste à écrire `%20`. Une variable ne
+peut donc pas fournir un morceau d'adresse avec ses `/`. Dans le corps, les valeurs partent telles quelles.
+
+L'adresse (qui porte souvent une clé) et le corps sont donnés à `curl` par son entrée standard : ils
+n'apparaissent pas dans la liste des processus du Mac. Un proxy réglé dans l'environnement ou dans
+`~/.curlrc` n'est pas employé. En cas d'échec, l'historique dit pourquoi sans citer l'adresse.
+
 **`{qui}` dans une adresse ou un corps de webhook envoie les noms des personnes vues à l'adresse que vous avez
 choisie** (un service extérieur, dont vous êtes responsable) : c'est la seule façon dont un nom quitte le Mac,
 et c'est vous qui la décidez, règle par règle. N'employez pas `{qui}` dans un webhook si vous ne voulez pas que
