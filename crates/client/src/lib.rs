@@ -10,6 +10,7 @@ pub mod faces;
 pub mod logging;
 pub mod model;
 pub mod net;
+pub mod requests;
 pub mod series;
 pub mod temperatures;
 pub mod tokens_css;

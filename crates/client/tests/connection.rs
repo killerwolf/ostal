@@ -871,3 +871,86 @@ fn back_on_the_home_network_the_client_returns_to_the_main_address() {
     client.wait_link(T, |l| matches!(l, Link::Connected { .. }));
     ostal_client::net::set_home_check_interval(Duration::from_secs(30));
 }
+
+/// Une demande d'agent d'IA, de bout en bout contre le vrai serveur de démonstration : l'agent
+/// demande, l'app la lit et l'autorise, l'agent obtient ce qu'il a demandé, pas autre chose.
+#[test]
+fn an_agent_request_is_listed_approved_and_then_passes() {
+    use ostal_client::requests;
+    use serde_json::{json, Value};
+
+    let dir = temp_dir("agent-request");
+    let server = Server::start(&dir);
+    let mut client = TestClient::new(dir.join("client/connexion.json"));
+    connect_first_time(&mut client, &server);
+
+    // Le jeton de l'agent est créé depuis la session, avec le seul droit de lire et de changer le
+    // mode ; l'interrupteur général s'allume en ligne de commande.
+    let created = client
+        .call(Request::json(
+            "POST",
+            "/api/agents",
+            &json!({"label": "Claude Code", "scopes": ["read", "mode"]}),
+        ))
+        .unwrap();
+    let token = created.json::<Value>().unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    enable_agents(&dir);
+
+    let tool = |name: &str, arguments: Value| -> Value {
+        let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                          "params": {"name": name, "arguments": arguments}});
+        mcp(&server, &token, &call)["result"]["structuredContent"].clone()
+    };
+    let wait = tool("ostal_set_mode", json!({"mode": "vacances"}));
+    assert_eq!(wait["status"], "confirmation_required", "{wait}");
+    let id = wait["confirmation_id"].as_str().unwrap().to_string();
+
+    let list = client.call(Request::get(requests::PATH)).unwrap();
+    let cards = requests::cards(&list.json::<Value>().unwrap(), 0.0);
+    assert_eq!(cards.len(), 1);
+    assert_eq!(
+        (cards[0].id.as_str(), cards[0].title().as_str()),
+        (id.as_str(), "Claude Code demande")
+    );
+    assert!(cards[0].text.contains("Vacances"), "{:?}", cards[0]);
+
+    let path = requests::decision_path(&id, true);
+    assert_eq!(client.call(Request::new("POST", path)).unwrap().status, 202);
+    let done = tool(
+        "ostal_set_mode",
+        json!({"mode": "vacances", "confirmation_id": id}),
+    );
+    assert_eq!(done["changed"], true, "{done}");
+}
+
+/// Un appel MCP : la requête est écrite à la main, l'app n'envoie pas l'en-tête de version du
+/// protocole que ce serveur exige.
+fn mcp(server: &Server, token: &str, message: &serde_json::Value) -> serde_json::Value {
+    use std::io::{Read, Write};
+    let addr = ServerAddr::parse(&server.url()).unwrap();
+    let mut stream =
+        ostal_client::net::tls::connect(&addr, &Trust::Pinned(server.fingerprint.clone()))
+            .unwrap()
+            .stream;
+    let body = message.to_string();
+    write!(
+        stream,
+        "POST /mcp HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {token}\r\n\
+         Accept: application/json\r\nContent-Type: application/json\r\n\
+         MCP-Protocol-Version: 2025-11-25\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        addr.authority(),
+        body.len(),
+    )
+    .unwrap();
+    stream.flush().unwrap();
+    let mut answer = Vec::new();
+    // Une fermeture sans `close_notify` rend une erreur après les données : elles suffisent.
+    let _ = stream.read_to_end(&mut answer);
+    let answer = String::from_utf8_lossy(&answer);
+    let (head, body) = answer.split_once("\r\n\r\n").expect("réponse HTTP");
+    assert!(head.starts_with("HTTP/1.1 200"), "{head} {body}");
+    serde_json::from_str(body).unwrap()
+}

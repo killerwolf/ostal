@@ -2,6 +2,7 @@
 //! Le pendant côté réseau, contre le vrai serveur, est dans `tests/connection.rs`.
 
 use super::*;
+use ostal_client::net::Response;
 use ostal_client::net::Store;
 use protocol::events::{BridgeLink, Capabilities, CoverMotion};
 use protocol::wire::{
@@ -2987,4 +2988,136 @@ fn a_camera_tile_is_named_for_voiceover_and_takes_the_keyboard_focus() {
     view.frame(vec![focus], |ui| cameras::show(ui, &f.app.model, &plan));
     view.frame(vec![], |ui| cameras::show(ui, &f.app.model, &plan));
     assert_eq!(view.focused(), name);
+}
+
+// ---------------------------------------------------------------------------
+// Demandes d'agents d'IA
+// ---------------------------------------------------------------------------
+
+const REQUEST: &str = "0123456789abcdef0123456789abcdef";
+
+fn answer(f: &mut Fixture, wanted: impl Fn(&Pending) -> bool, result: Result<Response, NetError>) {
+    let id = pending_of(f, wanted).expect("requête en vol");
+    f.send(Event::Reply { id, result });
+    f.app.pump_network();
+}
+
+fn ok(body: serde_json::Value) -> Result<Response, NetError> {
+    Ok(Response {
+        status: 200,
+        headers: vec![],
+        body: body.to_string().into_bytes(),
+    })
+}
+
+/// Une demande en attente, lue comme à la connexion.
+fn with_request() -> Fixture {
+    let mut f = Fixture::new();
+    f.connect(snapshot(1, vec![]));
+    let ctx = egui::Context::default();
+    f.app.maintain_requests(&ctx, Instant::now());
+    let body = serde_json::json!({"requests": [{
+        "id": REQUEST, "agent": "Claude Code", "text": "Mettre la maison en mode Vacances.",
+        "details": ["Le mode Vacances dit que la maison est vide."], "rules": ["Nuit"],
+        "created": 1.0, "expires": now_unix() + 250.0,
+    }]});
+    answer(&mut f, |p| matches!(p, Pending::AgentRequests), ok(body));
+    f
+}
+
+fn band(f: &mut Fixture, view: &mut Screen, events: Vec<egui::Event>) {
+    view.frame(events, |ui| f.app.requests_band(ui));
+}
+
+fn decisions(f: &Fixture) -> usize {
+    f.app
+        .pending
+        .values()
+        .filter(|p| matches!(p, Pending::AgentDecision { .. }))
+        .count()
+}
+
+#[test]
+fn a_request_shows_the_exact_action_and_enter_never_approves_it() {
+    let mut f = with_request();
+    let mut view = Screen::new();
+    band(&mut f, &mut view, vec![]);
+    band(&mut f, &mut view, vec![]);
+    for text in [
+        "Demande à valider",
+        "Claude Code demande",
+        "Mettre la maison en mode Vacances.",
+        "• Le mode Vacances dit que la maison est vide.",
+        "Elle ferait partir l'automatisation « Nuit ».",
+    ] {
+        assert!(view.has(text), "{text}");
+    }
+    assert_eq!(view.focused(), "", "aucun focus donné d'office");
+    band(&mut f, &mut view, vec![key(egui::Key::Enter)]);
+    assert_eq!(decisions(&f), 0);
+    // Même avec le focus sur « Autoriser », Entrée ne l'autorise pas.
+    let approve = "Autoriser la demande de Claude Code";
+    let focus = view.focus_on(approve);
+    band(&mut f, &mut view, vec![focus]);
+    band(&mut f, &mut view, vec![]);
+    assert_eq!(view.focused(), approve);
+    band(&mut f, &mut view, vec![key(egui::Key::Enter)]);
+    assert_eq!(decisions(&f), 0);
+    // Un clic (ou VoiceOver) l'autorise, une seule fois.
+    let click = view.click(approve);
+    band(&mut f, &mut view, vec![click]);
+    assert_eq!(decisions(&f), 1);
+    assert!(f.app.sent_commands.is_empty(), "rien à rejouer");
+    answer(
+        &mut f,
+        |p| matches!(p, Pending::AgentDecision { id } if id == REQUEST),
+        ok(serde_json::json!({"accepted": true})),
+    );
+    assert!(f.app.requests.cards.is_empty());
+}
+
+#[test]
+fn a_refused_decision_is_explained_and_nothing_survives_a_lost_link() {
+    let mut f = with_request();
+    let mut view = Screen::new();
+    band(&mut f, &mut view, vec![]);
+    band(&mut f, &mut view, vec![]);
+    let click = view.click("Refuser la demande de Claude Code");
+    band(&mut f, &mut view, vec![click]);
+    answer(
+        &mut f,
+        |p| matches!(p, Pending::AgentDecision { .. }),
+        Err(NetError::Api {
+            status: 400,
+            code: Some(ErrorCode::BadRequest),
+            detail: None,
+            retry_after_s: None,
+        }),
+    );
+    band(&mut f, &mut view, vec![]);
+    assert!(view.has("Cette demande n'est plus à valider."));
+    disconnect(&mut f);
+    assert!(f.app.requests.cards.is_empty());
+}
+
+#[test]
+fn an_older_server_without_the_route_is_not_asked_again() {
+    let mut f = Fixture::new();
+    f.connect(snapshot(1, vec![]));
+    let ctx = egui::Context::default();
+    let start = Instant::now();
+    f.app.maintain_requests(&ctx, start);
+    answer(
+        &mut f,
+        |p| matches!(p, Pending::AgentRequests),
+        Err(NetError::Api {
+            status: 404,
+            code: Some(ErrorCode::NotFound),
+            detail: None,
+            retry_after_s: None,
+        }),
+    );
+    f.app
+        .maintain_requests(&ctx, start + Duration::from_secs(3600));
+    assert!(pending_of(&f, |p| matches!(p, Pending::AgentRequests)).is_none());
 }

@@ -7,7 +7,7 @@ et le mode** demandent un droit à part, « occupation », éteint par défaut. 
 « commandes », permet d'**allumer ou d'éteindre des prises et des lampes** et de **commander des
 volets**, un par un ou **par pièce**, parmi les appareils que vous avez nommés. Un quatrième, « mode »,
 permet de **changer le mode de la maison** (il suppose « occupation »). **Ce qui est sensible n'est
-jamais exécuté sur la seule parole de l'agent** : une personne doit l'autoriser dans l'app web, carte « Demandes à valider » (voir
+jamais exécuté sur la seule parole de l'agent** : une personne doit l'autoriser dans l'app web ou l'app de bureau, carte « Demandes à valider » (voir
 [Les confirmations](#les-confirmations-e3)).
 
 **Les écrans** : les agents se créent, se voient et se retirent dans **Ostal Server › Réglages › Agents IA**
@@ -407,7 +407,8 @@ la personne à qui appartient l'agent et répond à l'agent :
  "expires_at": 1795525023.9, "message": "En attente de l'accord de Hamdi dans l'app Ostal (5 minutes)…"}
 ```
 
-1. **La personne** voit la carte « Demandes à valider » en tête de l'accueil de l'app web (et reçoit une
+1. **La personne** voit la carte « Demandes à valider » en tête de l'accueil de l'app web, ou sous les onglets de l'app
+   de bureau (les mêmes mots ; au clavier, Entrée n'y autorise rien) (et reçoit une
    notification, si elle en a activé la catégorie « Demandes d'un agent d'IA à valider ») : le nom de
    l'agent, **une phrase fabriquée par Ostal** (« Mettre la maison en mode Vacances (elle est en
    Absent). »), **pourquoi** une personne doit valider, les **automatisations qui partiraient** (leurs
@@ -436,7 +437,7 @@ la personne à qui appartient l'agent et répond à l'agent :
 un texte **générique** (« « Claude Code » attend votre accord dans l'app Ostal ») : il s'affiche sur
 l'écran verrouillé, où le mode demandé (« Vacances » dit que la maison est vide) n'a pas sa place. Un
 appareil abonné avant les comptes (sans propriétaire) ne reçoit rien. Sans abonnement, la carte de
-l'app web reste le seul signal.
+l'app web ou de l'app de bureau reste le seul signal.
 
 ### Ce qui demande l'accord d'une personne
 
@@ -551,7 +552,7 @@ Hors des spécifications ou à confirmer :
 - **E3 : durées et bornes** : 5 minutes fixes (les spécifications parlent d'un réglage de 1 à 15 minutes,
   que l'étape E4 **ne livre pas** : une confirmation qui dure plus longtemps laisse plus longtemps
   un ordre en attente, on ne l'allonge pas sans décision), 3 demandes vivantes et 10 nouvelles par heure par jeton,
-  128 en tout, relues toutes les 5 s par l'app web tant qu'une attend. Les demandes expirées sont
+  128 en tout, relues toutes les 5 s par l'app web et l'app de bureau tant qu'une attend. Les demandes expirées sont
   écrites au journal à la minute suivante (balayeur) ; une demande terminée reste lisible un quart
   d'heure pour `ostal_confirmation_status`.
 - **E3 : autorisation et exécution séparées** : l'autorisation ne fait rien toute seule. C'est l'agent

@@ -18,6 +18,7 @@ mod native_menu;
 mod notify;
 mod plan;
 mod player;
+mod requests;
 mod rules;
 mod sensors;
 mod shell;
@@ -117,6 +118,12 @@ struct TempCacheKey {
 enum Pending {
     /// Qui est à la maison (`GET /api/presence/people`), toutes les minutes.
     People,
+    /// Les demandes d'agents d'IA qui attendent un accord (`GET /api/agent-requests`).
+    AgentRequests,
+    /// « Autoriser » ou « Refuser » une de ces demandes.
+    AgentDecision {
+        id: String,
+    },
     History {
         node_id: u64,
     },
@@ -289,6 +296,7 @@ pub struct MatterApp {
     people_asked: Option<Instant>,
     people_pending: bool,
     people_unsupported: bool,
+    requests: requests::AgentRequests,
     /// Quel serveur est joint (adresse et empreinte), connu à `Link::Connected`.
     server: Option<String>,
     /// Le compte ouvert (identifiant), lu à `Link::Connected` : montré dans le menu Fichier.
@@ -393,6 +401,7 @@ impl MatterApp {
             people_asked: None,
             people_pending: false,
             people_unsupported: false,
+            requests: Default::default(),
             server: None,
             account: None,
             draft_server: None,
@@ -573,6 +582,7 @@ impl MatterApp {
     }
 
     /// Maison montre le Plan (et non la Liste).
+    #[cfg(test)]
     fn on_plan(&self) -> bool {
         self.view == View::Maison && self.affichage.vue == Vue::Plan && self.room_edit.is_none()
     }
@@ -1360,6 +1370,8 @@ impl MatterApp {
             self.error_retry = None;
         }
         self.test_after_save = None;
+        // Les demandes d'agents sont celles de cette liaison.
+        self.requests = Default::default();
         // Une vérification ou une confirmation d'import ne vaut que pour le serveur qui l'a
         // faite : on les abandonne. Seul « import accepté » reste, il n'engage plus rien.
         if !matches!(self.data_dialog, Some(DataDialog::ImportStarted)) {
@@ -1614,10 +1626,15 @@ impl MatterApp {
             }
             return;
         }
+        if matches!(pending, Pending::AgentRequests) {
+            self.on_requests(result);
+            return;
+        }
         self.data_epoch += 1;
         match pending {
-            // Traité plus haut : cette lecture périodique n'invalide aucun cache de données.
-            Pending::People => {}
+            // Traités plus haut : ces lectures périodiques n'invalident aucun cache de données.
+            Pending::People | Pending::AgentRequests => {}
+            Pending::AgentDecision { id } => self.on_decision(id, result),
             Pending::History { node_id } => {
                 let Some(entry) = self.series.get_mut(&node_id) else {
                     return;
@@ -3174,6 +3191,7 @@ impl eframe::App for MatterApp {
             return;
         }
 
+        self.requests_band(ui);
         self.add_window(&ui.ctx().clone());
         if let Some(filter) = &self.open_camera_on_arrival {
             if let Some(c) = self
@@ -3287,6 +3305,7 @@ impl MatterApp {
         self.maintain_series();
         self.maintain_temperatures();
         self.maintain_people(now);
+        self.maintain_requests(ctx, now);
     }
 
     /// Relit qui est à la maison : à la connexion, toutes les minutes, et dès que le mode change.

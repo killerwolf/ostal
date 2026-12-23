@@ -135,6 +135,12 @@ composants.
   « Annuler » ou « Rester », même si le bouton destructif a le focus (Espace l'active, exprès).
 - **« Voir l'appareil »** (phrase d'état) : grisé, avec « Terminez d'abord la modification » au
   survol, tant que le plan ou l'ordre des pièces est en cours de modification.
+- **Demandes à valider** (app de bureau, `requests_band`) : sous les onglets, visible de toutes
+  les vues tant que la liaison est là ; trait `warn`, une section par demande : « {agent}
+  demande », le temps restant, la phrase exacte de l'action, les motifs, les automatisations qui
+  partiraient, « Autoriser » (`primary_button`) et « Refuser ». Ni bouton par défaut, ni raccourci,
+  ni focus d'office ; Entrée n'autorise pas, même avec le focus sur « Autoriser » (Espace, exprès).
+  Au-delà de 260 px, les cartes défilent.
 - **Écran de connexion de l'app de bureau** : tant que rien n'est tapé, le serveur trouvé sur le
   réseau est proposé seul (« Ostal Server trouvé »). Dès la première frappe dans une adresse, les
   champs restent et le serveur trouvé est proposé à côté (« Utiliser ce serveur »). Recherche
