@@ -460,6 +460,7 @@ impl ConnectScreen {
                 let field = ui.add_enabled(
                     !busy,
                     egui::TextEdit::singleline(&mut self.url)
+                        .id(egui::Id::unique("connect-server"))
                         .hint_text("192.168.1.20:8443, mac-mini.local ou https://maison.exemple.fr")
                         .desired_width(full),
                 );
@@ -483,6 +484,7 @@ impl ConnectScreen {
                 let field = ui.add_enabled(
                     !busy,
                     egui::TextEdit::singleline(&mut self.remote)
+                        .id(egui::Id::unique("connect-remote"))
                         .hint_text(
                             "https://maison.exemple.fr, mac-mini.exemple.ts.net ou 100.x.y.z",
                         )
@@ -510,7 +512,9 @@ impl ConnectScreen {
         label(ui, "Identifiant");
         ui.add_enabled(
             !busy,
-            egui::TextEdit::singleline(&mut self.username).desired_width(full),
+            egui::TextEdit::singleline(&mut self.username)
+                .id(egui::Id::unique("connect-username"))
+                .desired_width(full),
         );
         ui.add_space(theme::tokens().space.sm);
 
@@ -521,6 +525,7 @@ impl ConnectScreen {
                 ui.add_enabled(
                     !busy,
                     egui::TextEdit::singleline(&mut self.password)
+                        .id(egui::Id::unique("connect-password"))
                         .password(true)
                         .desired_width(full),
                 )
@@ -946,6 +951,35 @@ mod tests {
         draw(&mut view, &mut screen, vec![use_it]);
         draw(&mut view, &mut screen, vec![]);
         assert_eq!(screen.url, "https://192.0.2.7:8443");
+    }
+
+    #[test]
+    fn typing_keeps_the_focus_when_the_search_ends_or_finds_more() {
+        let second = Found {
+            name: "Autre Mac".into(),
+            ..found_server()
+        };
+        for after in [(Vec::new(), false), (vec![found_server(), second], true)] {
+            let (mut view, mut screen) = (Screen::new(), ConnectScreen::new());
+            draw(&mut view, &mut screen, vec![]);
+            let address = view.fields()[0];
+            let focus = view.action(Action::Focus, address);
+            draw(&mut view, &mut screen, vec![focus]);
+            draw(
+                &mut view,
+                &mut screen,
+                vec![egui::Event::Text("autre".into())],
+            );
+            screen.injected = after;
+            draw(&mut view, &mut screen, vec![]);
+            draw(&mut view, &mut screen, vec![]);
+            draw(
+                &mut view,
+                &mut screen,
+                vec![egui::Event::Text(".local".into())],
+            );
+            assert_eq!(screen.url, "autre.local");
+        }
     }
 
     #[test]
