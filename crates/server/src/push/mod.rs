@@ -62,9 +62,11 @@ pub const BATTERY_REARM: f64 = 20.0;
 const RECENT_S: f64 = 600.0;
 /// Un appareil injoignable depuis plus longtemps est signalé (une fois par panne).
 pub const UNREACHABLE_AFTER: Duration = Duration::from_secs(10 * 60);
-/// Des appareils tombés à moins de ce délai l'un de l'autre font un seul message. Une panne isolée
-/// n'attend pas ; dans une panne commune, la première attend au plus ce délai (et un tour du fil).
-const OUTAGE_GROUP: Duration = Duration::from_secs(90);
+/// Quand une panne s'annonce, celles qui durent déjà depuis ce délai partent dans le même message. Une
+/// coupure commune ne se voit pas partout en même temps : un appareil branché se tait jusqu'à 5 minutes
+/// avant d'être dit injoignable. Au bout de 10 minutes pour le premier, les autres le sont donc depuis 5
+/// minutes environ. Rien n'est retardé.
+const OUTAGE_JOIN: Duration = Duration::from_secs(4 * 60);
 /// Le fil vérifie les pannes à ce rythme.
 const TICK: Duration = Duration::from_secs(30);
 /// Nouvel essai du message « Ouvrez Ostal… » après un envoi raté.
@@ -1513,23 +1515,19 @@ impl Push {
         }
     }
 
-    /// Annonce les pannes plus longues que `after`, une fois chacune. Celles qui ont commencé presque
-    /// en même temps ([`OUTAGE_GROUP`]) partent dans un seul message.
+    /// Annonce les pannes plus longues que `after`, une fois chacune, dans un seul message avec celles
+    /// qui durent depuis [`OUTAGE_JOIN`].
     pub(crate) fn check_outages(self: &Arc<Self>, now: Instant, after: Duration) {
         self.sync_cameras(now);
         let down: Vec<Down> = {
             let mut outages = lock(&self.outages);
-            let waiting = || outages.values().filter(|o| !o.alerted).map(|o| o.since);
-            let Some(first) = waiting().min() else {
-                return;
-            };
-            let last = waiting().filter(|t| *t <= first + OUTAGE_GROUP).max();
-            if last.is_none_or(|last| now.duration_since(last) < after) {
+            let lasts = |o: &Outage, time| !o.alerted && now.duration_since(o.since) >= time;
+            if !outages.values().any(|o| lasts(o, after)) {
                 return;
             }
             outages
                 .iter_mut()
-                .filter(|(_, o)| !o.alerted && now.duration_since(o.since) >= after)
+                .filter(|(_, o)| lasts(o, OUTAGE_JOIN.min(after)))
                 .map(|(what, o)| {
                     o.alerted = true;
                     Down {

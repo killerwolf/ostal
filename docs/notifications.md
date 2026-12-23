@@ -66,11 +66,12 @@ Chaque appareil choisit ses catégories (toutes cochées au départ) :
   maison en Présent », « Ce n'est pas moi ») : **la notification ne porte aucun jeton et rien ne change sans
   un appui** dans une session connectée, avec les droits habituels. Le texte ne dit pas le mode de la maison
   (écran verrouillé).
-- **Panne commune** (box, routeur Thread, disjoncteur) : les appareils et caméras tombés à moins de
-  **90 secondes** l'un de l'autre font un seul message, qui les compte et en nomme quatre au plus, caméras
-  d'abord. Une panne isolée n'attend pas ; dans une panne commune, la première attend les autres 2 minutes au
-  plus. Le texte est refait au moment d'envoyer : ce qui répond de nouveau n'y est plus. Des appareils tombés
-  plus tard font un autre message.
+- **Panne commune** (box, routeur Thread, disjoncteur) : quand un appareil atteint les 10 minutes, le même
+  message annonce aussi les appareils et caméras qui ne répondent plus depuis **4 minutes** ou plus (une coupure
+  commune n'est vue qu'au bout de 5 minutes par certains appareils branchés). Il les compte et en nomme quatre
+  au plus, caméras d'abord ; rien n'est retardé. Le texte est refait au moment d'envoyer : ce qui répond de
+  nouveau n'y est plus. Les capteurs à pile, dont le silence se voit jusqu'à 15 minutes après la coupure,
+  peuvent faire un ou deux messages de plus.
 - **Caméra injoignable** : seulement si elle doit surveiller, c'est-à-dire en **Surveillance** dans le mode du
   moment avec au moins une chose à détecter. Rien pour une caméra éteinte ou en simple diffusion, ni avant son
   premier essai au démarrage du serveur. Les 10 minutes comptent à partir du moment où elle devrait surveiller

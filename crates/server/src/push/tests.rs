@@ -1966,33 +1966,38 @@ fn later() -> Instant {
     Instant::now() + minutes(60)
 }
 
+/// Le routeur s'arrête : chaque appareil n'est vu injoignable qu'à la fin de son propre silence.
 #[test]
 fn a_common_outage_makes_one_message() {
     let (push, fake, _dir) = rig("panne-commune");
     push.subscribe(request(APPLE), "").unwrap();
     let now = later();
     for n in 0..6 {
-        fell(&push, n, &format!("Prise {n}"), now, 540 + 12 * n);
+        fell(&push, n, &format!("Prise {n}"), now, 570 - 60 * n);
     }
-    let at = |s| now + Duration::from_secs(s);
-    for s in (0..=120).step_by(30) {
-        push.check_outages(at(s), UNREACHABLE_AFTER);
+    let tick = |s| {
+        push.check_outages(now + Duration::from_secs(s), UNREACHABLE_AFTER);
         push.run_pending();
-        // La première est à 10 minutes dès le début, la dernière une minute après.
-        assert_eq!(fake.count(), usize::from(s >= 60), "{s} s");
-    }
+        fake.count()
+    };
+    assert_eq!(tick(0), 0, "pas avant 10 minutes");
+    assert_eq!(tick(30), 1);
     let got = fake.last();
     assert_eq!(got.title, "Appareils injoignables");
     assert_eq!(
         got.body,
         "6 appareils ne répondent plus : Prise 0, Prise 1, Prise 2, Prise 3 et 2 autres."
     );
-    // Un septième, plus tard : seul.
-    fell(&push, 9, "Lampe", now, 0);
-    push.check_outages(at(600), UNREACHABLE_AFTER);
-    push.run_pending();
-    assert_eq!(fake.count(), 2);
-    assert_eq!(fake.last().body, "Lampe ne répond plus depuis 10 minutes.");
+    for s in (60..=600).step_by(30) {
+        assert_eq!(tick(s), 1, "déjà dit");
+    }
+    // Un capteur à pile, vu bien plus tard : seul.
+    fell(&push, 9, "Capteur", now, 0);
+    assert_eq!(tick(600), 2);
+    assert_eq!(
+        fake.last().body,
+        "Capteur ne répond plus depuis 10 minutes."
+    );
 }
 
 #[test]
@@ -2000,38 +2005,34 @@ fn an_isolated_outage_is_not_held_and_a_returned_device_is_not_named() {
     let (push, fake, _dir) = rig("panne-isolee");
     push.subscribe(request(APPLE), "").unwrap();
     let now = later();
-    // Une autre panne, trois minutes plus tard, ne retient pas la première.
+    // Une panne toute récente n'est pas du même message, et ne le retient pas.
     fell(&push, 1, "Four", now, 600);
-    fell(&push, 2, "Lampe", now, 420);
+    fell(&push, 2, "Lampe", now, 180);
     push.check_outages(now, UNREACHABLE_AFTER);
     push.run_pending();
     assert_eq!(fake.count(), 1);
     assert_eq!(fake.last().body, "Four ne répond plus depuis 10 minutes.");
-    // Deux pannes proches ; l'une finit pendant que l'autre l'attend.
-    let now = now + minutes(30);
     push.observe(&node_back(2), None, true);
+    // Trois pannes en file ; une finit avant l'envoi.
     fell(&push, 3, "Volet", now, 600);
     fell(&push, 4, "Radiateur", now, 540);
+    fell(&push, 5, "Prise", now, 300);
     push.check_outages(now, UNREACHABLE_AFTER);
-    push.run_pending();
-    assert_eq!(fake.count(), 1, "l'autre arrive dans une minute");
     push.observe(&node_back(4), None, true);
-    push.check_outages(now + Duration::from_secs(30), UNREACHABLE_AFTER);
-    // En file : tout le monde revient avant l'envoi.
-    push.observe(&node_back(3), None, true);
-    push.run_pending();
-    assert_eq!(fake.count(), 1);
-    // Jamais plus de 90 s d'attente, même si les pannes s'enchaînent.
-    for n in 0..5 {
-        fell(&push, 10 + n, &format!("Prise {n}"), now, 600 - 60 * n);
-    }
-    push.check_outages(now + Duration::from_secs(90), UNREACHABLE_AFTER);
     push.run_pending();
     assert_eq!(fake.count(), 2);
     assert_eq!(
         fake.last().body,
-        "2 appareils ne répondent plus : Prise 0, Prise 1."
+        "2 appareils ne répondent plus : Volet, Prise."
     );
+    // Tous reviennent avant l'envoi : rien.
+    fell(&push, 6, "Store", now, 600);
+    fell(&push, 7, "Lampadaire", now, 400);
+    push.check_outages(now, UNREACHABLE_AFTER);
+    push.observe(&node_back(6), None, true);
+    push.observe(&node_back(7), None, true);
+    push.run_pending();
+    assert_eq!(fake.count(), 2);
 }
 
 type Cameras = Arc<Mutex<Vec<CameraWatch>>>;
