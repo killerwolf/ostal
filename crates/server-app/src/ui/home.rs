@@ -83,9 +83,15 @@ impl App {
     /// Le serveur est à l'arrêt : un seul titre quelle que soit la cause, la cause en une phrase,
     /// des étapes numérotées et « Réessayer maintenant ».
     fn stopped_page(&mut self, ui: &mut egui::Ui, st: &State) {
-        let (cause, advice, commands, retry) = match &st.phase {
-            Phase::Blocked(b) => (b.short(), b.advice().to_string(), b.commands(), true),
-            Phase::Problem(f) => (f.cause.as_str(), f.advice.to_string(), Vec::new(), f.retry),
+        let (cause, advice, commands, retry, auto) = match &st.phase {
+            Phase::Blocked(b) => (b.short(), b.advice().to_string(), b.commands(), true, false),
+            Phase::Problem(f) => (
+                f.cause.as_str(),
+                f.advice.to_string(),
+                Vec::new(),
+                f.retry,
+                f.auto,
+            ),
             _ => return,
         };
         let clicked = widgets::page_header(
@@ -126,7 +132,9 @@ impl App {
                 }
             });
             widgets::step(ui, 2, StepState::Todo, |ui| {
-                ui.label(if retry {
+                ui.label(if auto {
+                    "Attendez : Ostal Server réessaie tout seul. « Réessayer maintenant » évite d'attendre."
+                } else if retry {
                     "Réessayez : Ostal Server démarre sans fermer cette fenêtre."
                 } else {
                     "Quittez Ostal Server, suivez ce conseil, puis rouvrez-le."

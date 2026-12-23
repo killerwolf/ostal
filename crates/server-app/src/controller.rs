@@ -270,6 +270,8 @@ pub fn spawn(config: Config, first_lock: (LockOutcome, Option<DataLock>)) -> Han
         exited: exited.clone(),
         last_desktop_check: Instant::now(),
         desktop_verdicts: startup::VerdictCache::default(),
+        retry_at: None,
+        retries: 0,
     };
     std::thread::Builder::new()
         .name("chef-orchestre".into())
@@ -291,6 +293,20 @@ struct Controller {
     last_desktop_check: Instant,
     /// Verdicts par (processus, heure de lancement) : un processus jugé sain n'est pas réévalué.
     desktop_verdicts: startup::VerdictCache,
+    /// Prochain essai automatique après un port pris, et nombre d'essais déjà programmés.
+    retry_at: Option<Instant>,
+    retries: u32,
+}
+
+/// L'attente avant le n-ième essai automatique : 5 s, doublée à chaque fois, 60 s au plus.
+fn retry_delay(n: u32) -> Duration {
+    Duration::from_secs((5 << n.saturating_sub(1).min(4)).min(60))
+}
+
+/// Le port d'écoute se prend-il ? Essayé avant `Server::start`, qui lance Matter et les
+/// notifications avant d'ouvrir le réseau : un port pris ne doit rien démarrer.
+fn port_free(listen: SocketAddr) -> std::io::Result<()> {
+    std::net::TcpListener::bind(listen).map(drop)
 }
 
 /// Pendant que le serveur tourne, l'ancienne application de bureau est recherchée toutes les 30 s.
@@ -335,8 +351,14 @@ impl Controller {
         !self.cfg.demo && std::env::var_os(agent::SUPERVISED_ENV).is_some()
     }
 
+    fn plan_retry(&mut self) {
+        self.retries = self.retries.saturating_add(1);
+        self.retry_at = Some(Instant::now() + retry_delay(self.retries));
+    }
+
     /// Une passe de démarrage : verrou, gardes, puis serveur si tout est en ordre.
     fn boot(&mut self) {
+        self.retry_at = None;
         self.set(|s| {
             s.phase = Phase::Starting;
             s.setup = None;
@@ -446,6 +468,16 @@ impl Controller {
             let password = ensure_demo_account(&data_dir);
             self.set(|s| s.demo_password = password);
         }
+        let port = self.cfg.listen.port();
+        if let Err(e) = port_free(self.cfg.listen) {
+            if e.kind() == std::io::ErrorKind::AddrInUse {
+                log::error!("démarrage impossible : le port {port} est pris ({e})");
+                self.plan_retry();
+                let failure = Failure::start(&e.into(), port).waiting();
+                self.set_phase(Phase::Problem(failure));
+                return;
+            }
+        }
         let config = ServerConfig::new(data_dir, self.cfg.listen, self.cfg.demo);
         match Server::start(config) {
             Ok(server) => {
@@ -465,10 +497,10 @@ impl Controller {
                     s.auth = Some(AuthHandle(server.auth().clone()));
                 });
                 self.server = Some(server);
+                self.retries = 0;
             }
             Err(e) => {
                 log::error!("démarrage impossible : {e:#}");
-                let port = self.cfg.listen.port();
                 self.set_phase(Phase::Problem(Failure::start(&e, port)));
             }
         }
@@ -578,6 +610,12 @@ impl Controller {
                         self.set_phase(Phase::Blocked(Blocker::DesktopV02));
                     }
                 }
+            } else if self.retry_at.is_some_and(|at| Instant::now() >= at) {
+                // Le verrou d'instance reste tenu : pas de second serveur possible.
+                if port_free(self.cfg.listen).is_ok() {
+                    return Next::Reboot;
+                }
+                self.plan_retry();
             } else if matches!(phase, Phase::Blocked(_))
                 && last_retry.elapsed() >= Duration::from_secs(10)
             {
@@ -631,7 +669,10 @@ impl Controller {
         match cmd {
             Cmd::Quit => self.finish_and_exit(0),
             // Un `Retry` tardif ne relance jamais `Server::start` sur un serveur qui tourne.
-            Cmd::Retry if retry_allowed(self.server.is_some()) => return Some(Next::Reboot),
+            Cmd::Retry if retry_allowed(self.server.is_some()) => {
+                self.retries = 0;
+                return Some(Next::Reboot);
+            }
             Cmd::Import {
                 file,
                 replace_identity,
@@ -829,6 +870,15 @@ mod tests {
     fn late_retry_never_restarts_a_running_server() {
         assert!(!retry_allowed(true));
         assert!(retry_allowed(false));
+    }
+
+    #[test]
+    fn automatic_retries_are_spaced_and_capped() {
+        let secs: Vec<u64> = [1, 2, 3, 4, 5, 6, u32::MAX]
+            .iter()
+            .map(|n| retry_delay(*n).as_secs())
+            .collect();
+        assert_eq!(secs, [5, 10, 20, 40, 60, 60, 60]);
     }
 
     #[test]

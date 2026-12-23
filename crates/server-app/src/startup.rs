@@ -285,6 +285,8 @@ pub struct Failure {
     pub advice: &'static str,
     /// `true` : « Réessayer maintenant ». `false` : il faut quitter Ostal Server avant d'agir.
     pub retry: bool,
+    /// Ostal Server réessaie aussi tout seul (cause passagère : le port pris).
+    pub auto: bool,
 }
 
 const DISK_FULL: &str = "Libérez de la place sur le disque de ce Mac.";
@@ -297,6 +299,7 @@ impl Failure {
             menu: menu.into(),
             advice,
             retry,
+            auto: false,
         }
     }
 
@@ -322,6 +325,13 @@ impl Failure {
                 true,
             ),
         }
+    }
+
+    /// La même panne, qu'Ostal Server va réessayer tout seul.
+    pub fn waiting(mut self) -> Failure {
+        self.auto = true;
+        self.advice = "Fermez le programme qui utilise ce port. Ostal Server réessaie tout seul, de moins en moins souvent (une fois par minute au plus).";
+        self
     }
 
     /// Le dossier de données n'a pas pu être préparé ni verrouillé.

@@ -1,4 +1,4 @@
-//! Port déjà pris : l'application le dit, et propose de réessayer. Un seul test : le dossier de
+//! Port déjà pris : l'application le dit, et réessaie toute seule une fois le port libéré. Un seul test : le dossier de
 //! données est un réglage du processus entier.
 
 use std::net::TcpListener;
@@ -50,6 +50,17 @@ fn a_taken_port_is_the_cause_shown() {
             listen.port()
         )
     );
-    assert!(failure.retry);
+    assert!(failure.retry && failure.auto);
+    // Port libéré : le serveur démarre sans qu'on demande rien.
+    drop(taken);
+    let deadline = Instant::now() + Duration::from_secs(40);
+    while handle.snapshot().phase != Phase::Running {
+        assert!(
+            Instant::now() < deadline,
+            "essai automatique : {:?}",
+            handle.snapshot().phase
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
     let _ = std::fs::remove_dir_all(&base);
 }
