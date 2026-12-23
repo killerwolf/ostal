@@ -85,7 +85,8 @@ acceptées ; délai maximal de 10 s. Pratique pour IFTTT, ntfy, Slack, Home Assi
 **Variables dans l'adresse** : leur valeur est encodée (« Porte d'entrée » devient
 `Porte%20d%27entr%C3%A9e`), donc un espace, un accent, `&` ou `#` dans un nom ne casse plus l'appel. Ce que
 vous tapez autour ne change pas : un espace tapé dans l'adresse reste à écrire `%20`. Une variable ne
-peut donc pas fournir un morceau d'adresse avec ses `/`. Dans le corps, les valeurs partent telles quelles.
+peut donc pas fournir un morceau d'adresse avec ses `/`. Dans le corps, les valeurs partent telles quelles,
+caractères de contrôle compris ; seul un caractère nul est refusé, à l'enregistrement de la règle.
 
 L'adresse (qui porte souvent une clé) et le corps sont donnés à `curl` par son entrée standard : ils
 n'apparaissent pas dans la liste des processus du Mac. Un proxy réglé dans l'environnement ou dans

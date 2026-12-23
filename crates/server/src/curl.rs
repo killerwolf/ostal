@@ -121,6 +121,16 @@ fn spawn(
 /// formulaire. `None` : caractère de contrôle (hors tabulation, saut de ligne et retour chariot,
 /// qui s'écrivent `\t`, `\n`, `\r`), jamais envoyé à `curl`.
 pub(crate) fn quote(value: &str) -> Option<String> {
+    quoted(value, false)
+}
+
+/// Comme [`quote`], pour un corps : un caractère de contrôle (un texte collé, un nom reçu) y est
+/// permis, et part tel quel. Seul le caractère nul est refusé : `curl` y couperait le corps.
+fn quote_body(value: &str) -> Option<String> {
+    quoted(value, true)
+}
+
+fn quoted(value: &str, controls: bool) -> Option<String> {
     let mut out = String::with_capacity(value.len() + 2);
     out.push('"');
     for c in value.chars() {
@@ -130,7 +140,7 @@ pub(crate) fn quote(value: &str) -> Option<String> {
             '\t' => out.push_str("\\t"),
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
-            c if c.is_control() => return None,
+            c if c.is_control() && (c == '\0' || !controls) => return None,
             c => out.push(c),
         }
     }
@@ -149,7 +159,7 @@ pub(crate) struct Call<'a> {
 }
 
 impl Call<'_> {
-    /// La configuration `-K` de l'appel. `None` : une valeur refusée par [`quote`].
+    /// La configuration `-K` de l'appel. `None` : une valeur refusée par [`quote`] ou [`quote_body`].
     pub(crate) fn config(&self) -> Option<String> {
         let mut text = format!("url = {}\n", quote(self.url)?);
         text.push_str(&format!("request = {}\n", quote(self.method)?));
@@ -158,7 +168,7 @@ impl Call<'_> {
         }
         text.push_str("header = \"Expect:\"\n");
         if let Some(body) = self.body {
-            text.push_str(&format!("data-raw = {}\n", quote(body)?));
+            text.push_str(&format!("data-raw = {}\n", quote_body(body)?));
         }
         Some(text)
     }

@@ -1041,7 +1041,7 @@ impl Hub {
     }
 
     /// Oublie les jetons périmés par un nouveau mot de passe (déjà refusés) et les liens de
-    /// raccourcis de ces personnes. Chaque minute, et tout de suite depuis la fenêtre du serveur.
+    /// raccourcis de ces personnes. Le serveur l'appelle chaque minute, et à ce moment seulement.
     pub fn purge_stale_tokens(&self) {
         for user in self.tokens.purge_stale() {
             self.shortcut_downloads.clear(&user);

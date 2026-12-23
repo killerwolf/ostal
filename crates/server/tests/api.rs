@@ -670,6 +670,51 @@ fn a_webhook_encodes_the_values_of_its_address_and_stays_out_of_the_process_list
     assert!(!ps.contains("FIN-DU-CORPS"), "corps visible");
 }
 
+/// Un corps avec un caractère de contrôle (texte collé) part tel quel ; un caractère nul, que `curl` ne
+/// sait pas envoyer, est refusé à l'enregistrement plutôt qu'à chaque appel.
+#[test]
+fn a_webhook_body_with_control_characters_is_sent_or_refused_when_saved() {
+    let dir = temp_dir("webhook-controle");
+    let server = Server::start(&dir);
+    let client = server.client();
+    let (port, receiver) = webhook_receiver();
+    let body = "a\u{1}b\u{1b}[0m\u{7f}\u{85}\tc\r\nFIN-DU-CORPS";
+    runtime().block_on(async {
+        let token = client.login().await;
+        let mut rules = client.get("/api/rules", &token).await.json();
+        let id = rules["rules"][0]["id"].as_str().unwrap().to_string();
+        rules["rules"][0]["enabled"] = json!(true);
+        let mut with_body = |body: &str| {
+            rules["rules"][0]["actions"] = json!([{
+                "type": "Webhook", "url": format!("http://127.0.0.1:{port}/"), "body": body,
+            }]);
+            rules.clone()
+        };
+        let r = client
+            .send_json("PUT", "/api/rules", &token, &with_body("a\u{0}b"))
+            .await;
+        assert_eq!(r.status, 400, "{}", r.text());
+        assert!(r.text().contains("caractère nul"), "{}", r.text());
+        let r = client
+            .send_json("PUT", "/api/rules", &token, &with_body(body))
+            .await;
+        assert_eq!(r.status, 200, "{}", r.text());
+        let r = client
+            .request("POST", &format!("/api/rules/{id}/test"), Some(&token), None)
+            .await;
+        assert_eq!(r.status, 202, "{}", r.text());
+        for _ in 0..200 {
+            if receiver.is_finished() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    });
+    assert!(receiver.is_finished(), "le webhook n'est jamais parti");
+    let (request, _) = receiver.join().unwrap();
+    assert!(request.ends_with(&format!("\r\n\r\n{body}")), "{request:?}");
+}
+
 /// `POST /api/import?dry_run=1` nomme les règles que l'import désactiverait (brouillons de la
 /// v0.2.1), sans rien mettre de côté ni arrêter le serveur.
 #[test]

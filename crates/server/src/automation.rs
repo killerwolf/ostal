@@ -808,7 +808,8 @@ pub use protocol::automation::is_webhook_url;
 /// L'appel d'un webhook, pour `curl -K -` (voir `curl.rs`) : l'adresse, qui porte souvent une clé,
 /// et le corps passent par l'entrée standard, jamais en argument (visibles dans `ps`). Rien n'est
 /// interprété comme une option ni comme un fichier : tout est entre guillemets, et `data-raw`
-/// envoie le corps tel quel (même s'il commence par `@`). `None` : un caractère de contrôle.
+/// envoie le corps tel quel (même s'il commence par `@`). `None` : un caractère de contrôle dans
+/// l'adresse, ou un caractère nul dans le corps (refusé à l'enregistrement : `validate.rs`).
 fn webhook_config(url: &str, body: &str) -> Option<String> {
     let content_type = if body.trim_start().starts_with('{') {
         "application/json"
