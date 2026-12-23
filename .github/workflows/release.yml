@@ -25,6 +25,15 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
 
+      # Les tests de l'app web, d'abord : quelques secondes, sans dépendance (le Node du runner
+      # suffit). `git ls-files` les trouve tous, ceux de web-mock compris ; une liste vide
+      # échoue au lieu de passer en silence.
+      - name: Run web app tests
+        run: |
+          node --version
+          FILES="$(git ls-files | grep -E '\.test\.m?js$')"
+          node --test $FILES
+
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
         with:
