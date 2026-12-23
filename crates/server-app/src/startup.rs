@@ -330,7 +330,7 @@ impl Failure {
     /// La même panne, qu'Ostal Server va réessayer tout seul.
     pub fn waiting(mut self) -> Failure {
         self.auto = true;
-        self.advice = "Fermez le programme qui utilise ce port. Ostal Server réessaie tout seul, de moins en moins souvent (une fois par minute au plus).";
+        self.advice = "Fermez le programme qui utilise ce port. Ostal Server réessaie tout seul : d'abord après quelques secondes, puis une fois par minute.";
         self
     }
 

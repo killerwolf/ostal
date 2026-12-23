@@ -151,7 +151,8 @@ aussi, mais ne fait rien sous une feuille ni pendant la première installation.
 
 Si le port est pris par un autre programme, Ostal Server réessaie tout seul (après 5 s, 10 s,
 20 s, 40 s, puis toutes les minutes) et la page d'arrêt le dit ; « Réessayer maintenant » reste
-là. Les autres échecs de démarrage attendent un geste.
+là. Quand un autre programme tient les données, il revérifie toutes les 10 s. Les autres échecs
+(disque plein, données inaccessibles, reprise, copie, arrêt sur erreur) attendent un geste.
 
 Aucune ligne n'a plus de 40 caractères. L'icône garde ses quatre formes.
 
