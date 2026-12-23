@@ -566,6 +566,12 @@ impl MatterApp {
         self.affichage.vue = Vue::Plan;
     }
 
+    /// La fiche d'un appareil ne peut pas s'ouvrir : « Modifier mon ordre… » ou le plan en
+    /// cours de modification, quel que soit l'onglet d'où l'on vient.
+    fn detail_blocked(&self) -> bool {
+        self.room_edit.is_some() || (self.affichage.vue == Vue::Plan && self.plan.is_editing())
+    }
+
     /// Maison montre le Plan (et non la Liste).
     fn on_plan(&self) -> bool {
         self.view == View::Maison && self.affichage.vue == Vue::Plan && self.room_edit.is_none()
@@ -1056,23 +1062,25 @@ impl MatterApp {
             return;
         };
         let (mut quit, mut stay) = (false, false);
-        egui::Window::new("Modifications non enregistrées")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.set_max_width(420.0);
-                ui.label(format!("Ces modifications seraient perdues : {lost}."));
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Rester").clicked() {
-                        stay = true;
-                    }
-                    if ui.button("Quitter sans enregistrer").clicked() {
-                        quit = true;
-                    }
-                });
+        // Quitter perd les modifications : Entrée ne le valide jamais, elle vaut « Rester ».
+        let keys = dialog_window(ctx, "close_prompt", 420.0, true, |ui| {
+            ui.label(
+                RichText::new("Modifications non enregistrées")
+                    .size(theme::tokens().font.size.heading)
+                    .strong(),
+            );
+            ui.label(format!("Ces modifications seraient perdues : {lost}."));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Rester").clicked() {
+                    stay = true;
+                }
+                if ui.button("Quitter sans enregistrer").clicked() {
+                    quit = true;
+                }
             });
+        });
+        stay |= keys.escape || keys.enter;
         if stay {
             self.close_prompt = None;
         }
@@ -1959,7 +1967,6 @@ impl MatterApp {
     }
 
     /// Fenêtre d'information ou de confirmation du menu Fichier.
-    #[allow(deprecated)]
     fn data_dialog_window(&mut self, ctx: &egui::Context) {
         let Some(dialog) = &self.data_dialog else {
             return;
@@ -1968,117 +1975,89 @@ impl MatterApp {
         let mut confirmed = false;
         let mut replace_confirmed = false;
         let mut set_armed: Option<bool> = None;
-        let screen = ctx.content_rect();
-        egui::Area::new(egui::Id::new("data_veil"))
-            .order(egui::Order::Middle)
-            .fixed_pos(screen.min)
-            .show(ctx, |ui| {
-                ui.painter().rect_filled(
-                    screen,
-                    0.0,
-                    Color32::from_rgba_unmultiplied(16, 35, 45, 107),
-                );
-                ui.allocate_rect(screen, egui::Sense::click_and_drag());
-            });
-        egui::Area::new(egui::Id::new("data_card"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                theme::card_frame(ui)
-                    .inner_margin(egui::Margin::same(22))
-                    .shadow(egui::Shadow {
-                        offset: [0, 8],
-                        blur: 24,
-                        spread: 0,
-                        color: Color32::from_black_alpha(64),
-                    })
-                    .show(ui, |ui| {
-                        ui.set_width(420.0 - 44.0);
-                        ui.spacing_mut().item_spacing.y = 10.0;
-                        ui.label(
-                            RichText::new("Données")
-                                .size(theme::tokens().font.size.heading)
-                                .strong(),
-                        );
-                        match dialog {
-                            DataDialog::Busy(text) => {
-                                ui.horizontal(|ui| {
-                                    ui.spinner();
-                                    ui.label(text);
-                                });
-                                close = ui.button("Fermer").clicked();
-                            }
-                            DataDialog::Message { ok, text } => {
-                                let color = if *ok {
-                                    theme::palette(ui).ok
-                                } else {
-                                    theme::palette(ui).error
-                                };
-                                ui.colored_label(color, text);
-                                ui.add_space(6.0);
-                                close = ui.button("OK").clicked();
-                            }
-                            DataDialog::ConfirmImport {
-                                path,
-                                summary,
-                                identity_warning,
-                                replace_armed,
-                                ..
-                            } => {
-                                ui.label(format!("Importer {} ?", path.display()));
-                                ui.label(summary);
-                                ui.add_space(4.0);
-                                ui.label(
-                            "Les données du serveur seront remplacées. Le serveur redémarre pour \
+        // Remplacer les données du serveur est destructif : Entrée ne le valide jamais.
+        let destructive = matches!(dialog, DataDialog::ConfirmImport { .. });
+        let keys = dialog_window(ctx, "data_card", 420.0, destructive, |ui| {
+            ui.label(
+                RichText::new("Données")
+                    .size(theme::tokens().font.size.heading)
+                    .strong(),
+            );
+            match dialog {
+                DataDialog::Busy(text) => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(text);
+                    });
+                    close = ui.button("Fermer").clicked();
+                }
+                DataDialog::Message { ok, text } => {
+                    let color = if *ok {
+                        theme::palette(ui).ok
+                    } else {
+                        theme::palette(ui).error
+                    };
+                    ui.colored_label(color, text);
+                    ui.add_space(6.0);
+                    close = ui.button("OK").clicked();
+                }
+                DataDialog::ConfirmImport {
+                    path,
+                    summary,
+                    identity_warning,
+                    replace_armed,
+                    ..
+                } => {
+                    ui.label(format!("Importer {} ?", path.display()));
+                    ui.label(summary);
+                    ui.add_space(4.0);
+                    ui.label(
+                        "Les données du serveur seront remplacées. Le serveur redémarre pour \
                              appliquer l'import (une copie de secours de ses données est gardée \
                              à côté) ; l'application se reconnecte toute seule.",
-                        );
-                                ui.add_space(6.0);
-                                match (identity_warning, *replace_armed) {
-                                    (None, _) => {
-                                        (confirmed, close) = mac_confirm(ui, "Importer");
-                                    }
-                                    (Some(warning), armed) => {
-                                        // Une seule étape : la case à cocher arme le bouton
-                                        // destructif (Bureau-Donnees).
-                                        ui.colored_label(theme::palette(ui).error, warning);
-                                        let mut checked = armed;
-                                        ui.checkbox(
-                                            &mut checked,
-                                            "Remplacer l'identité du serveur",
-                                        );
-                                        if checked != armed {
-                                            set_armed = Some(checked);
-                                        }
-                                        if !armed {
-                                            ui.label(
-                                                RichText::new("Cochez la case pour continuer.")
-                                                    .small()
-                                                    .color(theme::palette(ui).text_secondary),
-                                            );
-                                        }
-                                        ui.add_space(6.0);
-                                        let (yes, no) = mac_confirm_if(
-                                            ui,
-                                            "Oui, remplacer l'identité et importer",
-                                            armed,
-                                        );
-                                        replace_confirmed = yes;
-                                        close = no;
-                                    }
-                                }
-                            }
-                            DataDialog::ImportStarted => {
-                                ui.label(
-                                    "Import accepté. Le serveur redémarre pour l'appliquer : la \
-                             connexion va se couper puis revenir d'elle-même.",
-                                );
-                                ui.add_space(6.0);
-                                close = ui.button("OK").clicked();
-                            }
+                    );
+                    ui.add_space(6.0);
+                    match (identity_warning, *replace_armed) {
+                        (None, _) => {
+                            (confirmed, close) = mac_confirm(ui, "Importer");
                         }
-                    });
-            });
+                        (Some(warning), armed) => {
+                            // Une seule étape : la case à cocher arme le bouton
+                            // destructif (Bureau-Donnees).
+                            ui.colored_label(theme::palette(ui).error, warning);
+                            let mut checked = armed;
+                            ui.checkbox(&mut checked, "Remplacer l'identité du serveur");
+                            if checked != armed {
+                                set_armed = Some(checked);
+                            }
+                            if !armed {
+                                ui.label(
+                                    RichText::new("Cochez la case pour continuer.")
+                                        .small()
+                                        .color(theme::palette(ui).text_secondary),
+                                );
+                            }
+                            ui.add_space(6.0);
+                            let (yes, no) =
+                                mac_confirm_if(ui, "Oui, remplacer l'identité et importer", armed);
+                            replace_confirmed = yes;
+                            close = no;
+                        }
+                    }
+                }
+                DataDialog::ImportStarted => {
+                    ui.label(
+                        "Import accepté. Le serveur redémarre pour l'appliquer : la \
+                             connexion va se couper puis revenir d'elle-même.",
+                    );
+                    ui.add_space(6.0);
+                    close = ui.button("OK").clicked();
+                }
+            }
+        });
+        // « Fermer », « OK » ou « Annuler », au clavier.
+        let busy = matches!(self.data_dialog, Some(DataDialog::Busy(_)));
+        close |= keys.escape || (keys.enter && !busy);
         if let Some(armed) = set_armed {
             if let Some(DataDialog::ConfirmImport { replace_armed, .. }) = &mut self.data_dialog {
                 *replace_armed = armed;
@@ -2183,9 +2162,16 @@ impl MatterApp {
     // Dessin
     // -----------------------------------------------------------------------
 
+    /// Un appairage est en cours (d'ici ou d'un autre appareil) : pas de second.
+    fn pairing_busy(&self) -> bool {
+        matches!(self.pairing, Pairing::InProgress(_))
+            || self.model.pairing_busy
+            || self.pending.values().any(|p| matches!(p, Pending::Pair))
+    }
+
     fn pairing_panel(&mut self, ui: &mut egui::Ui) {
         let p = *theme::palette(ui);
-        let busy = matches!(self.pairing, Pairing::InProgress(_)) || self.model.pairing_busy;
+        let busy = self.pairing_busy();
         ui.label(
             RichText::new("Code de l'app Maison : 11 chiffres, ou code QR « MT:… ».")
                 .color(p.text_secondary),
@@ -2285,67 +2271,41 @@ impl MatterApp {
     }
 
     /// Fenêtre ouverte par « + Ajouter » : l'appairage d'un appareil, dans une carte de 380 px
-    /// centrée sur un voile.
-    #[allow(deprecated)]
+    /// centrée sur un voile. Entrée lance « Appairer », Échap ferme.
     fn add_window(&mut self, ctx: &egui::Context) {
         if !self.add_open {
             return;
         }
-        let screen = ctx.content_rect();
-        egui::Area::new(egui::Id::new("add_veil"))
-            .order(egui::Order::Middle)
-            .fixed_pos(screen.min)
-            .show(ctx, |ui| {
-                ui.painter().rect_filled(
-                    screen,
-                    0.0,
-                    Color32::from_rgba_unmultiplied(16, 35, 45, 107),
-                );
-                // Le voile avale les clics : rien ne se passe derrière la carte.
-                ui.allocate_rect(screen, egui::Sense::click_and_drag());
-            });
         let mut close = false;
-        egui::Area::new(egui::Id::new("add_card"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                theme::card_frame(ui)
-                    .inner_margin(egui::Margin::same(22))
-                    .shadow(egui::Shadow {
-                        offset: [0, 8],
-                        blur: 24,
-                        spread: 0,
-                        color: Color32::from_black_alpha(64),
-                    })
-                    .show(ui, |ui| {
-                        ui.set_width(380.0 - 44.0);
-                        ui.spacing_mut().item_spacing.y = 10.0;
-                        let line = egui::Stroke::new(1.0, theme::palette(ui).line);
-                        let w = &mut ui.visuals_mut().widgets;
-                        w.inactive.bg_stroke = line;
-                        w.hovered.bg_stroke = line;
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new("Ajouter un appareil")
-                                    .size(theme::tokens().font.size.heading)
-                                    .strong(),
-                            );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui
-                                        .add(egui::Button::new("×").frame(false))
-                                        .on_hover_text("Fermer")
-                                        .clicked()
-                                    {
-                                        close = true;
-                                    }
-                                },
-                            );
-                        });
-                        self.pairing_panel(ui);
-                    });
+        let keys = dialog_window(ctx, "add_card", 380.0, false, |ui| {
+            let line = egui::Stroke::new(1.0, theme::palette(ui).line);
+            let w = &mut ui.visuals_mut().widgets;
+            w.inactive.bg_stroke = line;
+            w.hovered.bg_stroke = line;
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Ajouter un appareil")
+                        .size(theme::tokens().font.size.heading)
+                        .strong(),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(egui::Button::new("×").frame(false))
+                        .on_hover_text("Fermer")
+                        .clicked()
+                    {
+                        close = true;
+                    }
+                });
             });
+            self.pairing_panel(ui);
+        });
+        close |= keys.escape;
+        // Depuis le champ du code, Entrée est déjà prise par le champ (`pairing_panel`).
+        if keys.enter && !self.code.trim().is_empty() && !self.pairing_busy() {
+            let code = self.code.trim().to_string();
+            self.pair(code);
+        }
         if close {
             self.add_open = false;
         }
@@ -2901,6 +2861,60 @@ impl MatterApp {
     }
 }
 
+/// Les touches qu'une fenêtre a reçues pour elle.
+#[derive(Default, Clone, Copy)]
+struct DialogKeys {
+    /// Entrée : l'action par défaut de la fenêtre.
+    enter: bool,
+    /// Échap : annuler ou fermer.
+    escape: bool,
+}
+
+/// Une fenêtre de l'app, posée sur un voile (`egui::Modal`, comme les feuilles d'Ostal Server) :
+/// ni clic ni tabulation ne passent derrière. `destructive` : la fenêtre porte une action qui ne
+/// se défait pas ; Entrée est alors retirée avant que les boutons ne la voient (egui cliquerait
+/// celui qui a le focus) et vaut « Annuler ».
+fn dialog_window(
+    ctx: &egui::Context,
+    id: &str,
+    width: f32,
+    destructive: bool,
+    contents: impl FnOnce(&mut egui::Ui),
+) -> DialogKeys {
+    let p = *theme::tokens().palette(ctx.global_style().visuals.dark_mode);
+    let consume = |key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
+    let taken = destructive && consume(egui::Key::Enter);
+    // Lu avant le dessin : un champ rend le focus à Entrée.
+    let elsewhere = ctx.memory(|m| m.focused()).is_some();
+    let out = egui::Modal::new(egui::Id::unique(id))
+        .backdrop_color(Color32::from_rgba_unmultiplied(16, 35, 45, 107))
+        .frame(
+            egui::Frame::new()
+                .fill(p.surface)
+                .stroke(egui::Stroke::new(1.0, p.line))
+                .corner_radius(egui::CornerRadius::same(theme::tokens().radius.card))
+                .inner_margin(egui::Margin::same(22))
+                .shadow(egui::Shadow {
+                    offset: [0, 8],
+                    blur: 24,
+                    spread: 0,
+                    color: Color32::from_black_alpha(64),
+                }),
+        )
+        .show(ctx, |ui| {
+            ui.set_width(width - 44.0);
+            ui.spacing_mut().item_spacing.y = 10.0;
+            contents(ui);
+        });
+    if !out.is_top_modal || out.any_popup_open {
+        return DialogKeys::default();
+    }
+    DialogKeys {
+        enter: taken || (!destructive && !elsewhere && consume(egui::Key::Enter)),
+        escape: consume(egui::Key::Escape),
+    }
+}
+
 /// Les boutons d'une confirmation sur Mac : `[Destructif] [Annuler]` à droite, Annuler plein et
 /// par défaut (kit §15). Rend (destructif cliqué, annulé).
 fn mac_confirm(ui: &mut egui::Ui, destructive: &str) -> (bool, bool) {
@@ -3180,9 +3194,7 @@ impl eframe::App for MatterApp {
         self.purge_expect(Instant::now());
         // Sur le plan en mode Modifier, un clic sélectionne l'objet : pas de fiche. Pendant
         // « Modifier mon ordre… » non plus.
-        let show_detail = self.view == View::Maison
-            && self.room_edit.is_none()
-            && !(self.on_plan() && self.plan.is_editing());
+        let show_detail = self.view == View::Maison && !self.detail_blocked();
         let layout = if self.view == View::Maison {
             devices::groups(&self.model.devices, self.plan.plan())
         } else {

@@ -827,7 +827,10 @@ impl PlanView {
         let title = model
             .camera(id)
             .map_or_else(|| "Caméra".to_string(), |c| c.name.clone());
-        let mut open = true;
+        // Échap ferme ce direct, comme les autres fenêtres.
+        let mut open = !ui
+            .ctx()
+            .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         egui::Window::new(title)
             .open(&mut open)
             .default_size([480.0, 300.0])

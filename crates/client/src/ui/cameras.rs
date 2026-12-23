@@ -352,6 +352,19 @@ fn mosaic(ui: &mut egui::Ui, model: &Model, plan: &HomePlan, state: &mut PageSta
         });
 }
 
+/// Le nom d'une vignette pour VoiceOver.
+fn tile_name(camera: &CameraView) -> String {
+    let mut name = if camera.name.to_lowercase().starts_with("caméra") {
+        camera.name.clone()
+    } else {
+        format!("Caméra {}", camera.name)
+    };
+    if let Some((_, state)) = badge_of(camera) {
+        name = format!("{name}, {state}");
+    }
+    name
+}
+
 /// Une tuile : l'image, le nom, la pièce en légende, et « injoignable » seulement si besoin.
 /// Rend `true` si on a cliqué dessus.
 fn tile(
@@ -372,6 +385,8 @@ fn tile(
         ui.scope_id().with(("camera-tile", camera.id)),
         egui::Sense::click(),
     );
+    // Ce que VoiceOver annonce : « Caméra Garage », et son état anormal.
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tile_name(camera)));
     let video = tile_video(camera);
     // Éteinte dans le mode actuel : ni flux ni image fixe (le serveur les refuserait).
     let off = model.camera_is_off(camera.id);
@@ -420,7 +435,8 @@ fn tile(
             egui::CornerRadius::same(theme::tokens().radius.md),
         );
     }
-    if response.hovered() {
+    // Le même contour au survol et au clavier.
+    if response.hovered() || response.has_focus() {
         ui.painter().rect_stroke(
             image,
             theme::tokens().radius.md,
