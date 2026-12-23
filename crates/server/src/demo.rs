@@ -246,6 +246,7 @@ async fn run(mut commands: mpsc::UnboundedReceiver<Command>, ui: EventSink) {
         engine_rx,
         ui,
         actuator.clone(),
+        None,
     );
 
     let mut rng = rand::thread_rng();
@@ -1022,6 +1023,7 @@ mod tests {
                 engine_rx,
                 ui,
                 Arc::new(actuator),
+                None,
             );
             engine_tx.send(automation::EngineCommand::Test(9)).unwrap();
 

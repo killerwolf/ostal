@@ -5,6 +5,9 @@
 //! l'extension ; l'ordre part plus tard, depuis un autre fil. Pour que la règle sache si l'ordre est
 //! vraiment parti, elle inscrit ici une attente ([`register`]) et met son numéro dans l'événement ;
 //! la pompe la reprend ([`take`]) et la donne avec l'ordre, et le fil de l'extension y répond.
+//! « Changer le mode » (`Event::HomeModeRequested`) emploie la même attente : le hub y répond une fois
+//! le mode enregistré, ou dit pourquoi il ne l'est pas.
+//!
 //! Une attente abandonnée (ordre remplacé par un plus récent, file vidée, extension éteinte) se
 //! lit côté règle comme une erreur de réception.
 

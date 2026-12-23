@@ -266,6 +266,9 @@ pub enum Event {
     HomeModeRequested {
         mode: HomeMode,
         rule: String,
+        /// Le numéro de l'attente de la règle, pour lui dire si le mode est vraiment enregistré
+        /// (comme `CoverRequested`) ; 0 : personne n'attend.
+        request: u64,
     },
     PairingProgress(String),
     PairingDone {

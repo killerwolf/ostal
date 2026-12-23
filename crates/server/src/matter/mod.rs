@@ -22,7 +22,7 @@ use rand::Rng;
 use tokio::sync::{mpsc, Notify};
 use tokio::task::JoinHandle;
 
-use crate::automation::{self, Actuator, BoxFuture, CoverCommand, OnOffCommand};
+use crate::automation::{self, Actuator, BoxFuture, CoverCommand, OnOffCommand, Undelivered};
 use crate::events::{BridgeLink, Capabilities, Command, Event, EventSink, NodeInfo};
 use crate::history_store::{self, HistorySink, HistoryStore};
 use crate::home::Symbol;
@@ -634,7 +634,15 @@ async fn run(
     let actuator: Arc<dyn Actuator> = Arc::new(MatterActuator(ctx.clone()));
     // Le mode enregistré (lu comme le hub le lit), retenu par le moteur sans rien déclencher.
     let mode = crate::home_mode::load(&persistence::data_dir());
-    automation::spawn(rules.rules, mode, tap_rx, engine_rx, ui, actuator.clone());
+    let engine = automation::spawn(
+        rules.rules,
+        mode,
+        tap_rx,
+        engine_rx,
+        ui,
+        actuator.clone(),
+        Some(persistence::data_dir().join(automation::STATE_FILE)),
+    );
 
     let mut handles: HashMap<u64, NodeHandle> = HashMap::new();
     for n in &nodes {
@@ -762,6 +770,9 @@ async fn run(
             },
         }
     }
+    // Le moteur des règles écrit son état avant que le runtime ne disparaisse.
+    drop(engine_tx);
+    let _ = tokio::time::timeout(Duration::from_secs(2), engine).await;
     Ok(())
 }
 
@@ -886,16 +897,14 @@ impl MatterActuator {
         command: u32,
         payload: &[u8],
     ) -> Result<()> {
-        let conn = self
-            .0
-            .connection(parent)
-            .context("appareil non connecté pour l'instant")?;
+        let conn = self.0.connection(parent).ok_or(Undelivered::NotConnected)?;
         let msg = tokio::time::timeout(
             COMMAND_TIMEOUT,
             conn.invoke_request(endpoint, cluster, command, payload),
         )
         .await
-        .map_err(|_| anyhow::anyhow!("pas de réponse à la commande"))??;
+        .map_err(|_| Undelivered::NoAnswer("pas de réponse à la commande".into()))?
+        .map_err(|e| Undelivered::NoAnswer(format!("{e:#}")))?;
         invoke_status(&msg.payload)
     }
 }
