@@ -167,6 +167,16 @@ impl Job {
         self.at + self.delivery().1 as f64
     }
 
+    /// Les deux messages vont-ils toujours aux mêmes appareils, quels que soient leurs choix ? (tout ce
+    /// que lit [`Job::is_for`])
+    fn same_audience(&self, other: &Job) -> bool {
+        self.category == other.category
+            && self.target == other.target
+            && self.owner == other.owner
+            && self.house_only == other.house_only
+            && self.except == other.except
+    }
+
     /// Cet appareil doit-il recevoir ce message ? Revu à chaque essai : un choix a pu changer
     /// pendant l'attente.
     fn is_for(&self, s: &Subscription, active: Option<&OwnerFilter>) -> bool {
@@ -1328,8 +1338,8 @@ impl Push {
     }
 
     /// Un tour du fil d'envoi : le message neuf, ou au plus un nouvel essai quand la file est vide. Un
-    /// appareil dont le service ne répond pas (15 s par essai) ne retarde donc pas une série de
-    /// messages neufs. `false` : il n'y avait rien à faire.
+    /// appareil déjà en attente (jusqu'à 15 s par essai) ne retarde donc pas une série de messages
+    /// neufs. `false` : il n'y avait rien à faire.
     fn step(&self, job: Option<Job>) -> bool {
         match job {
             Some(job) => {
@@ -1393,20 +1403,24 @@ impl Push {
     /// Au plus un nouvel essai, dont l'heure est venue. `false` : rien à faire pour l'instant.
     fn retry_one(&self) -> bool {
         self.purge_retries();
-        let Some((device, item)) = lock(&self.retries).take_due(self.now().mono) else {
+        let Some(device) = lock(&self.retries).due_device(self.now().mono) else {
             return false;
         };
-        let active = lock(&self.owner_active).clone();
         let sub = {
             let stored = lock(&self.stored);
             stored
                 .subscriptions
                 .iter()
-                .find(|s| s.id == device)
-                .filter(|s| stored.enabled && item.job.is_for(s, active.as_ref()))
+                .find(|s| stored.enabled && s.id == device)
                 .cloned()
         };
-        if let Some(sub) = sub.filter(|s| self.is_news(&s.id, &item)) {
+        let Some(sub) = sub else {
+            lock(&self.retries).forget(&device);
+            return true;
+        };
+        let active = lock(&self.owner_active).clone();
+        let item = lock(&self.retries).take(&device, |job| job.is_for(&sub, active.as_ref()));
+        if let Some(item) = item.filter(|i| self.is_news(&device, i)) {
             self.attempt(&sub, item);
         }
         true

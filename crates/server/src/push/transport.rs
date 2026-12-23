@@ -38,6 +38,14 @@ pub fn is_network_failure(code: Option<i32>) -> bool {
     code.is_some_and(|c| CURL_NETWORK.contains(&c))
 }
 
+/// Le Mac n'a pas pu préparer ou lancer l'envoi (disque plein, trop de processus…) : cela peut passer.
+pub fn mac_failure(what: &str, error: &std::io::Error) -> SendError {
+    SendError {
+        retryable: true,
+        why: format!("{what} : {}", error.kind()),
+    }
+}
+
 /// Le service d'une adresse d'abonnement, si elle est acceptée : https, port par défaut, sans
 /// identifiants, hôte connu (exact, ou sous-domaine pour les entrées en `.`), et rien qu'un
 /// `curl -K` lirait de travers (guillemets, barres obliques inverses, caractères de contrôle).
@@ -100,7 +108,8 @@ pub struct PushReply {
     pub retry_after: Option<Duration>,
 }
 
-/// Un échec avant toute réponse. `retryable` : le réseau a manqué, un nouvel essai peut réussir.
+/// Un échec avant toute réponse. `retryable` : le réseau ou le Mac (disque plein, `curl` qui ne se
+/// lance pas) a manqué, un nouvel essai peut réussir.
 /// La requête a pu partir quand même (connexion coupée avant la réponse) : mieux vaut un message reçu
 /// deux fois qu'une alerte perdue, et l'étiquette du message (`tag`) fait que l'appareil n'en montre
 /// qu'un.
@@ -190,24 +199,24 @@ impl Transport for CurlTransport {
         }
         let config = curl_config(request).map_err(local)?;
         let temp = TempBody::write_named(BODY_PREFIX, "bin", &request.body)
-            .map_err(|e| local(format!("fichier temporaire : {}", e.kind())))?;
+            .map_err(|e| mac_failure("fichier temporaire", &e))?;
         let mut child = curl_command()
             .args(curl_args(temp.path(), self.timeout))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| local(format!("curl : {}", e.kind())))?;
+            .map_err(|e| mac_failure("curl", &e))?;
         if let Some(mut stdin) = child.stdin.take() {
             if let Err(e) = stdin.write_all(config.as_bytes()) {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(local(format!("curl : {}", e.kind())));
+                return Err(mac_failure("curl", &e));
             }
         }
         let output = child
             .wait_with_output()
-            .map_err(|e| local(format!("curl : {}", e.kind())))?;
+            .map_err(|e| mac_failure("curl", &e))?;
         if !output.status.success() {
             // `curl -sS` écrit une ligne courte ; on n'en garde pas l'adresse.
             let code = output.status.code();

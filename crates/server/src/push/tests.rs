@@ -828,6 +828,21 @@ fn a_busy_service_decides_when_to_try_again() {
 }
 
 #[test]
+fn a_service_asking_for_an_hour_does_not_make_an_alert_expire() {
+    let (push, fake, _dir) = rig("retry-after-long");
+    push.subscribe(request(APPLE), "").unwrap();
+    *fake.retry_after.lock().unwrap() = Some(Duration::from_secs(3600));
+    fake.reply(&[Ok(503)]);
+    push.notify(Category::Rules, rule_message());
+    push.advance(minutes(1));
+    push.notify(Category::Rules, rule_message());
+    push.advance(minutes(8));
+    assert_eq!(fake.count(), 1, "l'attente demandée est respectée");
+    push.advance(minutes(2));
+    assert_eq!(fake.count(), 3, "les deux messages partent après 10 min");
+}
+
+#[test]
 fn a_message_too_old_never_leaves() {
     let (push, fake, _dir) = rig("perime");
     push.subscribe_for("lea", request(APPLE), "").unwrap();
@@ -942,7 +957,8 @@ fn ten_passages_during_an_outage_make_one_message_and_the_event_goes_on() {
         rule_in(&push, &nth(BEDROOM, n), HomeMode::Absent);
         closed_in(&push, &nth(BEDROOM, n), HomeMode::Absent);
         push.advance(minutes(1));
-        assert_eq!(lock(&push.retries).len(), 1, "passage {n}");
+        // Une règle et une détection, jamais plus : la seconde ne sert que si la première est décochée.
+        assert_eq!(lock(&push.retries).len(), 2, "passage {n}");
     }
     // Une autre caméra a son propre message.
     closed_in(&push, &nth(ENTRY, 10), HomeMode::Absent);
@@ -956,6 +972,128 @@ fn ten_passages_during_an_outage_make_one_message_and_the_event_goes_on() {
     assert_eq!(fake.to(APPLE).len(), 2);
     closed_in(&push, &nth(BEDROOM, 40), HomeMode::Absent);
     assert_eq!(fake.to(APPLE).len(), 3);
+}
+
+/// Un choix décoché pendant l'attente ne fait pas perdre l'alerte que l'appareil veut encore.
+#[test]
+fn unchecking_a_category_during_the_wait_leaves_the_other_message() {
+    let no_rules = PushCategories {
+        rules: false,
+        ..PushCategories::default()
+    };
+    let no_detections = PushCategories {
+        detections: false,
+        ..PushCategories::default()
+    };
+    // (choix décoché, avant le passage suivant ou après, titre reçu)
+    for (tag, change, before, title) in [
+        ("temoin", None, true, "Porte"),
+        ("regles-avant", Some(no_rules), true, "Personne · Entrée"),
+        ("regles-apres", Some(no_rules), false, "Personne · Entrée"),
+        ("detections", Some(no_detections), false, "Porte"),
+    ] {
+        let (push, fake, _dir) = rig(&format!("choix-{tag}"));
+        let v = push.subscribe(request(APPLE), "").unwrap();
+        let uncheck = || {
+            let change = PushUpdateRequest {
+                categories: change,
+                label: None,
+            };
+            push.update(&v.id, change).unwrap();
+        };
+        fake.cut(&[APPLE]);
+        rule_in(&push, &nth(ENTRY, 0), HomeMode::Absent);
+        push.advance(minutes(1));
+        if before {
+            uncheck();
+        }
+        closed_in(&push, &nth(ENTRY, 1), HomeMode::Absent);
+        if !before {
+            uncheck();
+        }
+        fake.cut(&[]);
+        push.advance(minutes(90));
+        let titles: Vec<String> = fake.to(APPLE).into_iter().map(|m| m.title).collect();
+        assert_eq!(titles, [title], "{tag}");
+    }
+}
+
+/// Même chose pour « Ne pas me prévenir pour les gens de la maison », coché pendant l'attente.
+#[test]
+fn hiding_the_household_during_the_wait_leaves_the_stranger() {
+    let (push, fake, _dir) = rig("choix-maison");
+    let v = push.subscribe(request(APPLE), "").unwrap();
+    let skip = |skip_house| {
+        let change = PushUpdateRequest {
+            categories: Some(PushCategories {
+                skip_house,
+                ..PushCategories::default()
+            }),
+            label: None,
+        };
+        push.update(&v.id, change).unwrap();
+    };
+    skip(false);
+    fake.cut(&[APPLE]);
+    // Anna et un inconnu (« gens de la maison »), puis un inconnu seul, que le premier couvre.
+    let mut first = nth(ENTRY, 0);
+    first.faces = passage_with("1800000000-0", &[Some("anna"), None]).faces;
+    closed_in(&push, &first, HomeMode::Present);
+    let mut second = nth(ENTRY, 1);
+    second.faces = passage_with("1800000000-0", &[None]).faces;
+    closed_in(&push, &second, HomeMode::Present);
+    skip(true);
+    fake.cut(&[]);
+    push.advance(minutes(1));
+    let got = fake.to(APPLE);
+    assert_eq!(got.len(), 1);
+    assert!(!got[0].title.contains("Anna"), "{}", got[0].title);
+}
+
+/// Une règle ne parle que d'un chat, la détection d'une personne : seule la seconde part.
+#[test]
+fn the_message_that_says_more_leaves_alone() {
+    let (push, fake, _dir) = rig("coupure-plus");
+    push.subscribe(request(APPLE), "").unwrap();
+    fake.cut(&[APPLE]);
+    let mut cat = nth(ENTRY, 0);
+    cat.classes = vec![DetectedClass::Chat];
+    rule_in(&push, &cat, HomeMode::Absent);
+    closed_in(&push, &nth(ENTRY, 1), HomeMode::Absent);
+    fake.cut(&[]);
+    push.advance(minutes(1));
+    let titles: Vec<String> = fake.to(APPLE).into_iter().map(|m| m.title).collect();
+    assert_eq!(titles, ["Personne · Entrée"]);
+}
+
+#[test]
+fn a_question_takes_the_place_of_an_older_waiting_alert() {
+    let (push, fake, _dir) = two_phones("coupure-question-alerte");
+    fake.cut(&[APPLE]);
+    ask_in(&push, &nth(ENTRY, 0), HomeMode::Absent);
+    let mut anna = nth(ENTRY, 1);
+    anna.faces = passage_with("1800000000-0", &[Some("anna")]).faces;
+    ask_in(&push, &anna, HomeMode::Absent);
+    fake.cut(&[]);
+    push.advance(minutes(1));
+    let titles: Vec<String> = fake.to(APPLE).into_iter().map(|m| m.title).collect();
+    assert_eq!(titles, ["Est-ce bien vous ? · Entrée"]);
+}
+
+/// L'événement a duré 50 min pendant la coupure : son message vaut encore 20 min après.
+#[test]
+fn an_event_that_goes_on_keeps_its_message_useful() {
+    let (push, fake, _dir) = rig("coupure-longue");
+    push.subscribe(request(APPLE), "").unwrap();
+    fake.cut(&[APPLE]);
+    for n in 0..=10 {
+        closed_in(&push, &nth(ENTRY, n * 5), HomeMode::Absent);
+        push.advance(minutes(5));
+    }
+    push.advance(minutes(15));
+    fake.cut(&[]);
+    push.advance(minutes(1));
+    assert_eq!(fake.to(APPLE).len(), 1);
 }
 
 #[test]
@@ -1044,6 +1182,26 @@ fn fresh_messages_leave_before_any_retry() {
     push.run_pending();
     let order = fake.order.lock().unwrap().clone();
     assert_eq!(order, [GOOGLE, GOOGLE, GOOGLE, APPLE]);
+}
+
+/// Le premier message d'une panne essaie chaque appareil à son tour ; ensuite, l'appareil joignable
+/// passe avant tous les autres.
+#[test]
+fn only_the_first_message_of_an_outage_waits_for_the_silent_devices() {
+    let (push, fake, _dir) = rig("coupure-premier");
+    let dead: Vec<String> = (0..4).map(|i| format!("{APPLE}{i}")).collect();
+    for d in &dead {
+        push.subscribe(request(d), "").unwrap();
+    }
+    push.subscribe(request(GOOGLE), "").unwrap();
+    fake.cut(&dead.iter().map(String::as_str).collect::<Vec<_>>());
+    for expected in [4, 0] {
+        fake.order.lock().unwrap().clear();
+        push.notify(Category::Rules, rule_message());
+        push.run_pending();
+        let order = fake.order.lock().unwrap().clone();
+        assert_eq!(order.iter().position(|e| e == GOOGLE), Some(expected));
+    }
 }
 
 #[test]
@@ -1155,6 +1313,9 @@ fn network_failures_are_told_apart_from_the_others() {
     for code in [Some(2), Some(26), None] {
         assert!(!transport::is_network_failure(code), "{code:?}");
     }
+    // Disque plein, processus impossible à lancer : cela peut passer.
+    let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
+    assert!(transport::mac_failure("fichier temporaire", &full).retryable);
 }
 
 /// Un passage, loin dans le temps de ceux des autres identifiants : chacun est un événement à part

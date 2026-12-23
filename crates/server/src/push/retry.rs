@@ -3,13 +3,15 @@
 //!
 //! - **Une ligne par appareil** : un appareil dont le service ne répond pas n'évince pas les messages
 //!   des autres. Le fil d'envoi ne dort jamais ici : il fait un essai à la fois, quand il n'y a plus de
-//!   message neuf. Les autres appareils attendent au pire la fin de l'essai en cours (15 s).
+//!   message neuf. Un essai sans réponse dure jusqu'à 15 s et retarde d'autant ce qui suit ; au premier
+//!   message d'une panne, chaque appareil dont le service ne répond pas est essayé une fois, à son tour.
 //! - **Un seul essai à la fois par appareil** : 2 s après l'échec, puis 4, 8… jusqu'à 60 s
 //!   ([`WAIT_MAX`]), ou ce que demande le service (`Retry-After`). Un message neuf avance l'essai.
 //!   Dès qu'un message passe, les autres suivent.
 //! - **Bornée** : [`PER_DEVICE`] messages par appareil (les moins urgents sont abandonnés d'abord),
 //!   chacun pas plus longtemps que la durée de vie de sa catégorie.
-//! - **Un message par événement** : un passage déjà couvert par un message en attente s'y ajoute.
+//! - **Un message par événement** : un passage déjà couvert par un message en attente s'y ajoute (voir
+//!   [`Line::add`] et [`Line::best`]).
 //!
 //! Tout est en mémoire : un redémarrage du serveur oublie ces messages.
 
@@ -24,8 +26,9 @@ use super::Job;
 pub const PER_DEVICE: usize = 32;
 /// Attente la plus longue entre deux essais.
 pub const WAIT_MAX: Duration = Duration::from_secs(60);
-/// Attente la plus longue acceptée d'un service (`Retry-After`).
-const RETRY_AFTER_MAX: Duration = Duration::from_secs(3600);
+/// Attente la plus longue acceptée d'un service (`Retry-After`) : bien moins que la durée de vie d'une
+/// alerte (1 h), sinon elle périrait avant son nouvel essai.
+const RETRY_AFTER_MAX: Duration = Duration::from_secs(10 * 60);
 
 /// Un message pour un appareil.
 #[derive(Clone)]
@@ -44,6 +47,20 @@ impl Item {
             passage: job.passage.clone(),
             expires: job.expires(),
         }
+    }
+
+    /// Sur le même événement, ce message dit tout ce que dit `other`, et plus. Une question « Est-ce
+    /// bien vous ? » passe avant une alerte, jamais l'inverse.
+    fn says_more_than(&self, other: &Item) -> bool {
+        let (Some(p), Some(q)) = (&self.passage, &other.passage) else {
+            return false;
+        };
+        p.covers(q)
+            && match (p.is_always(), q.is_always()) {
+                (true, false) => true,
+                (false, true) => false,
+                _ => !q.covers(p),
+            }
     }
 }
 
@@ -126,14 +143,24 @@ impl Lines {
         before - after
     }
 
-    /// Le plus ancien message d'un appareil dont l'attente est finie.
-    pub fn take_due(&mut self, now: Instant) -> Option<(String, Item)> {
-        let (device, line) = self
-            .0
-            .iter_mut()
+    /// L'appareil dont l'attente est finie depuis le plus longtemps.
+    pub fn due_device(&self, now: Instant) -> Option<String> {
+        self.0
+            .iter()
             .filter(|(_, l)| !l.items.is_empty() && l.until <= now)
-            .min_by_key(|(_, l)| l.until)?;
-        Some((device.clone(), line.items.pop_front()?))
+            .min_by_key(|(_, l)| l.until)
+            .map(|(device, _)| device.clone())
+    }
+
+    /// Le message à envoyer à cet appareil, parmi ceux qu'il veut encore (les autres sont oubliés).
+    pub fn take(&mut self, device: &str, wanted: impl Fn(&Job) -> bool) -> Option<Item> {
+        let line = self.0.get_mut(device)?;
+        line.items.retain(|i| wanted(&i.job));
+        if line.items.is_empty() {
+            return None;
+        }
+        let best = line.best();
+        line.items.remove(best)
     }
 
     /// Quand faire le prochain essai.
@@ -155,13 +182,16 @@ impl Lines {
 }
 
 impl Line {
+    /// Regroupe `new` avec un message du même événement **adressé de la même façon** : l'un et l'autre
+    /// partent ou non ensemble, quoi que la personne décoche pendant l'attente. Une règle et une
+    /// détection du même passage restent donc côte à côte ; [`Line::best`] choisit au moment d'envoyer.
     fn add(&mut self, new: Item) {
         if let Some(p) = &new.passage {
             // Déjà dit par un message en attente (la question « Est-ce bien vous ? » part toujours).
             if !p.is_always() {
                 let told = self.items.iter_mut().find_map(|i| {
                     let covers = i.passage.as_ref().is_some_and(|q| q.covers(p));
-                    covers.then_some(i)
+                    (covers && i.job.same_audience(&new.job)).then_some(i)
                 });
                 if let Some(told) = told {
                     if let Some(q) = &mut told.passage {
@@ -172,16 +202,28 @@ impl Line {
                     return;
                 }
             }
-            // Il dit tout ce que disait un message du même événement : il le remplace (jamais une
-            // question par une alerte).
+            // Il dit tout ce que disait un message du même événement : il le remplace.
             self.items.retain(|i| {
-                !i.passage
-                    .as_ref()
-                    .is_some_and(|q| p.covers(q) && (p.is_always() || !q.is_always()))
+                !(i.passage.as_ref().is_some_and(|q| p.covers(q)) && i.job.same_audience(&new.job))
             });
         }
         self.items.push_back(new);
         self.trim();
+    }
+
+    /// Le message à envoyer : le plus ancien, ou celui qui en dit plus sur le même événement. Les
+    /// autres messages de l'événement restent jusqu'à ce qu'il soit parti ; ils sont alors déjà dits.
+    fn best(&self) -> usize {
+        let mut best = 0;
+        // Chaque pas dit strictement plus que le précédent : au plus un tour par message.
+        while let Some(better) = self
+            .items
+            .iter()
+            .position(|i| i.says_more_than(&self.items[best]))
+        {
+            best = better;
+        }
+        best
     }
 
     /// Trop de messages : le plus ancien des moins urgents s'en va, sinon le plus ancien.

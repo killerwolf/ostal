@@ -84,10 +84,12 @@ Un message que le réseau n'a pas laissé passer (box qui redémarre, Internet c
 de push refuse pour l'instant (429, 5xx), **attend et repart** :
 
 - un nouvel essai 2 secondes après, puis 4, 8, 16, 32 et enfin toutes les 60 secondes ; si le service
-  dit combien de temps attendre (`Retry-After`), Ostal le respecte (une heure au plus). Un message neuf
+  dit combien de temps attendre (`Retry-After`), Ostal le respecte (10 minutes au plus, pour ne pas laisser périr une alerte). Un message neuf
   fait essayer tout de suite. Dès qu'un message passe, les autres suivent ;
 - **chaque appareil a sa propre attente**, et les messages neufs passent avant les nouveaux essais : un
-  service qui ne répond pas retarde les autres appareils au plus de l'essai en cours (15 secondes) ;
+  service muet ne retarde les autres appareils que de l'essai en cours (15 secondes au plus). Seule
+  exception, le premier message d'une panne : chaque appareil dont le service ne répond pas est essayé
+  une fois, à son tour, et les suivants attendent jusqu'à 15 secondes pour chacun ;
 - un message attend au plus **sa durée de vie** : 1 heure pour les règles et les détections (comptée
   depuis le dernier passage de l'événement), 24 heures pour une pile, 6 heures pour un appareil
   injoignable, 5 minutes pour une demande d'agent, 10 minutes pour un essai. **32 messages** au plus par
@@ -99,10 +101,14 @@ de push refuse pour l'instant (429, 5xx), **attend et repart** :
   de l'agent a été traitée ou a expiré. Les choix de l'appareil sont relus avant chaque essai ;
 - **toujours un seul message par événement et par caméra** : les passages qui suivent pendant la coupure
   s'ajoutent au message qui attend ; un passage plus grave le remplace. Une autre caméra a son propre
-  message ;
+  message. Si une règle et la détection parlent du même passage, une seule part ; décocher « Règles » ou
+  « Détections » pendant l'attente laisse partir l'autre ;
+- la question **« Est-ce bien vous ? »** remplace une alerte plus ancienne du même événement qui
+  attendait encore ; une alerte ne remplace jamais une question ;
 - si la connexion est coupée juste après l'envoi, Ostal ne sait pas si le message est arrivé : il le
   renvoie. Les deux portent la même étiquette, pour que l'appareil n'en montre qu'un ;
-- un refus définitif n'est pas réessayé : abonnement disparu (404, 410), autre refus (400, 403…) ;
+- un refus définitif n'est pas réessayé : abonnement disparu (404, 410), autre refus (400, 403…). Un
+  incident passager du Mac (disque plein, envoi impossible à lancer) est réessayé comme une coupure ;
 - l'attente est **en mémoire seulement** : si le serveur s'arrête ou redémarre, ces messages sont perdus
   (l'arrêt n'attend pas). Une pile faible non reçue revient à la mesure suivante.
 
