@@ -249,9 +249,10 @@ export function mountTemps(root, { request, getSensors, getOutside = () => null,
     Object.assign(outside, out ? outsideCurve(getWeather(), start, end, out.temperature) : { segments: [], range: null });
   }
 
-  let loadedAt = 0;
+  let loadedAt = 0; // la dernière lecture réussie en entier : un échec se retente au prochain tour
   let loadedWindow = null;
   let firstDone = false;
+  let failing = false;
 
   async function load(showLoading) {
     const mine = ++token;
@@ -273,9 +274,15 @@ export function mountTemps(root, { request, getSensors, getOutside = () => null,
     }));
     // Une lecture plus récente a pris la place : celle-ci ne touche à rien.
     if (destroyed || mine !== token) return;
-    for (const s of sensors) Object.assign(s, results.get(s.id));
+    const samePeriod = loadedWindow === prefs.window;
+    for (const s of sensors) {
+      const r = results.get(s.id);
+      // Une lecture ratée garde la courbe déjà là, si c'est bien celle de cette période.
+      Object.assign(s, r.error && samePeriod ? { error: true } : r);
+    }
     firstDone = true;
-    loadedAt = Date.now();
+    failing = sensors.some((s) => s.error);
+    if (!failing) loadedAt = Date.now();
     loadedWindow = prefs.window;
     const failed = sensors.filter((s) => s.error).length;
     note.textContent = failed ? (failed === sensors.length ? "Historique indisponible." : `Historique indisponible pour ${failed} thermomètre${failed > 1 ? "s" : ""}.`) : "";
@@ -392,6 +399,8 @@ export function mountTemps(root, { request, getSensors, getOutside = () => null,
       }
       syncRows();
     },
+    /** La liaison est revenue : une lecture ratée est refaite tout de suite. */
+    reloadIfFailed() { if (failing) load(false); },
     destroy() {
       destroyed = true;
       clearInterval(timer);

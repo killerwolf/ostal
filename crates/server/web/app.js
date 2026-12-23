@@ -77,6 +77,8 @@ function applySnapshot(s) {
   state.loaded = true;
   state.updatedAt = Date.now();
   orders.settleAll();
+  staleDetections();
+  temps?.reloadIfFailed();
   scheduleRender(true);
 }
 
@@ -135,7 +137,8 @@ function applyEvent(e) {
       // Même comparaison que le client de bureau : l'état « en cours » ou la fin du passage ont
       // changé.
       if (!before || before.in_progress !== e.event.in_progress || before.end !== e.event.end) thumbs.forget(e.event.id);
-      detections.list = [e.event, ...detections.list.filter((x) => x.id !== e.event.id)].slice(0, 60);
+      detections.during?.unshift(e.event);
+      detections.list = mergeEvents([e.event], detections.list);
       if (tab === "cameras" && camPage === "events") renderEvents();
       if (eventSheet?.id === e.event.id) renderEventFaces();
       return;
@@ -1594,7 +1597,7 @@ function cameraAlertNow() {
 // rangées de 72 pt, « Afficher plus » après 20, et une feuille par événement.
 // ---------------------------------------------------------------------------
 const PAGE_SIZE = 20;
-const detections = { list: [], status: null, loaded: false, error: "", at: 0, shown: PAGE_SIZE };
+const detections = { list: [], status: null, loaded: false, error: "", at: 0, shown: PAGE_SIZE, during: null };
 const thumbs = createThumbCache();
 let camPage = "list"; // « list » : les vignettes ; « events » : la page des événements
 
@@ -1604,15 +1607,43 @@ function maybeRefreshDetections() {
   if (!detections.loaded || Date.now() - detections.at > 60_000) refreshDetections();
 }
 
+/** `fresh` d'abord, puis les autres, chaque passage une seule fois. */
+const mergeEvents = (fresh, list) => {
+  const seen = new Set();
+  return [...fresh, ...list].filter((x) => !seen.has(x.id) && seen.add(x.id)).slice(0, 60);
+};
+
+/** Un état complet vient d'arriver : la liaison avait été coupée, des passages ont pu manquer. La liste est relue
+ *  tout de suite si elle est à l'écran, sinon à la prochaine visite. */
+function staleDetections() {
+  detections.at = 0;
+  if (detections.loaded && tab === "cameras" && camPage === "events") refreshDetections();
+}
+
 async function refreshDetections() {
   detections.at = Date.now();
+  const during = []; // les passages reçus en direct pendant la lecture sont plus récents qu'elle
+  detections.during = during;
   try {
     const r = await loadEvents();
+    if (detections.during !== during) return; // une lecture plus récente a pris la place
     if (r === null) { detections.status = null; detections.error = "absent"; }
-    else { detections.list = r.events ?? []; detections.status = r.detection ?? null; detections.error = ""; }
+    else {
+      const known = new Map(detections.list.map((x) => [x.id, x]));
+      detections.list = mergeEvents(during, r.events ?? []);
+      // La capture d'un passage qui a avancé pendant la coupure est périmée.
+      for (const x of detections.list) {
+        const old = known.get(x.id);
+        if (old && (old.in_progress !== x.in_progress || old.end !== x.end)) thumbs.forget(x.id);
+      }
+      detections.status = r.detection ?? null;
+      detections.error = "";
+    }
   } catch (error) {
+    if (detections.during !== during) return;
     detections.error = reasonOf(error, "Événements indisponibles pour l'instant");
   }
+  detections.during = null;
   detections.loaded = true;
   syncHeader();
   if (tab === "cameras" && camPage === "events") renderEvents();
@@ -3544,8 +3575,11 @@ async function openFromUrl(url) {
   try {
     const ev = await api.request("GET", `/api/events/${encodeURIComponent(id)}`);
     if (ev) openEvent(ev);
-  } catch {
-    toast("Cet événement n'existe plus.", { error: true });
+  } catch (error) {
+    if (error?.status === 401) return;
+    // Seul un 404 dit que le passage est effacé ; sinon, il est peut-être toujours là.
+    if (error?.status === 404) toast("Cet événement n'existe plus.", { error: true });
+    else toast(reasonOf(error, "L'événement n'a pas pu être lu."), { error: true, retry: () => openFromUrl(url) });
   }
 }
 
