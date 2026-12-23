@@ -38,6 +38,7 @@ use crate::presence_ui::PresenceUi;
 use eframe::egui::{self, RichText};
 use ostal_server::backup;
 use ostal_server::setup::{self, IdentityComparison};
+use ostal_server_app::confirm::{self, Confirmation};
 use ostal_server_app::controller::{Cmd, Handle, Notice, State};
 use ostal_server_app::dest::{Dest, Page, Sheet};
 use ostal_server_app::labels;
@@ -95,6 +96,9 @@ pub fn run(handle: Handle, demo: bool, open: Option<Dest>) -> eframe::Result {
         event_loop_builder: Some(Box::new(|builder| {
             use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
             builder.with_activation_policy(ActivationPolicy::Accessory);
+            // Pas le menu par défaut de winit : son ⌘Q arrête l'application sans rien demander
+            // (voir `app_menu`).
+            builder.with_default_menu(false);
         })),
         ..Default::default()
     };
@@ -124,9 +128,37 @@ pub fn run(handle: Handle, demo: bool, open: Option<Dest>) -> eframe::Result {
                 .with_tooltip("Ostal Server")
                 .build()
                 .map_err(|e| format!("icône de la barre de menus : {e}"))?;
-            Ok(Box::new(App::new(handle, demo, tray, rx, open)))
+            let app_menu = app_menu().map_err(|e| format!("menu de l'application : {e}"))?;
+            Ok(Box::new(App::new(handle, demo, tray, app_menu, rx, open)))
         }),
     )
+}
+
+/// Le menu de l'application. Ostal Server n'ayant pas d'icône dans le Dock, il ne se voit pas,
+/// mais ses raccourcis répondent quand la fenêtre est au premier plan. ⌘Q y porte la même action
+/// que « Quitter » dans le menu de l'icône, donc la même question. La fermeture de session et
+/// l'extinction du Mac ne passent pas par ce menu : rien ne les retient.
+fn app_menu() -> tray_icon::menu::Result<Menu> {
+    let quit = MenuItem::with_id(
+        Action::Quit.id(),
+        "Quitter Ostal Server…",
+        true,
+        shortcut(&Action::Quit),
+    );
+    let items = Submenu::with_items(
+        "Ostal Server",
+        true,
+        &[
+            &PredefinedMenuItem::hide(Some("Masquer Ostal Server")),
+            &PredefinedMenuItem::hide_others(Some("Masquer les autres")),
+            &PredefinedMenuItem::show_all(Some("Tout afficher")),
+            &PredefinedMenuItem::separator(),
+            &quit,
+        ],
+    )?;
+    let bar = Menu::with_items(&[&items])?;
+    bar.init_for_nsapp();
+    Ok(bar)
 }
 
 /// Le focus est sur un bouton (ou une case) : Entrée est pour lui, pas pour l'action principale.
@@ -151,20 +183,6 @@ fn low_power_gpu(config: &mut eframe::egui_wgpu::WgpuConfiguration) {
     if let WgpuSetup::CreateNew(setup) = &mut config.wgpu_setup {
         setup.power_preference = wgpu::PowerPreference::LowPower;
     }
-}
-
-fn confirm_quit() -> bool {
-    use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
-    let quit = "Quitter".to_string();
-    let result = MessageDialog::new()
-        .set_level(MessageLevel::Warning)
-        .set_title("Quitter Ostal Server ?")
-        .set_description(
-            "Si vous quittez, les automatismes (règles) ne s'exécutent plus, les capteurs ne sont plus lus et l'app Ostal ne peut plus se connecter, jusqu'à la prochaine ouverture d'Ostal Server.",
-        )
-        .set_buttons(MessageButtons::OkCancelCustom(quit.clone(), "Annuler".into()))
-        .show();
-    result == MessageDialogResult::Ok || result == MessageDialogResult::Custom(quit)
 }
 
 /// Ce qu'un changement de phase du serveur déclenche.
@@ -483,6 +501,8 @@ struct App {
     /// Dernier débordement mesuré du contenu, en px (démo seulement).
     last_overflow: i32,
     tray: TrayIcon,
+    /// Le menu de l'application (voir `app_menu`) : gardé en vie tant qu'il est en place.
+    _app_menu: Menu,
     actions: Receiver<Action>,
     shown_menu: Vec<Entry>,
     /// Les éléments du menu natif en place, dans l'ordre de `shown_menu`.
@@ -587,6 +607,7 @@ impl App {
         handle: Handle,
         demo: bool,
         tray: TrayIcon,
+        app_menu: Menu,
         actions: Receiver<Action>,
         open_at_start: Option<Dest>,
     ) -> Self {
@@ -595,6 +616,7 @@ impl App {
             demo,
             last_overflow: i32::MIN,
             tray,
+            _app_menu: app_menu,
             actions,
             shown_menu: Vec::new(),
             native_menu: Vec::new(),
@@ -863,7 +885,7 @@ impl App {
         }
         let (tx, open) = (self.handle.tx.clone(), self.quit_dialog_open.clone());
         std::thread::spawn(move || {
-            let confirmed = confirm_quit();
+            let confirmed = confirm::ask(&Confirmation::Quit);
             open.store(false, Ordering::SeqCst);
             if confirmed {
                 let _ = tx.send(Cmd::Quit);
@@ -1171,7 +1193,8 @@ impl eframe::App for App {
     fn on_exit(&mut self) {
         // La démonstration lancée d'ici ne survit pas à cette application.
         self.demo_session.stop();
-        // Cmd+Q ou fin de session : arrêt propre du serveur avant de sortir.
+        // Fin de session ou extinction du Mac : arrêt propre du serveur avant de sortir. (⌘Q ne
+        // vient pas ici directement : il passe par la question de « Quitter », voir `app_menu`.)
         let _ = self.handle.tx.send(Cmd::Quit);
         // L'arrêt du serveur peut durer environ 17 s : on attend le signal du chef d'orchestre,
         // borné à 20 s.
@@ -1193,8 +1216,8 @@ impl eframe::App for App {
         // est consommé, et un `CancelClose` manquant serait pris par eframe pour une fermeture
         // définitive (`on_exit`, `Cmd::Quit`, sortie sans confirmation). Le même code sert les
         // deux types de passe (`ctx.input` voit `viewports` dans les deux ; les commandes
-        // envoyées sont exécutées dans les deux). Cmd+Q, la déconnexion et l'extinction ne
-        // passent pas par là : ce sont des arrêts de l'application, qui finissent dans `on_exit`.
+        // envoyées sont exécutées dans les deux). La déconnexion et l'extinction ne passent pas
+        // par là : ce sont des arrêts de l'application, qui finissent dans `on_exit`.
         if ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.hide_window(ctx);

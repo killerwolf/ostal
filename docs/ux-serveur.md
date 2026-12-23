@@ -142,6 +142,10 @@ Réglages…                         ⌘,
 Quitter Ostal Server…             ⌘Q
 ```
 
+⌘Q, fenêtre au premier plan comme menu ouvert, pose la même question que « Quitter Ostal
+Server… » ; « Annuler » est le bouton par défaut. La fermeture de session du Mac ne demande rien.
+La croix et ⌘W cachent seulement la fenêtre.
+
 Aucune ligne n'a plus de 40 caractères. L'icône garde ses quatre formes.
 
 ### Où est le code

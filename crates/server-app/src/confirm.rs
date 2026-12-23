@@ -1,6 +1,6 @@
 //! Les confirmations avant un geste qu'on ne peut pas défaire (voir `docs/ux-serveur.md`).
 //!
-//! Une alerte native (rfd), sur le modèle de « Quitter Ostal Server ? » : le texte dit ce qui va
+//! Une alerte native (rfd), comme « Quitter Ostal Server ? » : le texte dit ce qui va
 //! cesser de marcher, le bouton destructif porte le verbe (« Supprimer », « Révoquer »…) et
 //! **Annuler est le bouton par défaut**. Sur macOS le premier bouton est celui qui répond à
 //! Entrée et se place le plus à droite : Annuler est donc passé en premier, et seule la réponse
@@ -14,6 +14,8 @@ pub const CANCEL: &str = "Annuler";
 /// Les gestes destructeurs de la fenêtre qui se confirment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Confirmation {
+    /// Quitter l'application : le serveur s'arrête (menu « Quitter » et ⌘Q).
+    Quit,
     /// Supprimer le code secret (jeton de mode).
     DeleteModeToken,
     /// Révoquer le jeton de lecture (widget de l'iPhone).
@@ -73,6 +75,11 @@ impl Confirmation {
     /// Le titre, le texte et le verbe du bouton (textes de `Serveur-Confirmer.dc.html`).
     pub fn dialog(&self) -> Dialog {
         let (title, body, action): (String, String, &'static str) = match self {
+            Confirmation::Quit => (
+                "Quitter Ostal Server ?".into(),
+                "Si vous quittez, les automatismes (règles) ne s'exécutent plus, les capteurs ne sont plus lus et l'app Ostal ne peut plus se connecter, jusqu'à la prochaine ouverture d'Ostal Server.".into(),
+                "Quitter",
+            ),
             Confirmation::DeleteModeToken => (
                 "Supprimer le code ?".into(),
                 "Les raccourcis et les automatismes qui changent le mode cesseront de marcher. Le code ne se réaffiche pas : il faudra en créer un nouveau.".into(),
@@ -211,12 +218,13 @@ fn show_native(dialog: &Dialog) -> MessageDialogResult {
         .set_level(MessageLevel::Warning)
         .set_title(&dialog.title)
         .set_description(&dialog.body)
-        // Annuler d'abord : c'est lui le bouton par défaut.
-        .set_buttons(MessageButtons::OkCancelCustom(
-            CANCEL.into(),
-            dialog.action.into(),
-        ))
+        .set_buttons(buttons(dialog))
         .show()
+}
+
+/// Les deux boutons, dans l'ordre de l'alerte : Annuler d'abord, c'est lui le bouton par défaut.
+fn buttons(dialog: &Dialog) -> MessageButtons {
+    MessageButtons::OkCancelCustom(CANCEL.into(), dialog.action.into())
 }
 
 /// Pose la question avec `show` (l'alerte réelle, ou un double dans les tests) ; `true` si on
@@ -280,6 +288,7 @@ mod tests {
 
     fn all() -> Vec<Confirmation> {
         vec![
+            Confirmation::Quit,
             Confirmation::DeleteModeToken,
             Confirmation::RevokeReadToken,
             Confirmation::RevokeSubscription {
@@ -346,6 +355,19 @@ mod tests {
             ] {
                 assert!(!ask_with(&what, |_| other.clone()), "{what:?} {other:?}");
             }
+        }
+    }
+
+    #[test]
+    fn cancel_is_the_default_button_of_every_alert() {
+        // Sur macOS, le premier bouton répond à Entrée.
+        for what in all() {
+            let d = what.dialog();
+            assert!(
+                matches!(buttons(&d), MessageButtons::OkCancelCustom(first, second)
+                    if first == CANCEL && second == d.action),
+                "{what:?}"
+            );
         }
     }
 

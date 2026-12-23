@@ -17,7 +17,7 @@ Conventions : `E` écran/page, `A` alerte native, `M` menu, `C` composant transv
   - C02 **Bandeau « migré »** (`st.migrated`, `pages.rs:276`) : texte vert, demande de supprimer l'ancienne application « Matter Home Server ». Pas capturé.
   - C03 **Bandeau « Démonstration : appareils simulés »** (`pages.rs:423`, démo seulement) : texte, adresse + compte « demo » + mot de passe tiré au sort, bouton **Quitter la démonstration** (quitte sans confirmation). Visible sur toutes les captures.
   - C04 **Notice locale** en bas de page (`pages.rs:301`) : info verte d'une ligne, ou bandeau d'erreur rouge avec **Réessayer** (si reprise possible) et **✕**. Causes : appareil, notifications, révocations, code secret, démarrage à la connexion, mode.
-- Les deux seules fermetures de la fenêtre : la croix rouge (`ui.rs:~960`, cache la fenêtre, le serveur continue) et **Terminer** (E06). Cmd+Q quitte l'app.
+- Les deux seules fermetures de la fenêtre : la croix rouge (`ui.rs:~960`, cache la fenêtre, le serveur continue) et **Terminer** (E06). ⌘Q (fenêtre au premier plan ou menu de l'icône ouvert) pose la question de « Quitter Ostal Server » (A01) ; en démo, il quitte tout de suite.
 
 ---
 
