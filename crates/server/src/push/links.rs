@@ -1,16 +1,20 @@
-//! À quelle connexion tient chaque abonnement, et ce qu'on retient de ceux qui sont partis.
+//! De quelle connexion vient chaque abonnement, et ce qu'on retient de ceux qui sont partis.
 //!
-//! Un abonnement créé par l'app web porte la connexion (téléphone, ordinateur) qui l'a fait : il vit
-//! autant qu'elle. Déconnexion, coupure depuis un autre écran, expiration, nouveau mot de passe : le
-//! fil n'envoie plus rien, et l'abonnement est oublié.
+//! Un abonnement créé par l'app web porte la connexion (téléphone, ordinateur) qui l'a fait, et
+//! l'époque des sessions de la personne à ce moment. Il s'arrête quand quelqu'un le décide :
+//! déconnexion, coupure depuis un autre écran, nouveau mot de passe, compte désactivé, accès retiré.
+//! Une session qui **expire** (30 jours sans ouvrir l'app, 180 en tout) ne l'arrête pas : perdre les
+//! alertes en silence serait pire. Il reste dans la liste des appareils, et l'app le rattache à la
+//! nouvelle session quand la personne se reconnecte.
 //!
 //! - **Abonnements d'avant ce lien** : l'app les rattache à sa prochaine ouverture (elle renvoie son
-//!   abonnement à chaque démarrage). D'ici là ils reçoivent comme avant, [`UNLINKED_S`] au plus, et
-//!   plus du tout dès que le mot de passe de la personne change.
+//!   abonnement à chaque démarrage). D'ici là ils reçoivent comme avant, [`UNLINKED_S`] au plus :
+//!   [`REMIND_S`] avant la fin, un message demande d'ouvrir l'app ; sans lui, rien ne s'arrête. On ne
+//!   sait pas de quel appareil ils viennent : couper une connexion les oublie tous pour cette personne.
 //! - **Accès retiré par une personne** : l'app web se réabonne seule à chaque démarrage ; ce renvoi
 //!   automatique est refusé tant que « Autoriser » n'a pas été touché (`explicit`).
-//! - **Parti avec sa connexion** : le nom et les choix sont retenus, et repris quand le même appareil
-//!   se reconnecte.
+//! - **Parti sans refus** : le nom et les choix sont retenus, et repris quand le même appareil
+//!   revient.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -19,9 +23,10 @@ use protocol::wire::PushCategories;
 
 use super::store::{Stored, Subscription};
 
-/// Ce qu'un abonnement sans lien reçoit encore après la mise à jour : 30 jours, la durée d'une
-/// connexion inutilisée.
+/// Ce qu'un abonnement sans lien reçoit encore après la mise à jour.
 pub const UNLINKED_S: f64 = 30.0 * 86_400.0;
+/// Combien de temps avant la fin le message « Ouvrez Ostal » part (et au moins ce délai après lui).
+pub const REMIND_S: f64 = 5.0 * 86_400.0;
 /// Abonnements partis retenus au plus.
 const FORMER_MAX: usize = 64;
 
@@ -54,8 +59,15 @@ pub enum Link {
     Dead,
 }
 
-/// Dit l'état d'un abonnement d'après sa personne et sa connexion (`None` : sans lien).
-pub type LinkFilter = std::sync::Arc<dyn Fn(&str, Option<&str>) -> Link + Send + Sync>;
+/// La connexion qui demande un abonnement, et l'époque de sa session.
+#[derive(Debug, Clone, Copy)]
+pub struct Origin<'a> {
+    pub connection_id: &'a str,
+    pub epoch: u64,
+}
+
+/// Dit l'état d'un abonnement d'après sa personne et l'époque de sa session (`None` : sans lien).
+pub type LinkFilter = std::sync::Arc<dyn Fn(&str, Option<u64>) -> Link + Send + Sync>;
 
 fn hash(endpoint: &str) -> String {
     hex::encode(Sha256::digest(endpoint.as_bytes()))
@@ -74,7 +86,36 @@ pub fn link_of(
     if sub.connection_id.is_none() && unlinked_until.is_some_and(|t| now >= t) {
         return Link::Dead;
     }
-    filter(user, sub.connection_id.as_deref())
+    filter(user, sub.connection_id.is_some().then_some(sub.epoch))
+}
+
+/// L'échéance des abonnements sans lien. Aucune tant que le message n'est pas parti : jamais d'arrêt
+/// sans avoir prévenu (serveur éteint, notifications coupées entre-temps).
+pub fn deadline(stored: &Stored) -> Option<f64> {
+    stored.unlinked_until.filter(|_| stored.unlinked_reminded)
+}
+
+/// Est-ce le moment de prévenir ? Rend, une seule fois, les abonnements sans lien qui reçoivent
+/// encore ; leur échéance est repoussée si besoin à [`REMIND_S`] d'ici.
+pub fn remind(stored: &mut Stored, now: f64, filter: Option<&LinkFilter>) -> Vec<String> {
+    let Some(until) = stored.unlinked_until else {
+        return Vec::new();
+    };
+    if !stored.enabled || stored.unlinked_reminded || now < until - REMIND_S {
+        return Vec::new();
+    }
+    let ids: Vec<String> = stored
+        .subscriptions
+        .iter()
+        .filter(|s| s.connection_id.is_none() && s.user_id.is_some())
+        .filter(|s| link_of(s, None, now, filter) == Link::Alive)
+        .map(|s| s.id.clone())
+        .collect();
+    if !ids.is_empty() {
+        stored.unlinked_reminded = true;
+        stored.unlinked_until = Some(until.max(now + REMIND_S));
+    }
+    ids
 }
 
 /// Au chargement : s'il y a des abonnements sans lien, leur échéance (une seule fois). `true` : à
@@ -190,6 +231,7 @@ mod tests {
         let state = |i: usize, now| link_of(&stored.subscriptions[i], until, now, Some(&filter));
         assert_eq!(state(0, 1000.0 + UNLINKED_S - 1.0), Link::Alive);
         assert_eq!(state(0, 1000.0 + UNLINKED_S), Link::Dead);
+        assert_eq!(deadline(&stored), None, "pas prévenu : pas d'arrêt");
         assert_eq!(state(1, 1000.0 + UNLINKED_S), Link::Alive);
         // Tous rattachés : pas d'échéance à poser.
         let mut linked = Stored {
@@ -197,6 +239,44 @@ mod tests {
             ..Stored::default()
         };
         assert!(!set_deadline(&mut linked, 1000.0));
+    }
+
+    #[test]
+    fn the_reminder_leaves_once_and_always_before_the_end() {
+        let filter: LinkFilter = Arc::new(|u, _| {
+            if u == "lea" {
+                Link::Alive
+            } else {
+                Link::Paused
+            }
+        });
+        let mut paused = sub("c", None);
+        paused.user_id = Some("sam".into());
+        let fresh = Stored {
+            subscriptions: vec![sub("a", None), sub("b", Some("tel-1")), paused],
+            unlinked_until: Some(UNLINKED_S),
+            ..Stored::default()
+        };
+        let mut stored = fresh.clone();
+        let day = 86_400.0;
+        assert!(
+            remind(&mut stored, 24.9 * day, Some(&filter)).is_empty(),
+            "trop tôt"
+        );
+        assert_eq!(remind(&mut stored, 25.0 * day, Some(&filter)), ["a"]);
+        assert_eq!(deadline(&stored), Some(30.0 * day));
+        assert!(
+            remind(&mut stored, 26.0 * day, Some(&filter)).is_empty(),
+            "une fois"
+        );
+        // Le serveur était éteint, ou les notifications coupées : cinq jours de plus après le message.
+        let mut late = fresh.clone();
+        late.enabled = false;
+        assert!(remind(&mut late, 40.0 * day, Some(&filter)).is_empty());
+        assert_eq!(deadline(&late), None);
+        late.enabled = true;
+        assert_eq!(remind(&mut late, 40.0 * day, Some(&filter)), ["a"]);
+        assert_eq!(deadline(&late), Some(45.0 * day));
     }
 
     #[test]

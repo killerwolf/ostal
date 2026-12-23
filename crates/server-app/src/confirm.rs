@@ -29,7 +29,8 @@ pub enum Confirmation {
     /// Désactiver le compte d'une personne du foyer.
     DisableAccount { name: String },
     /// Couper la connexion d'un téléphone ou d'un ordinateur.
-    CutConnection { name: String },
+    /// `reopen` : les appareils abonnés aux notifications qu'elle oublie aussi, à rouvrir.
+    CutConnection { name: String, reopen: Vec<String> },
     /// Délier la box de la maison (présence par le Wi-Fi).
     UnlinkBox,
     /// Délier le compte Somfy (extension « Volets Somfy »).
@@ -118,9 +119,18 @@ impl Confirmation {
                 "Ses connexions, ses raccourcis et son widget cessent de marcher tout de suite, tant que le compte est désactivé. Le compte reste là : vous pouvez le réactiver, et ses raccourcis et son widget remarcheront.".into(),
                 "Désactiver",
             ),
-            Confirmation::CutConnection { name } => (
+            Confirmation::CutConnection { name, reopen } => (
                 format!("Couper la connexion « {name} » ?"),
-                "Elle se ferme tout de suite et ne reçoit plus de notifications ; les raccourcis, le widget et les agents créés depuis elle cessent de marcher. Ce téléphone ou cet ordinateur devra se reconnecter avec son identifiant et son mot de passe.".into(),
+                {
+                    let mut text = "Elle se ferme tout de suite et ne reçoit plus de notifications ; les raccourcis, le widget et les agents créés depuis elle cessent de marcher. Ce téléphone ou cet ordinateur devra se reconnecter avec son identifiant et son mot de passe.".to_string();
+                    if !reopen.is_empty() {
+                        text.push_str(&format!(
+                            " Pour recevoir encore les alertes, il faudra rouvrir Ostal sur : {}.",
+                            reopen.join(", ")
+                        ));
+                    }
+                    text
+                },
                 "Couper",
             ),
             Confirmation::RevokeAgent { label } => (
@@ -293,6 +303,7 @@ mod tests {
             Confirmation::DisableAccount { name: "Sam".into() },
             Confirmation::CutConnection {
                 name: "iPhone de Sam".into(),
+                reopen: vec!["« iPad »".into()],
             },
             Confirmation::UnlinkBox,
             Confirmation::UnlinkSomfy,

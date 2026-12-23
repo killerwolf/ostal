@@ -56,7 +56,8 @@ attaque répartie sur plusieurs adresses ne peut pas enfermer le propriétaire d
 seulement ralentie : une seule vérification de mot de passe à la fois pour tout le serveur
 (les demandes font la queue dans l'ordre d'arrivée) et 250 ms de pause avant la réponse à un
 échec. Un jeton est aléatoire (256 bits), stocké haché, expire après 30 jours sans usage
-(180 jours au plus) et se révoque (`POST /api/logout`).
+(180 jours au plus) et se révoque (`POST /api/logout`). Une session expirée n'arrête pas les
+notifications de l'appareil ; une session révoquée, si.
 
 **Limites de connexion** : 128 connexions en tout, 16 au plus par adresse IP (les suivantes sont
 fermées sans réponse), poignée de main TLS en 10 s, en-têtes en 10 s, et **15 s sans recevoir
@@ -452,7 +453,7 @@ client qui ne connaît pas l'événement `detection` l'ignore (`Unknown`), une c
 
   | route | réponse |
   |---|---|
-  | `GET /api/events?since=&camera=&limit=` | `{"events": […], "detection": {"available", "engine", "watched", "paused", "paused_cameras", "pause_reason"}}`, les plus récents d'abord ; `limit` 100 par défaut, 1000 au plus |
+  | `GET /api/events?since=&camera=&limit=` | (avec un **jeton de lecture** : toujours `events: []` et une `detection` vide) `{"events": […], "detection": {"available", "engine", "watched", "paused", "paused_cameras", "pause_reason"}}`, les plus récents d'abord ; `limit` 100 par défaut, 1000 au plus |
   | `GET /api/events/{id}` | l'événement |
   | `DELETE /api/events/{id}` | `202` ; `404` (`detail`) s'il n'existe pas |
   | `GET /api/events/{id}/snapshot` | la meilleure image, `image/jpeg` |
@@ -483,7 +484,8 @@ un abonnement inconnu ; `unavailable` pour l'essai quand les notifications sont 
 
 Un abonnement vu par les clients : `id` (16 caractères hexadécimaux), `label`, `user_agent`,
 `service` (`Apple`, `Google`, `Mozilla`, `Microsoft`), `created_at`, `last_sent_at`, `last_error`,
-`categories` (`rules`, `detections`, `battery`, `unreachable`, `agent_requests`, booléens ; un champ absent vaut « coché »). L'adresse d'abonnement et
+`categories` (`rules`, `detections`, `battery`, `unreachable`, `agent_requests`, booléens ; un champ absent vaut « coché »), et
+`unlinked` (`true` : abonné avant la mise à jour et app pas rouverte depuis ; absent sinon). L'adresse d'abonnement et
 les clés ne sont jamais renvoyées. Le message reçu par le service worker (chiffré `aes128gcm`) :
 `{"title", "body", "url", "tag"?}`, `url` sous `/app/` (`/app/#evenement=<id>` pour un passage).
 

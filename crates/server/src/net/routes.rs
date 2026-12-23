@@ -1188,17 +1188,19 @@ async fn logout(
         let revoked = auth.sessions.revoke(&session.id);
         // Ses notifications s'arrêtent avec elle (ses raccourcis, son widget et ses agents, non :
         // c'est « Retirer l'accès » depuis un autre appareil qui les coupe).
-        if let Some(connection) = connection {
+        let silenced = connection.map_or(Ok(0), |connection| {
             hub.push()
-                .drop_connection(Some(&session.user_id), &connection);
-        }
-        revoked.map_err(|e| {
-            log::error!("déconnexion non enregistrée : {e:#}");
-            ApiError::with_detail(
-                ErrorCode::Internal,
-                "la déconnexion n'a pas pu être enregistrée sur le serveur (disque plein ?)",
-            )
-        })
+                .drop_connection(Some(&session.user_id), &connection, &[])
+        });
+        revoked
+            .and_then(|_| silenced.map_err(|_| anyhow::anyhow!("abonnement non oublié")))
+            .map_err(|e| {
+                log::error!("déconnexion non enregistrée : {e:#}");
+                ApiError::with_detail(
+                    ErrorCode::Internal,
+                    "la déconnexion n'a pas pu être enregistrée sur le serveur (disque plein ?)",
+                )
+            })
     })
     .await;
     let name = who

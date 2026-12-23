@@ -27,19 +27,24 @@ pub fn cut_connection(
     id: &str,
     who: &Who,
 ) -> Result<bool, ApiError> {
-    // Son nom, pris avant la coupure : après, la connexion n'existe plus.
-    let name = auth
+    // Son nom et sa personne, pris avant la coupure : après, la connexion n'existe plus.
+    let (names, owners): (Vec<String>, Vec<String>) = auth
         .sessions
         .connections()
         .into_iter()
-        .find(|c| c.id == id && user_id.is_none_or(|u| u == c.user_id))
-        .map(|c| c.name)
-        .unwrap_or_default();
+        .filter(|c| c.id == id && user_id.is_none_or(|u| u == c.user_id))
+        .map(|c| (c.name, c.user_id))
+        .unzip();
+    let name = names.into_iter().next().unwrap_or_default();
     let mut found = auth.sessions.block_connection(user_id, id) > 0;
     // Chacun est essayé, même si un autre échoue.
     let mut failed = false;
     if let Some(hub) = hub {
         match hub.revoke_installation_tokens(user_id, id) {
+            Ok(n) => found |= n > 0,
+            Err(_) => failed = true,
+        }
+        match hub.push().drop_connection(user_id, id, &owners) {
             Ok(n) => found |= n > 0,
             Err(_) => failed = true,
         }
@@ -66,8 +71,6 @@ pub fn cut_connection(
         Ok(found)
     };
     if let Some(hub) = hub {
-        // Sa session est refusée : plus rien ne part déjà vers elle, ceci n'est que du ménage.
-        hub.push().drop_connection(user_id, id);
         for agent in &agents {
             hub.audit()
                 .record(Entry::new(Action::AgentRevoked, who).target(&agent.label));

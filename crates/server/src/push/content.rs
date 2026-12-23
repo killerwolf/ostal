@@ -305,6 +305,16 @@ pub fn test_message() -> PushPayload {
     }
 }
 
+/// Pour un appareil abonné avant la mise à jour et jamais rouvert depuis (voir [`super::links`]).
+pub fn reopen_message() -> PushPayload {
+    PushPayload {
+        title: "Ostal".into(),
+        body: "Ouvrez Ostal pour continuer à recevoir les alertes.".into(),
+        url: HOME_URL.into(),
+        tag: Some("rouvrir".into()),
+    }
+}
+
 /// Une demande d'un agent d'IA à valider. Le texte reste **générique** : il s'affiche sur l'écran
 /// verrouillé, où ni le mode demandé (« Vacances » dit que la maison est vide) ni l'appareil visé
 /// n'ont leur place. Seul le libellé de l'agent, choisi par la personne, y figure.

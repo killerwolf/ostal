@@ -52,10 +52,14 @@ pub struct Subscription {
     /// d'autre ne change dans le fichier).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_id: Option<String>,
-    /// La connexion qui l'a créé (voir [`super::links`]) : il vit autant qu'elle. Absent des
-    /// abonnements d'avant ce champ, jusqu'à la prochaine ouverture de l'app sur l'appareil.
+    /// La connexion qui l'a créé (voir [`super::links`]). Absent des abonnements d'avant ce champ,
+    /// jusqu'à la prochaine ouverture de l'app sur l'appareil.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection_id: Option<String>,
+    /// L'époque des sessions de la personne quand cette connexion l'a envoyé : il ne vaut plus rien
+    /// si elle a changé (nouveau mot de passe, compte désactivé). N'a de sens qu'avec une connexion.
+    #[serde(default)]
+    pub epoch: u64,
 }
 
 /// Le contenu de `push.json`.
@@ -73,7 +77,10 @@ pub struct Stored {
     /// Jusqu'à quand un abonnement sans connexion reçoit encore (secondes Unix).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unlinked_until: Option<f64>,
-    /// Les abonnements partis : accès retiré, ou connexion fermée.
+    /// Ils ont reçu « Ouvrez Ostal pour continuer à recevoir les alertes. ».
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unlinked_reminded: bool,
+    /// Les abonnements partis : accès retiré, ou connexion coupée.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub former: Vec<super::links::Former>,
 }
@@ -86,6 +93,7 @@ impl Default for Stored {
             battery_alerted: BTreeSet::new(),
             battery_percent: BTreeSet::new(),
             unlinked_until: None,
+            unlinked_reminded: false,
             former: Vec::new(),
         }
     }

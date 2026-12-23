@@ -2386,7 +2386,7 @@ async function confirmLogout() {
   if (!await askConfirm({ title: "Se déconnecter ?", text: "Il faudra saisir de nouveau l'identifiant et le mot de passe. D'ici là, cet appareil ne recevra plus de notifications.", action: "Se déconnecter" })) return;
   const done = await api.logout();
   showLogin();
-  // La maison n'a pas pu l'enregistrer : l'appareil se désabonne lui-même, pour ne plus rien recevoir.
+  // La maison ne l'a pas enregistré : l'appareil se désabonne lui-même, pour ne plus rien recevoir.
   if (!done && "serviceWorker" in navigator) {
     loadRegistration().then((registration) => registration?.pushManager && push.forgetHere(registration)).catch(() => {});
   }
@@ -2629,8 +2629,16 @@ async function loadConnections() {
 
 const THIS_DEVICE = { iphone: "Cet iPhone", ipad: "Cet iPad", android: "Ce téléphone", computer: "Cet ordinateur" };
 
+/** Des appareils abonnés avant la mise à jour, jamais rouverts depuis : la coupure les oublie aussi (rien
+ *  ne dit de quel appareil ils viennent). */
+async function reopenHint() {
+  const status = await api.request("GET", "/api/push").catch(() => null);
+  const names = (status?.subscriptions ?? []).filter((s) => s.unlinked).map((s) => `« ${s.label} »`);
+  return names.length ? ` Pour recevoir encore les alertes, il faudra rouvrir Ostal sur : ${names.join(", ")}.` : "";
+}
+
 async function cutConnection(c) {
-  const text = `« ${c.name} » est déconnecté tout de suite et ne reçoit plus de notifications. Les raccourcis, le widget et les agents créés depuis cette connexion cessent de marcher.`;
+  const text = `« ${c.name} » est déconnecté tout de suite et ne reçoit plus de notifications. Les raccourcis, le widget et les agents créés depuis cette connexion cessent de marcher.${await reopenHint()}`;
   if (!await askConfirm({ title: `Retirer l'accès de « ${c.name} » ?`, text, action: "Retirer l'accès" })) return;
   connUi.busy = true;
   connUi.error = "";

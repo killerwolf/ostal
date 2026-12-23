@@ -86,7 +86,7 @@ les données restent sur le Mac qui le fait tourner, dans :
 | `models/` | facultatif (utilisateurs avancés) : modèle de détection et ONNX Runtime pris quand l'application n'embarque pas les siens ; `coreml-cache/` (modèle compilé par CoreML, 0700) ; pas dans la sauvegarde |
 | `serveur/descriptions.json` | réglages des [descriptions](descriptions.md) (ticket n° 19) **et clé d'API Anthropic**, en clair, droits 0600 ; propre à ce Mac, **jamais exportée** dans la sauvegarde (la clé se ressaisit sur un autre Mac) |
 | `serveur/push-vapid.json` | clé privée VAPID des [notifications](notifications.md) (ticket n° 17), droits 0600 ; propre à ce Mac, **jamais exportée** (une nouvelle clé oublie les abonnements : les appareils se réabonnent) |
-| `serveur/push.json` | [notifications](notifications.md) : réglage général, abonnements des appareils (adresse d'abonnement, clés `p256dh` et `auth`, nom, catégories, connexion), les 64 derniers abonnements partis (empreinte de l'adresse seulement) et appareils déjà signalés pour leur pile, droits 0600 ; **jamais exporté** |
+| `serveur/push.json` | [notifications](notifications.md) : réglage général, abonnements des appareils (adresse d'abonnement, clés `p256dh` et `auth`, nom, catégories, connexion), l'échéance de ceux d'avant la mise à jour, les 64 derniers abonnements partis (empreinte de l'adresse seulement) et appareils déjà signalés pour leur pile, droits 0600 ; **jamais exporté** |
 | `detection.json` | facultatif : plafond des événements, images analysées par seconde |
 
 En mode démo, l'application utilise `maison-demo.json` et `regles-demo.json`, et n'écrit

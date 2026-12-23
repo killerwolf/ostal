@@ -383,16 +383,6 @@ impl SessionStore {
             .map(|s| s.connection().id)
     }
 
-    /// Les époques des sessions vivantes de cette connexion pour cette personne.
-    pub fn epochs_of(&self, user_id: &str, connection_id: &str) -> Vec<u64> {
-        let t = now();
-        self.lock()
-            .iter()
-            .filter(|s| s.is_open(t) && Self::is_connection(s, Some(user_id), connection_id))
-            .map(|s| s.epoch)
-            .collect()
-    }
-
     fn is_connection(s: &Stored, user_id: Option<&str>, connection_id: &str) -> bool {
         s.connection().id == connection_id && user_id.is_none_or(|u| u == s.user_id)
     }
@@ -501,18 +491,13 @@ mod tests {
     fn expired_sessions_are_refused_and_dropped() {
         let dir = temp("exp");
         let store = SessionStore::open(&dir).unwrap();
-        let s = store.create("c", 3);
-        let session = store.validate(&s.token).unwrap();
-        let id = store.connection_of(&session.id).unwrap();
-        assert_eq!(store.epochs_of("c", &id), [3]);
+        let s = store.create("c", 0);
         // On vieillit la session dans le fichier.
         {
             let mut sessions = store.lock();
             sessions[0].expires = now() - 1.0;
             store.save(&sessions);
         }
-        // Ses notifications s'arrêtent avec elle.
-        assert!(store.epochs_of("c", &id).is_empty());
         assert!(store.validate(&s.token).is_none());
         let reopened = SessionStore::open(&dir).unwrap();
         assert_eq!(reopened.count(), 0);

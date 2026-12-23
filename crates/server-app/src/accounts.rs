@@ -203,6 +203,18 @@ pub fn cut_connection(auth: &Auth, hub: Option<&Hub>, id: &str) -> Result<bool, 
         .map_err(|e| e.detail.unwrap_or_else(|| "écriture impossible".into()))
 }
 
+/// Les appareils abonnés aux notifications avant la mise à jour et jamais rouverts depuis, chez la
+/// personne de cette connexion : la coupure les oublie aussi, il faudra y rouvrir Ostal.
+pub fn to_reopen(auth: &Auth, hub: &Hub, id: &str) -> Vec<String> {
+    let connections = auth.sessions.connections();
+    let Some(c) = connections.iter().find(|c| c.id == id) else {
+        return Vec::new();
+    };
+    let status = hub.push().status_for(&c.user_id);
+    let unlinked = status.subscriptions.iter().filter(|s| s.unlinked);
+    unlinked.map(|s| format!("« {} »", s.label)).collect()
+}
+
 /// « 3 connexions », « 1 connexion », « aucune connexion ».
 pub fn count_label(n: usize) -> String {
     match n {

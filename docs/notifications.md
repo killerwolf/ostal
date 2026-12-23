@@ -80,10 +80,16 @@ Le service de push renouvelle parfois un abonnement : le service worker se réab
 et l'app web renvoie l'abonnement au serveur **à chaque démarrage** (sans rien demander). Le nom
 d'un appareil abonné n'est donné qu'à la création : un renvoi ne l'écrase pas.
 
-**Un abonnement vit autant que la connexion qui l'a créé.** Déconnexion, « Retirer l'accès » à la
-connexion depuis un autre écran, connexion expirée, nouveau mot de passe, compte désactivé : l'appareil
-ne reçoit plus rien, tout de suite, et son abonnement est oublié dans la minute. Quand le même appareil
-se reconnecte, l'app renvoie son abonnement et il retrouve son nom et ses choix.
+**Un abonnement est rattaché à la connexion qui l'a créé.** Il s'arrête tout de suite, et il est oublié dans
+la minute, dans ces cas : déconnexion, « Retirer l'accès » à la connexion depuis un autre écran, nouveau mot
+de passe, compte désactivé. Quand le même appareil se reconnecte, l'app renvoie son abonnement et il retrouve
+son nom et ses choix.
+
+**Une connexion qui expire n'arrête pas les notifications** (30 jours sans ouvrir l'app, ou 180 jours en
+tout) : ce serait perdre les alertes sans le savoir. L'appareil n'est plus dans les connexions ouvertes, mais
+il reste dans « Appareils abonnés », où on peut lui retirer l'accès, et il se rattache à la nouvelle connexion
+quand la personne se reconnecte. Si l'app a été supprimée du téléphone, le service de push le dit et
+l'abonnement est oublié.
 
 ## Ce qui sort du serveur
 
@@ -138,11 +144,12 @@ Dans `serveur/` (dossier 0700, fichiers 0600), **jamais exportés** dans une sau
 - Le Mac du serveur doit être allumé et joindre Internet (le service d'Apple) ; l'iPhone, lui, n'a
   pas besoin d'être sur le tailnet pour **recevoir** une notification, seulement pour ouvrir la
   fiche ensuite.
-- **Une connexion inutilisée 30 jours expire** (180 jours au plus en tout), et ses notifications avec elle :
-  un téléphone qui n'ouvre jamais l'app cesse de recevoir. Rouvrir l'app et se connecter les remet.
-- **Appareils abonnés avant cette règle** : ils reçoivent comme avant et se rattachent à leur connexion en
-  ouvrant l'app. Ceux qui ne l'ouvrent pas dans les 30 jours qui suivent la mise à jour, ou dont le mot de
-  passe du compte change avant, sont oubliés.
+- **Appareils abonnés avant cette règle** (jusqu'à la 2.1.0) : rien ne dit de quelle connexion ils viennent.
+  Ils reçoivent comme avant et se rattachent en ouvrant l'app. Cinq jours avant la fin d'un délai de 30 jours,
+  ceux qui ne l'ont pas fait reçoivent une fois « Ouvrez Ostal pour continuer à recevoir les alertes. » ;
+  sans réponse, ils s'arrêtent. Sans ce message (serveur éteint, notifications coupées), rien ne s'arrête :
+  il part plus tard, et laisse cinq jours. Entre-temps, **couper une connexion** ou changer le mot de passe
+  oublie aussi ceux de la personne : la confirmation les nomme, et ils reviennent en ouvrant l'app.
 - 20 appareils abonnés au plus. Un message trop long est coupé (80 caractères de titre, 240 de corps).
 - Si le service de push est saturé (429, 5xx), un seul nouvel essai ; ensuite le message est perdu
   (l'erreur s'affiche sur la ligne de l'appareil).

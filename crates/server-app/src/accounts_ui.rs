@@ -253,7 +253,11 @@ impl AccountsUi {
         if self.cutting.is_some() {
             return;
         }
-        if !confirm::ask(&Confirmation::CutConnection { name: name.into() }) {
+        let reopen = hub.map_or_else(Vec::new, |hub| accounts::to_reopen(auth, hub, id));
+        if !confirm::ask(&Confirmation::CutConnection {
+            name: name.into(),
+            reopen,
+        }) {
             return;
         }
         let (auth, hub, ctx) = (auth.clone(), hub.cloned(), ctx.clone());

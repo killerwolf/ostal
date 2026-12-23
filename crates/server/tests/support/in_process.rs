@@ -46,7 +46,10 @@ pub struct Setup<'a> {
 pub fn start(setup: Setup<'_>) -> Rig {
     std::fs::create_dir_all(setup.data_dir).unwrap();
     let dir = security::server_dir(setup.data_dir).unwrap();
-    account::create(&dir, USER, setup.password, true).unwrap();
+    // Un dossier déjà servi garde son compte : redémarrer ne change pas l'identifiant de la personne.
+    if !account::any_account_file(&dir) {
+        account::create(&dir, USER, setup.password, true).unwrap();
+    }
     let identity = tls::load_or_create(&dir).unwrap();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)

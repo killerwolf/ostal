@@ -173,10 +173,11 @@ export async function login(username, password) {
   save(result.token, String(username).trim());
 }
 
-/** Se déconnecte. `false` : le serveur n'a pas pu l'enregistrer (injoignable, disque plein). */
+/** Se déconnecte. `false` : le serveur ne l'a pas enregistré (injoignable, disque plein, ou session déjà
+ *  expirée : il enverrait encore des notifications à cet appareil). */
 export async function logout() {
   let done = true;
-  try { await request("POST", "/api/logout"); } catch (error) { done = error?.status === 401; /* déjà révoqué */ }
+  try { await request("POST", "/api/logout"); } catch { done = false; }
   save(null);
   return done;
 }

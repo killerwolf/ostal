@@ -485,42 +485,71 @@ fn a_removed_device_does_not_subscribe_itself_again() {
     });
 }
 
-/// Un `push.json` d'avant le lien : le téléphone reçoit toujours, puis se rattache en rouvrant l'app.
-#[test]
-fn a_subscription_from_before_the_link_keeps_working_until_the_app_links_it() {
-    let dir = common::temp_dir("push-ancien");
-    // La clé du serveur existe déjà (sinon les abonnements sont oubliés).
-    drop(ostal_server::push::Push::new(&dir, false));
-    let file = dir.join("serveur/push.json");
-    std::fs::write(
-        &file,
-        json!({"enabled": true, "subscriptions": [{
-            "id": "0123456789abcdef", "endpoint": PHONE, "p256dh": UA_PUBLIC, "auth": AUTH,
-            "label": "iPhone", "created_at": 1_700_000_000.0,
-        }, {
-            "id": "fedcba9876543210", "endpoint": TABLET, "p256dh": UA_PUBLIC, "auth": AUTH,
-            "label": "iPad", "created_at": 1_700_000_000.0,
-        }], "battery_alerted": [], "battery_percent": []})
-        .to_string(),
-    )
-    .unwrap();
-    let rig = in_process::start(in_process::Setup {
-        data_dir: &dir,
+fn start(dir: &std::path::Path) -> in_process::Rig {
+    in_process::start(in_process::Setup {
+        data_dir: dir,
         listen: "127.0.0.1:0",
         password: PASSWORD,
         camera_addr: "127.0.0.1:0",
         camera: Default::default(),
         client_write_timeout: Duration::from_secs(10),
+    })
+}
+
+/// Un serveur dont le `push.json` date d'avant le lien : un téléphone et une tablette abonnés.
+fn rig_from_before(tag: &str) -> (std::path::PathBuf, in_process::Rig) {
+    let dir = common::temp_dir(tag);
+    // La clé du serveur existe déjà (sinon les abonnements sont oubliés).
+    drop(ostal_server::push::Push::new(&dir, false));
+    let old = |id: &str, endpoint: &str, label: &str| {
+        json!({
+            "id": id, "endpoint": endpoint, "p256dh": UA_PUBLIC, "auth": AUTH,
+            "label": label, "created_at": 1_700_000_000.0,
+        })
+    };
+    let file = json!({
+        "enabled": true, "battery_alerted": [], "battery_percent": [],
+        "subscriptions": [
+            old("0123456789abcdef", PHONE, "iPhone"),
+            old("fedcba9876543210", TABLET, "iPad"),
+        ],
     });
+    std::fs::write(dir.join("serveur/push.json"), file.to_string()).unwrap();
+    let rig = start(&dir);
+    (dir, rig)
+}
+
+async fn cut(client: &Client, token: &str, id: &str) -> u16 {
+    let path = format!("/api/me/installations/{id}");
+    client
+        .request("DELETE", &path, Some(token), None)
+        .await
+        .status
+}
+
+/// Un `push.json` d'avant le lien : les appareils reçoivent toujours, et se rattachent en rouvrant
+/// l'app. Des comptes illisibles n'effacent rien ; un nouveau mot de passe arrête tout.
+#[test]
+fn a_subscription_from_before_the_link_keeps_working_until_the_app_links_it() {
+    let (dir, rig) = rig_from_before("push-ancien");
     let fake = Arc::new(FakeService::default());
     rig.hub.push().set_transport(fake.clone());
     let client = Client::new(rig.server.addr, &rig.fingerprint);
     let rt = common::runtime();
-    let (phone, mac) = rt.block_on(async {
+    rt.block_on(async {
         let phone = login_from(&client, PASSWORD, "iphone-a-001").await;
         let mac = login_from(&client, PASSWORD, "mac-demo-0001").await;
         assert_eq!(post(&client, &mac, MAC, true).await.status, 200);
-        (phone, mac)
+        let r = post(&client, &phone, PHONE, false).await.json();
+        assert_eq!(r["id"], "0123456789abcdef", "le même abonnement");
+        assert!(r["unlinked"].is_null());
+        let unlinked: Vec<Value> = subscriptions(&client, &mac)
+            .await
+            .into_iter()
+            .filter(|s| s["unlinked"] == true)
+            .collect();
+        assert_eq!(unlinked.len(), 1);
+        assert_eq!(unlinked[0]["label"], "iPad");
     });
     rig.hub.push().sweep_links();
     assert_eq!(reached(&rig, &fake), [MAC, TABLET, PHONE]);
@@ -531,26 +560,7 @@ fn a_subscription_from_before_the_link_keeps_working_until_the_app_links_it() {
     rig.hub.push().sweep_links();
     std::fs::write(&accounts, good).unwrap();
     assert_eq!(rig.hub.push().status().subscriptions.len(), 3);
-    let saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    assert!(saved["unlinked_until"].as_f64().unwrap() > 1_700_000_000.0);
-    for sub in saved["subscriptions"].as_array().unwrap() {
-        assert!(sub["user_id"].is_string(), "{sub}");
-    }
-    rt.block_on(async {
-        let r = post(&client, &phone, PHONE, false).await;
-        assert_eq!(r.json()["id"], "0123456789abcdef", "le même abonnement");
-        let cut = client
-            .request(
-                "DELETE",
-                "/api/me/installations/iphone-a-001",
-                Some(&mac),
-                None,
-            )
-            .await;
-        assert_eq!(cut.status, 204);
-    });
-    assert_eq!(reached(&rig, &fake), [MAC, TABLET]);
-    // Jamais rattaché : le nouveau mot de passe l'arrête aussi.
+    // Jamais rattachée : le nouveau mot de passe arrête aussi la tablette.
     let new = "un-nouveau-mot-de-passe-jetable";
     let sdir = dir.join("serveur");
     ostal_server::security::account::set_password(&sdir, in_process::USER, new).unwrap();
@@ -559,4 +569,121 @@ fn a_subscription_from_before_the_link_keeps_working_until_the_app_links_it() {
         assert_eq!(post(&client, &mac, MAC, false).await.status, 200);
     });
     assert_eq!(reached(&rig, &fake), [MAC]);
+}
+
+/// Un téléphone perdu dont l'abonnement n'est pas encore rattaché : le couper l'arrête quand même.
+/// Rien ne dit lequel est le sien : tous ceux de la personne sans lien partent, sans refus retenu.
+#[test]
+fn cutting_a_phone_also_stops_the_subscriptions_nobody_linked_yet() {
+    let (_dir, rig) = rig_from_before("push-ancien-coupe");
+    let fake = Arc::new(FakeService::default());
+    rig.hub.push().set_transport(fake.clone());
+    let client = Client::new(rig.server.addr, &rig.fingerprint);
+    let rt = common::runtime();
+    let mac = rt.block_on(async {
+        login_from(&client, PASSWORD, "iphone-a-001").await;
+        let mac = login_from(&client, PASSWORD, "mac-demo-0001").await;
+        assert_eq!(post(&client, &mac, MAC, true).await.status, 200);
+        mac
+    });
+    assert_eq!(reached(&rig, &fake).len(), 3);
+    rt.block_on(async {
+        assert_eq!(cut(&client, &mac, "iphone-a-001").await, 204);
+    });
+    assert_eq!(reached(&rig, &fake), [MAC]);
+    // La tablette, elle, revient à sa prochaine ouverture, sans toucher « Autoriser ».
+    rt.block_on(async {
+        let tablet = login_from(&client, PASSWORD, "ipad-demo-001").await;
+        let back = post(&client, &tablet, TABLET, false).await;
+        assert_eq!(back.status, 200, "{}", back.text());
+        assert_eq!(back.json()["label"], "iPad");
+    });
+    assert_eq!(reached(&rig, &fake), [MAC, TABLET]);
+}
+
+/// Une session expirée n'est pas une coupure : les alertes continuent, l'appareil reste dans la liste,
+/// se retire, et se rattache quand la personne se reconnecte.
+#[test]
+fn an_expired_session_does_not_stop_the_notifications() {
+    let dir = common::temp_dir("push-expire");
+    let rt = common::runtime();
+    let phone = {
+        let rig = start(&dir);
+        let client = Client::new(rig.server.addr, &rig.fingerprint);
+        rt.block_on(async {
+            let phone = login_from(&client, PASSWORD, "iphone-a-001").await;
+            assert_eq!(post(&client, &phone, PHONE, true).await.status, 200);
+            let tablet = login_from(&client, PASSWORD, "ipad-demo-001").await;
+            assert_eq!(post(&client, &tablet, TABLET, true).await.status, 200);
+            phone
+        })
+    };
+    // 30 jours sans ouvrir l'app : la session du téléphone et celle de la tablette sont finies.
+    let file = dir.join("serveur/sessions.json");
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    for s in saved["sessions"].as_array_mut().unwrap() {
+        s["expires"] = json!(1_700_000_000.0);
+    }
+    std::fs::write(&file, saved.to_string()).unwrap();
+
+    let rig = start(&dir);
+    let fake = Arc::new(FakeService::default());
+    rig.hub.push().set_transport(fake.clone());
+    let client = Client::new(rig.server.addr, &rig.fingerprint);
+    let mac = rt.block_on(async {
+        assert_eq!(client.get("/api/state", &phone).await.status, 401);
+        let mac = login_from(&client, PASSWORD, "mac-demo-0001").await;
+        assert_eq!(post(&client, &mac, MAC, true).await.status, 200);
+        mac
+    });
+    rig.hub.push().sweep_links();
+    assert_eq!(reached(&rig, &fake), [MAC, TABLET, PHONE]);
+    // Toujours visible, et retirable.
+    rt.block_on(async {
+        let list = subscriptions(&client, &mac).await;
+        assert_eq!(list.len(), 3);
+        let id = rig.hub.push().status().subscriptions[1].id.clone();
+        let path = format!("/api/push/subscriptions/{id}");
+        let r = client.request("DELETE", &path, Some(&mac), None).await;
+        assert_eq!(r.status, 202);
+    });
+    assert_eq!(reached(&rig, &fake), [MAC, PHONE]);
+    // La personne se reconnecte sur le téléphone, puis le coupe : cette fois tout s'arrête.
+    rt.block_on(async {
+        let phone = login_from(&client, PASSWORD, "iphone-b-002").await;
+        assert_eq!(post(&client, &phone, PHONE, false).await.status, 200);
+        assert_eq!(subscriptions(&client, &mac).await.len(), 2);
+        assert_eq!(cut(&client, &mac, "iphone-b-002").await, 204);
+    });
+    assert_eq!(reached(&rig, &fake), [MAC]);
+}
+
+/// Disque plein : la coupure le dit, l'appareil ne reçoit plus rien, et recommencer l'oublie pour de bon.
+#[test]
+fn a_cut_that_cannot_be_written_still_silences_the_phone() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = common::temp_dir("push-plein");
+    let rig = start(&dir);
+    let fake = Arc::new(FakeService::default());
+    rig.hub.push().set_transport(fake.clone());
+    let client = Client::new(rig.server.addr, &rig.fingerprint);
+    let rt = common::runtime();
+    let mac = rt.block_on(async {
+        let phone = login_from(&client, PASSWORD, "iphone-a-001").await;
+        assert_eq!(post(&client, &phone, PHONE, true).await.status, 200);
+        let mac = login_from(&client, PASSWORD, "mac-demo-0001").await;
+        assert_eq!(post(&client, &mac, MAC, true).await.status, 200);
+        mac
+    });
+    let sdir = dir.join("serveur");
+    let mode = |m| std::fs::set_permissions(&sdir, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o500);
+    let refused = rt.block_on(cut(&client, &mac, "iphone-a-001"));
+    let during = reached(&rig, &fake);
+    mode(0o700);
+    assert_eq!(refused, 500);
+    assert_eq!(during, [MAC]);
+    assert_eq!(rt.block_on(cut(&client, &mac, "iphone-a-001")), 204);
+    let saved = std::fs::read_to_string(sdir.join("push.json")).unwrap();
+    assert!(!saved.contains(PHONE), "effacé du disque");
 }

@@ -497,6 +497,62 @@ fn messages_go_to_every_active_person_with_their_own_categories() {
     assert_eq!(fake.count(), 4);
 }
 
+/// Un appareil d'avant la mise à jour, jamais rouvert : prévenu une fois, puis arrêté à l'échéance.
+#[test]
+fn an_unlinked_device_is_told_to_open_the_app_once_before_it_stops() {
+    let (push, _, dir) = rig("rappel");
+    push.subscribe_for("lea", request(APPLE), "").unwrap();
+    push.subscribe_from(
+        "lea",
+        links::Origin {
+            connection_id: "tel-00001",
+            epoch: 0,
+        },
+        request(GOOGLE),
+        "",
+    )
+    .unwrap();
+    let file = dir.join(crate::persistence::SERVER_DIR).join(store::FILE);
+    let restart = |until: f64| {
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        saved["unlinked_until"] = until.into();
+        std::fs::write(&file, saved.to_string()).unwrap();
+        let push = Arc::new(Push::new(&dir, false));
+        let fake = Arc::new(Fake::default());
+        push.set_transport(fake.clone());
+        push.manual();
+        push.set_link_filter(Arc::new(|_, _| links::Link::Alive));
+        (push, fake)
+    };
+    let (push, fake) = restart(now_unix() + 10.0 * 86_400.0);
+    push.sweep_links();
+    push.run_pending();
+    assert_eq!(fake.count(), 0, "encore dix jours");
+    let (push, fake) = restart(now_unix() + 4.0 * 86_400.0);
+    push.sweep_links();
+    push.sweep_links();
+    push.run_pending();
+    assert_eq!(
+        fake.count(),
+        1,
+        "une fois, et seulement l'appareil non rattaché"
+    );
+    let told = &fake.to(APPLE)[0];
+    assert_eq!(
+        told.body,
+        "Ouvrez Ostal pour continuer à recevoir les alertes."
+    );
+    // Un redémarrage ne le renvoie pas ; l'échéance passée, seul l'appareil rattaché reste.
+    let (push, fake) = restart(now_unix() - 1.0);
+    push.sweep_links();
+    push.run_pending();
+    assert_eq!(fake.count(), 0);
+    let left = push.status().subscriptions;
+    assert_eq!(left.len(), 1);
+    assert!(!left[0].unlinked);
+}
+
 #[test]
 fn an_agent_request_goes_to_the_devices_of_its_owner_only_and_says_nothing_of_the_request() {
     let (push, fake, _dir) = rig("agent-request");

@@ -153,29 +153,20 @@ impl Auth {
             && self.accounts.is_current(&session.user_id, session.epoch)
     }
 
-    /// L'état d'un abonnement aux notifications, d'après sa personne et la connexion qui l'a créé
-    /// (`None` : abonnement d'avant ce lien ; il vaut tant que le mot de passe n'a pas changé).
-    pub fn push_link(&self, user_id: &str, connection: Option<&str>) -> Link {
+    /// L'état d'un abonnement aux notifications, d'après sa personne et l'époque de la session qui l'a
+    /// envoyé (`None` : abonnement d'avant ce lien ; il vaut tant que le mot de passe n'a pas changé).
+    /// Une session expirée n'y change rien ; une coupure retire l'abonnement (`net/cut.rs`).
+    pub fn push_link(&self, user_id: &str, epoch: Option<u64>) -> Link {
         // Sans aucun compte (liste illisible ou vide), rien n'est jugé fini.
         if !self.accounts.exists() {
             return Link::Paused;
         }
-        let Some(connection) = connection else {
-            return match self.accounts.user(user_id) {
-                Some(u) if u.access_epoch != 0 => Link::Dead,
-                Some(u) if u.active => Link::Alive,
-                _ => Link::Paused,
-            };
-        };
-        let open = self
-            .sessions
-            .epochs_of(user_id, connection)
-            .into_iter()
-            .any(|epoch| self.accounts.is_current(user_id, epoch));
-        if open {
-            Link::Alive
-        } else {
-            Link::Dead
+        match (epoch, self.accounts.user(user_id)) {
+            (Some(epoch), Some(u)) if u.active && u.session_epoch == epoch => Link::Alive,
+            (Some(_), _) => Link::Dead,
+            (None, Some(u)) if u.access_epoch != 0 => Link::Dead,
+            (None, Some(u)) if u.active => Link::Alive,
+            (None, _) => Link::Paused,
         }
     }
 }
@@ -271,9 +262,7 @@ pub fn start(
         state
             .hub
             .push()
-            .set_link_filter(Arc::new(move |user, connection| {
-                auth.push_link(user, connection)
-            }));
+            .set_link_filter(Arc::new(move |user, epoch| auth.push_link(user, epoch)));
     }
     // Le nom d'un compte, pour les notifications de visages (« Personne · Anna »).
     {
@@ -358,8 +347,8 @@ async fn sweep_agent_reads(hub: Arc<Hub>, auth: Arc<Auth>, mut shutdown: watch::
                 write(&hub, auth.agent_reads.flush_due(crate::events::now_unix())).await;
                 // Les demandes d'agent restées sans réponse : une ligne « expirée » chacune.
                 write(&hub, auth.confirmations.sweep()).await;
-                // Un mot de passe changé en ligne de commande ou depuis la fenêtre ; une
-                // connexion fermée ou expirée.
+                // Un mot de passe changé en ligne de commande ou depuis la fenêtre ; les
+                // appareils à prévenir ou à oublier.
                 let hub = hub.clone();
                 let _ = tokio::task::spawn_blocking(move || {
                     hub.purge_stale_tokens();

@@ -30,7 +30,7 @@ pub mod transport;
 #[cfg(test)]
 pub(crate) mod tests;
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
@@ -74,6 +74,8 @@ pub enum Category {
     Unreachable,
     /// Une demande d'un agent d'IA à valider (envoyée à une seule personne).
     AgentRequests,
+    /// « Ouvrez Ostal… », envoyé à des appareils précis, quels que soient leurs choix.
+    Reopen,
 }
 
 impl Category {
@@ -84,6 +86,7 @@ impl Category {
             Category::Battery => c.battery,
             Category::Unreachable => c.unreachable,
             Category::AgentRequests => c.agent_requests,
+            Category::Reopen => true,
         }
     }
 
@@ -96,6 +99,8 @@ impl Category {
             Category::Unreachable => ("normal", 6 * 3600),
             // Une demande expire au bout de 5 minutes : plus aucun intérêt après.
             Category::AgentRequests => ("high", 300),
+            // Un téléphone éteint quelques jours le reçoit encore avant l'échéance.
+            Category::Reopen => ("normal", links::REMIND_S as u64),
         }
     }
 }
@@ -221,6 +226,9 @@ pub struct Push {
     /// L'état d'un abonnement d'après sa personne et sa connexion (voir [`links`]). Sans filtre :
     /// tout le monde reçoit.
     link: Mutex<Option<LinkFilter>>,
+    /// Les abonnements coupés que le disque n'a pas pu oublier : plus aucun envoi, et
+    /// [`Push::sweep_links`] recommence. Se prend sous `stored`, jamais l'inverse.
+    blocked: Mutex<HashSet<String>>,
     /// Quand chaque personne a reçu sa dernière question « Est-ce bien vous ? » : au plus une toutes
     /// les [`QUESTION_GAP`] (puis l'alerte ordinaire).
     questions: Mutex<HashMap<String, Instant>>,
@@ -308,6 +316,7 @@ impl Push {
             outages: Mutex::new(BTreeMap::new()),
             retry_default: Mutex::new(Duration::from_secs(2)),
             link: Mutex::new(None),
+            blocked: Mutex::new(HashSet::new()),
             questions: Mutex::new(HashMap::new()),
             question_gap: Mutex::new(QUESTION_GAP),
             episodes: Mutex::new(episode::Episodes::default()),
@@ -328,37 +337,69 @@ impl Push {
         })
     }
 
-    /// Dit quels abonnements vivent encore (compte actif, connexion ouverte) : les autres ne
+    /// Dit quels abonnements vivent encore (compte actif, même mot de passe) : les autres ne
     /// reçoivent plus de notifications.
     pub fn set_link_filter(&self, filter: LinkFilter) {
         *lock(&self.link) = Some(filter);
     }
 
-    /// Oublie les abonnements dont la connexion n'existe plus (chaque minute ; d'ici là, le filtre
-    /// les prive déjà de tout envoi).
-    pub fn sweep_links(&self) {
+    /// Chaque minute : prévient une fois les appareils d'avant la mise à jour qui vont s'arrêter, et
+    /// oublie les abonnements finis (le filtre les prive déjà de tout envoi).
+    pub fn sweep_links(self: &Arc<Self>) {
         let filter = lock(&self.link).clone();
         let now = now_unix();
+        // Noté avant l'envoi : un disque plein ne fait pas partir le message chaque minute.
+        for id in self
+            .update_stored(|s| links::remind(s, now, filter.as_ref()))
+            .unwrap_or_default()
+        {
+            self.enqueue(Job {
+                house_only: false,
+                target: Some(id),
+                owner: None,
+                except: Vec::new(),
+                category: Some(Category::Reopen),
+                passage: None,
+                payload: content::reopen_message(),
+            });
+        }
         let n = self.update_stored(|s| {
-            let until = s.unlinked_until;
+            let until = links::deadline(s);
+            let blocked = lock(&self.blocked).clone();
             links::retire(s, false, now, |sub| {
-                links::link_of(sub, until, now, filter.as_ref()) == Link::Dead
+                blocked.contains(&sub.id)
+                    || links::link_of(sub, until, now, filter.as_ref()) == Link::Dead
             })
         });
         if let Ok(n @ 1..) = n {
-            log::info!("notifications : {n} abonnement(s) sans connexion oublié(s)");
+            log::info!("notifications : {n} abonnement(s) fini(s) oublié(s)");
         }
     }
 
-    /// Oublie les abonnements d'une connexion coupée ou déconnectée. `owner` : limite à une personne.
-    pub fn drop_connection(&self, owner: Option<&str>, connection_id: &str) {
-        // Un échec d'écriture est au journal : le filtre coupe déjà l'envoi, et
-        // [`Push::sweep_links`] recommence.
-        let _ = self.update_stored(|s| {
-            links::retire(s, false, now_unix(), |sub| {
-                sub.connection_id.as_deref() == Some(connection_id) && owns(owner, sub)
-            })
-        });
+    /// Oublie les abonnements d'une connexion coupée ou déconnectée (`owner` : limite à une
+    /// personne), et ceux **sans connexion** des personnes `unlinked_of` : l'un d'eux peut venir de
+    /// l'appareil coupé. Aucun refus n'est retenu : un appareil encore connecté revient en ouvrant
+    /// l'app. Rend leur nombre ; `Err` : ils ne reçoivent plus rien, mais le disque n'a pas pu les
+    /// oublier.
+    pub fn drop_connection(
+        &self,
+        owner: Option<&str>,
+        connection_id: &str,
+        unlinked_of: &[String],
+    ) -> Result<usize, PushError> {
+        let hit = |sub: &Subscription| match &sub.connection_id {
+            Some(c) => c == connection_id && owns(owner, sub),
+            None => sub
+                .user_id
+                .as_ref()
+                .is_some_and(|u| unlinked_of.contains(u)),
+        };
+        {
+            let stored = lock(&self.stored);
+            let ids = stored.subscriptions.iter().filter(|s| hit(s));
+            lock(&self.blocked).extend(ids.map(|s| s.id.clone()));
+        }
+        self.update_stored(|s| links::retire(s, false, now_unix(), hit))
     }
 
     /// Remplace l'envoi (tests d'intégration : un faux service local, jamais le réseau).
@@ -431,6 +472,8 @@ impl Push {
             })?;
             *stored = next;
         }
+        // Ceux que le disque a oubliés n'ont plus à être retenus.
+        lock(&self.blocked).retain(|id| stored.subscriptions.iter().any(|s| &s.id == id));
         Ok(result)
     }
 
@@ -464,24 +507,25 @@ impl Push {
         self.subscribe_inner(Some(owner), None, request, user_agent)
     }
 
-    /// Comme [`Push::subscribe_for`], rattaché à la connexion qui le demande : il vit autant qu'elle.
+    /// Comme [`Push::subscribe_for`], rattaché à la connexion qui le demande (voir [`links`]).
     pub fn subscribe_from(
         &self,
         owner: &str,
-        connection_id: &str,
+        from: links::Origin<'_>,
         request: PushSubscribeRequest,
         user_agent: &str,
     ) -> Result<PushSubscriptionView, PushError> {
-        self.subscribe_inner(Some(owner), Some(connection_id), request, user_agent)
+        self.subscribe_inner(Some(owner), Some(from), request, user_agent)
     }
 
     fn subscribe_inner(
         &self,
         owner: Option<&str>,
-        connection_id: Option<&str>,
+        from: Option<links::Origin<'_>>,
         request: PushSubscribeRequest,
         user_agent: &str,
     ) -> Result<PushSubscriptionView, PushError> {
+        let connection_id = from.map(|f| f.connection_id);
         let refused = PushError::Invalid("adresse d'abonnement refusée (service de push inconnu)");
         let raw = request.endpoint.trim();
         if transport::service_of(raw).is_none() {
@@ -540,9 +584,11 @@ impl Push {
                     }
                     existing.user_id = Some(owner.to_string());
                 }
-                if let Some(connection) = connection_id {
-                    existing.connection_id = Some(connection.to_string());
+                if let Some(from) = from {
+                    existing.connection_id = Some(from.connection_id.to_string());
+                    existing.epoch = from.epoch;
                 }
+                lock(&self.blocked).remove(&existing.id);
                 return Ok(view(existing));
             }
             // Un appareil qui revient retrouve son nom et ses choix.
@@ -563,6 +609,7 @@ impl Push {
                 categories: request.categories.unwrap_or(before),
                 user_id: owner.map(str::to_string),
                 connection_id: connection_id.map(str::to_string),
+                epoch: from.map_or(0, |f| f.epoch),
             };
             let v = view(&sub);
             s.subscriptions.push(sub);
@@ -1176,13 +1223,16 @@ impl Push {
             if !stored.enabled {
                 return;
             }
+            let until = links::deadline(&stored);
+            let blocked = lock(&self.blocked).clone();
             stored
                 .subscriptions
                 .iter()
-                // Personne désactivée, connexion fermée : plus rien ; un appareil sans propriétaire
+                // Personne désactivée, connexion coupée : plus rien ; un appareil sans propriétaire
                 // (aucun compte à l'époque) reçoit comme avant.
                 .filter(|s| {
-                    links::link_of(s, stored.unlinked_until, started, link.as_ref()) == Link::Alive
+                    !blocked.contains(&s.id)
+                        && links::link_of(s, until, started, link.as_ref()) == Link::Alive
                 })
                 .filter(|s| {
                     job.owner
@@ -1360,6 +1410,7 @@ fn view(s: &Subscription) -> PushSubscriptionView {
         last_sent_at: s.last_sent_at,
         last_error: s.last_error.clone(),
         categories: s.categories,
+        unlinked: s.connection_id.is_none(),
     }
 }
 

@@ -10,7 +10,8 @@
 //   la clé publique du serveur est donc chargée avant (à l'ouverture des réglages) ;
 // - un abonnement fait avec une autre clé (clé du serveur recréée) est remplacé ;
 // - le serveur garde l'abonnement par appareil ; le même abonnement renvoyé garde le même `id` ;
-// - il vit autant que la connexion de cet appareil ;
+// - il s'arrête à la déconnexion, à la coupure et au nouveau mot de passe, pas quand la session expire :
+//   il reste alors dans la liste, et se rattache à la reconnexion ;
 // - l'accès retiré ne revient pas tout seul : le renvoi automatique est alors refusé (403) et le
 //   navigateur se désabonne ; seul un toucher sur « Autoriser » (`explicit`) le remet.
 

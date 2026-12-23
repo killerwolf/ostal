@@ -81,6 +81,10 @@ pub struct PushSubscriptionView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
     pub categories: PushCategories,
+    /// Abonné avant que le serveur note de quelle connexion vient un abonnement, et app pas rouverte
+    /// depuis : couper une connexion de cette personne l'oublie aussi (il revient en ouvrant l'app).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unlinked: bool,
 }
 
 /// `GET /api/push`.
