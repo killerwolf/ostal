@@ -16,6 +16,9 @@ dans cette version.
 | `device_command` | marche/arrêt d'une prise, volet ; `target` est le nom de l'équipement, `detail` la commande. Un agent d'IA écrit la sienne avec `source: "agent"` et son libellé |
 | `automation_changed`, `automation_tested` | automatisations |
 | `device_paired`, `device_removed` | appairage (le code n'est jamais écrit) et suppression d'un équipement |
+| `event_deleted` | un événement de caméra effacé ; `target` est le nom de la caméra |
+| `history_cleared` | l'historique d'un équipement effacé ; `target` est son nom |
+| `plan_changed` | le plan de la maison changé pour de bon (un plan renvoyé à l'identique n'écrit rien) ; une ligne au plus par connexion et par 5 minutes, car l'app Mac enregistre à chaque retouche |
 | `export`, `import` | sauvegarde (un `import` n'est écrit que s'il est vraiment lancé, pas pour sa vérification) |
 | `presence` | « Je pars » et « Je rentre » |
 | `agent_created`, `agent_revoked`, `agent_switch`, `agent_lists` | un agent d'IA créé (`target` : son libellé, `detail` : la personne) ou révoqué, depuis la fenêtre d'Ostal Server (« Créer un agent », « Révoquer », « Tout couper » ; la création porte le compte de l'agent dans `detail`), la route de l'app web (la ligne porte la personne) ou la ligne de commande ; l'interrupteur de l'accès des agents allumé ou éteint (`detail: on` ou `off`) ; les listes « jamais » et « sensible » réécrites (`detail: N:M`, le nombre d'appareils de chaque liste, jamais leurs noms). Jamais le jeton. Voir [Agents d'IA](agents-ia.md) |

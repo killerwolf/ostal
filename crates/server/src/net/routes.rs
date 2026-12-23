@@ -1271,15 +1271,34 @@ async fn get_plan(State(state): State<AppState>) -> Json<TextIds<HomePlan>> {
     Json(TextIds(state.hub.plan()))
 }
 
+/// Le client Mac enregistre le plan à chaque retouche : une ligne au journal par connexion et par
+/// tranche de ce délai (la première), pas une par meuble déplacé.
+const PLAN_LOG_WINDOW_S: f64 = 300.0;
+
 async fn put_plan(
     State(state): State<AppState>,
+    Ctx(who): Ctx,
     Extension(session): Extension<SessionInfo>,
     ApiJson(TextIds(plan)): ApiJson<TextIds<HomePlan>>,
 ) -> ApiResult<Json<TextIds<HomePlan>>> {
     require(&state, &session.user_id, Capability::EditPlan)?;
     let hub = state.hub.clone();
-    blocking(move || hub.set_plan(plan)).await?;
-    Ok(Json(TextIds(state.hub.plan())))
+    let before = state.hub.plan();
+    let result = blocking(move || hub.set_plan(plan)).await;
+    let after = state.hub.plan();
+    // Un plan renvoyé à l'identique n'est pas un changement.
+    if result.is_err() || after != before {
+        let word = if result.is_ok() { "ok" } else { "error" };
+        audit_throttled(
+            &state,
+            format!("plan:{word}:{}", session.id),
+            PLAN_LOG_WINDOW_S,
+            Entry::new(Action::PlanChanged, &who).outcome(&result),
+        )
+        .await;
+    }
+    result?;
+    Ok(Json(TextIds(after)))
 }
 
 async fn get_rules(State(state): State<AppState>) -> Json<TextIds<RuleSet>> {
@@ -1480,11 +1499,22 @@ async fn history_csv(
 
 async fn clear_history(
     State(state): State<AppState>,
+    Ctx(who): Ctx,
     Extension(session): Extension<SessionInfo>,
     Path(id): Path<String>,
 ) -> ApiResult<Response> {
     require(&state, &session.user_id, Capability::ControlDevices)?;
-    state.hub.clear_history(parse_id(&id)?)?;
+    let id = parse_id(&id)?;
+    let name = state.hub.device_name(id);
+    let result = state.hub.clear_history(id);
+    audit(
+        &state,
+        Entry::new(Action::HistoryCleared, &who)
+            .target(name.unwrap_or_default())
+            .outcome(&result),
+    )
+    .await;
+    result?;
     Ok(accepted())
 }
 

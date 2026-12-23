@@ -56,6 +56,13 @@ pub enum Action {
     AutomationTested,
     DevicePaired,
     DeviceRemoved,
+    /// Un événement de caméra effacé (cible : le nom de la caméra).
+    EventDeleted,
+    /// L'historique d'un équipement effacé (cible : son nom).
+    HistoryCleared,
+    /// Le plan de la maison changé : une ligne au plus par connexion et par tranche de 5 minutes
+    /// (l'app Mac enregistre à chaque retouche).
+    PlanChanged,
     Export,
     Import,
     /// « Je pars » ou « Je rentre », ou un téléphone vu (ou plus vu) sur le Wi-Fi.
@@ -825,6 +832,13 @@ pub fn describe(entry: &Entry) -> (Tone, String) {
         Action::AutomationTested => format!("Automatisation « {target} » testée"),
         Action::DevicePaired => "Appairage d'un équipement demandé".to_string(),
         Action::DeviceRemoved => format!("Équipement « {target} » supprimé"),
+        Action::EventDeleted if target.is_empty() => "Événement de caméra effacé".to_string(),
+        Action::EventDeleted => format!("Événement de la caméra « {target} » effacé"),
+        Action::HistoryCleared if target.is_empty() => {
+            "Historique d'un équipement effacé".to_string()
+        }
+        Action::HistoryCleared => format!("Historique de « {target} » effacé"),
+        Action::PlanChanged => "Plan de la maison modifié".to_string(),
         Action::Export => "Sauvegarde exportée".to_string(),
         Action::Import => "Sauvegarde importée, le serveur redémarre".to_string(),
         Action::Presence if detail == "wifi" => {
