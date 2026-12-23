@@ -221,6 +221,16 @@ pub enum Change {
     ModeChanged(HomeMode, Option<ModeSource>),
 }
 
+/// Un appareil en panne le reste pendant chaque nouvel essai du serveur (« connexion ») : seul un
+/// retour réel (« en ligne ») l'efface. Sans cela il paraîtrait normal à chaque essai.
+fn held(known: &WireStatus, next: WireStatus) -> WireStatus {
+    if matches!(known, WireStatus::Unreachable { .. }) && next == WireStatus::Connecting {
+        known.clone()
+    } else {
+        next
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Model {
     pub devices: BTreeMap<u64, Device>,
@@ -247,6 +257,13 @@ impl Model {
     /// Remplace tout par l'état complet. Les brouillons locaux des fiches (curseur de volet)
     /// survivent à une resynchronisation.
     pub fn apply_snapshot(&mut self, snapshot: Snapshot) -> (HomePlan, RuleSet) {
+        // Une panne connue reste connue pendant le nouvel essai (voir [`held`]).
+        let down: BTreeMap<u64, WireStatus> = self
+            .devices
+            .iter()
+            .filter(|(_, d)| matches!(d.status, WireStatus::Unreachable { .. }))
+            .map(|(id, d)| (*id, d.status.clone()))
+            .collect();
         let sliders: BTreeMap<u64, u8> = self
             .devices
             .iter()
@@ -258,6 +275,9 @@ impl Model {
             .map(Device::from_view)
             .map(|mut d| {
                 d.cover_slider = sliders.get(&d.info.node_id).copied();
+                if let Some(known) = down.get(&d.info.node_id) {
+                    d.status = held(known, d.status);
+                }
                 (d.info.node_id, d)
             })
             .collect();
@@ -311,7 +331,7 @@ impl Model {
                     }
                     _ => None,
                 };
-                d.status = status;
+                d.status = held(&d.status, status);
                 line.map_or(Change::Nothing, Change::Journal)
             }
             WireEvent::Seen { node_id, at } => {
@@ -617,6 +637,42 @@ mod tests {
             ),
             Change::Journal("Salon de nouveau joignable".into())
         );
+    }
+
+    #[test]
+    fn a_failed_device_stays_failed_while_the_server_tries_again() {
+        let mut m = Model::default();
+        m.apply_snapshot(snapshot(
+            1,
+            vec![view(1, "Salon", Capabilities::default(), vec![])],
+        ));
+        let status = |status| WireEvent::Status { node_id: 1, status };
+        let down = WireStatus::Unreachable {
+            code: ErrorCode::DeviceUnreachable,
+            detail: None,
+            retry_in_s: 5,
+        };
+        let failed = |m: &Model| matches!(m.devices[&1].status, WireStatus::Unreachable { .. });
+        event(&mut m, status(down.clone()));
+        assert_eq!(
+            event(&mut m, status(WireStatus::Connecting)),
+            Change::Nothing
+        );
+        assert!(failed(&m), "pendant l'essai");
+        // La panne suivante n'est pas annoncée une seconde fois.
+        assert_eq!(event(&mut m, status(down.clone())), Change::Nothing);
+        // Un état complet reçu au milieu d'un essai (resynchronisation) ne l'efface pas non plus.
+        let mut retrying = view(1, "Salon", Capabilities::default(), vec![]);
+        retrying.status = WireStatus::Connecting;
+        m.apply_snapshot(snapshot(2, vec![retrying.clone()]));
+        assert!(failed(&m), "après la resynchronisation");
+        // Le retour réel l'efface ; un essai qui suit un retour n'est pas une panne.
+        assert_eq!(
+            event(&mut m, status(WireStatus::Online)),
+            Change::Journal("Salon de nouveau joignable".into())
+        );
+        event(&mut m, status(WireStatus::Connecting));
+        assert_eq!(m.devices[&1].status, WireStatus::Connecting);
     }
 
     #[test]
