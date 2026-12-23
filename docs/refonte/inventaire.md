@@ -92,8 +92,8 @@ Sortie : **Terminer** ou la croix = `hide_window` : la fenêtre disparaît sans 
 | E07.f Présence : 4 variantes | aucune box reliée (facultatif) / box reliée · N appareils vus / la box ne répond pas (alerte) / la box a refusé le mot de passe (alerte) | pas capturé |
 | E07.g Démarrage / arrêt en cours | titre « Démarrage en cours… » ou « Arrêt en cours… » + spinner « Un instant… » | pas capturé |
 | E07.h Configuration à terminer | `NeedsSetup` hors écrans de configuration : titre « Configuration à terminer », spinner (rare : la fenêtre montre plutôt E02/E05) | pas capturé |
-| E07.i Serveur à l'arrêt (Blocked, 6 causes) | titre rouge « Le serveur est à l'arrêt » + détail ; carte **Pourquoi, et quoi faire** (conseil, 0 à 5 commandes Terminal copiables si service installé, **Réessayer maintenant**) ; lien « Détail technique dans le journal ». Causes : déjà ouvert, service installé, autre serveur, ancienne application, inconnu, ancienne application de bureau v0.2 | 40 |
-| E07.j Problème (Problem) | titre rouge « Le serveur ne tourne pas » ; carte « Pourquoi, et quoi faire » avec `STOPPED_AFTER_ERROR` + **Réessayer** ; lien journal | pas capturé |
+| E07.i Serveur à l'arrêt (Blocked, 6 causes) | titre rouge « Le serveur est à l'arrêt » + la cause en une phrase ; **Réessayer maintenant** ; **Pourquoi** (conseil) ; **Quoi faire** (étapes numérotées, 0 à 5 commandes Terminal copiables si service installé) ; **Ouvrir le journal technique**. Causes : déjà ouvert, service installé, autre serveur, ancienne application, inconnu, ancienne application de bureau v0.2 | 40 |
+| E07.j Problème (Problem) | même page qu'E07.i, avec la cause : port pris (Ostal Server réessaie aussi tout seul, et la page le dit), disque plein, données inaccessibles, reprise de sauvegarde ou copie des données ratée, arrêt sur erreur, relance ratée. **Réessayer maintenant**, ou **Quitter Ostal Server** quand il faut quitter avant d'agir (reprise, copie, relance) | pas capturé |
 Plis : **Que voulez-vous faire ?** (ouvert si tout va bien, fermé sinon, état mémorisé par egui, `pages.rs:~920`).
 
 ### E08 Appareils (onglet 2)
@@ -331,9 +331,9 @@ Libellés de l'action unique (la première ligne en alerte l'emporte) : « Voir 
 Quatre cases à cocher (Présent, Absent, Nuit, Vacances), coche sur le mode actuel. Un clic change le mode tout de suite (`hub.set_mode`, source « ServerApp »). Cliquer sur le mode déjà coché ne fait rien (la coche est remise). Capture 29.
 
 ### M03 Menu, serveur à l'arrêt (Blocked / Problem / NeedsSetup / Starting / Stopping)
-- Titre : « Démarrage en cours… » / « Arrêt en cours… » / « Configuration à terminer » / « Le serveur est à l'arrêt » / « Le serveur ne tourne pas ».
-- Ligne de cause (sauf Starting/Stopping) : « Il reste une étape avant de démarrer. » / une des six phrases `Blocker::short` / « Il s'est arrêté après une erreur. ».
-- Action : « Terminer la configuration… » / « Voir pourquoi… » / « Voir le problème… » (toutes ouvrent la Vue d'ensemble).
+- Titre : « Démarrage en cours… » / « Arrêt en cours… » / « Installation à terminer » / « Le serveur est à l'arrêt » (Blocked et Problem).
+- Ligne de cause : « Il reste : votre compte » (ou « votre maison ») ; à l'arrêt, une phrase courte selon la cause (`Blocker` ou `Failure.menu`).
+- Actions : « Reprendre l'installation… » ; à l'arrêt, **Réessayer maintenant** (absent quand il faut quitter avant d'agir), « Voir comment le relancer… » et « Ouvrir le journal technique ».
 - Pas de sous-menu Mode, pas de « Connecter… », pas de « Caméras… ».
 - Items : **Ouvrir Ostal Server…**, **Réglages…** (⌘,), **Quitter Ostal Server…** (⌘Q).
 Capture 43 (Blocked). Les autres variantes : pas capturées.
