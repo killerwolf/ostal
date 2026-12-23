@@ -445,6 +445,105 @@ fn a_plan_may_reference_a_camera_the_server_does_not_know() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Une caméra en Surveillance qui ne répond plus prévient, d'après son vrai suivi ; la même, éteinte ou
+/// en simple diffusion dans le mode du moment, non.
+#[test]
+fn a_watching_camera_that_stops_answering_is_announced() {
+    use crate::push::tests::{d, decrypt, AUTH, UA_PRIVATE, UA_PUBLIC};
+    use crate::push::transport::{PushReply, PushRequest, SendError, Transport};
+    use crate::push::UNREACHABLE_AFTER;
+    use protocol::mode::{HomeMode, ModeSource};
+    use std::time::{Duration, Instant};
+    #[derive(Default)]
+    struct Fake(std::sync::Mutex<Vec<String>>);
+    impl Transport for Fake {
+        fn post(&self, request: &PushRequest) -> Result<PushReply, SendError> {
+            let text = decrypt(UA_PRIVATE, &d(AUTH), &request.body).unwrap();
+            let text: serde_json::Value = serde_json::from_slice(&text).unwrap();
+            let body = text["body"].as_str().unwrap().to_string();
+            self.0.lock().unwrap().push(body);
+            Ok(PushReply {
+                status: 201,
+                retry_after: None,
+            })
+        }
+    }
+    let dir = temp("cam-panne");
+    let (hub, _rx) = hub_with(&dir, 32);
+    let hub = Arc::new(hub);
+    let push = hub.push().clone();
+    push.manual();
+    let fake = Arc::new(Fake::default());
+    push.set_transport(fake.clone());
+    push.subscribe(
+        protocol::wire::PushSubscribeRequest {
+            endpoint: "https://web.push.apple.com/tel".into(),
+            keys: protocol::wire::PushKeys {
+                p256dh: UA_PUBLIC.into(),
+                auth: AUTH.into(),
+            },
+            label: "Téléphone".into(),
+            categories: None,
+            explicit: true,
+        },
+        "",
+    )
+    .unwrap();
+    hub.start_notifications();
+    // Un nom qui contient l'adresse : jamais sur l'écran verrouillé.
+    let id = hub
+        .add_camera(&cam_draft(&format!("Jardin {CAM_HOST}")))
+        .unwrap();
+    let start = Instant::now();
+    let tick = |minutes: u64| {
+        push.check_outages(start + Duration::from_secs(60 * minutes), UNREACHABLE_AFTER);
+        push.run_pending();
+        fake.0.lock().unwrap().len()
+    };
+    let probe = |ok: bool| {
+        let (kind, target) = hub.camera_probe_target(id).unwrap();
+        let outcome = if ok {
+            Ok(StreamInfo {
+                codec: "h264".into(),
+                width: None,
+                height: None,
+            })
+        } else {
+            Err(ProbeError {
+                problem: protocol::wire::CameraProblem::Unreachable,
+                message: "La caméra n'a pas répondu à temps.".into(),
+            })
+        };
+        hub.record_camera_probe(id, kind, &target, outcome);
+    };
+    // Absent, juste après le démarrage : pas encore essayée.
+    hub.set_mode(HomeMode::Absent, ModeSource::Other).unwrap();
+    tick(0);
+    assert_eq!(tick(20), 0);
+    // Présent : elle diffuse sans surveiller.
+    hub.set_mode(HomeMode::Present, ModeSource::Other).unwrap();
+    probe(false);
+    tick(21);
+    assert_eq!(tick(40), 0);
+    // Absent : elle devrait surveiller.
+    hub.set_mode(HomeMode::Absent, ModeSource::Other).unwrap();
+    tick(41);
+    assert_eq!(tick(50), 0);
+    assert_eq!(tick(51), 1);
+    assert_eq!(tick(80), 1);
+    let said = fake.0.lock().unwrap()[0].clone();
+    assert!(said.starts_with("La caméra Jardin"), "{said}");
+    assert!(said.ends_with(": elle ne surveille plus."), "{said}");
+    assert!(!said.contains(CAM_HOST), "{said}");
+    // Revenue : une nouvelle panne s'annonce de nouveau.
+    probe(true);
+    tick(81);
+    probe(false);
+    probe(false);
+    tick(82);
+    assert_eq!(tick(92), 2);
+}
+
 /// Ticket n° 8 : une caméra éteinte dans le mode actuel n'a plus de cible ni de spectateur ; les
 /// autres modes la rendent. Une ancienne caméra (extérieure) n'est jamais éteinte.
 #[test]

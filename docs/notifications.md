@@ -35,7 +35,7 @@ Chaque appareil choisit ses catégories (toutes cochées au départ) :
 | **Règles « Notifier »** | une règle d'automatisation exécute « Notifier » | le titre et le message de la règle (variables remplacées) |
 | **Détections caméra** | un passage détecté sur une caméra en **Surveillance** ([Détection](detection.md)) : **un seul message par événement** (voir plus bas), à la fin du passage ; si une [description](descriptions.md) est attendue, avec elle (45 s au plus après la fin) | « Personne · Entrée » ; la description et le niveau de menace, ou « Passage détecté à 14:05. » ; le toucher ouvre la fiche de l'événement |
 | **Pile faible** | une pile passe sous **15 %** ; un seul message, jusqu'à ce qu'elle remonte à 20 % ou plus (retenu même après un redémarrage du serveur). Si aucun appareil n'a pu le recevoir, l'alerte revient à la mesure suivante. Un appareil qui ne donne pas de pourcentage : son signal « pile faible » (un message, jusqu'à ce qu'il redevienne correct). Dès qu'un pourcentage a été lu, c'est lui qui fait foi | « Capteur salon : pile à 12 %. » |
-| **Appareil injoignable** | un appareil ne répond plus depuis **10 minutes** ; un message par panne | « Prise du four ne répond plus depuis 10 minutes. » |
+| **Appareil injoignable** | un appareil, ou une **caméra en Surveillance**, ne répond plus depuis **10 minutes** ; un message par panne, **un seul pour une panne commune** (voir plus bas) | « Prise du four ne répond plus depuis 10 minutes. » ; « La caméra Entrée ne répond plus depuis 10 minutes : elle ne surveille plus. » ; « 6 appareils ne répondent plus : caméra Entrée, Prise du four, Lampe, Volet et 2 autres. La caméra ne surveille plus. » |
 | **Demandes d'un agent d'IA à valider** | un [agent d'IA](agents-ia.md#les-confirmations-e3) demande une action sensible (changer le mode, commander un appareil sensible…) ; **seulement les appareils de la personne à qui appartient l'agent**, jamais ceux des autres ; urgence haute, valable 5 minutes (la durée de la demande) | « Demande à valider : « Claude Code » attend votre accord dans l'app Ostal. » **Rien de plus** : ni le mode demandé, ni l'appareil, car le texte s'affiche sur l'écran verrouillé et « Vacances » dit que la maison est vide. Le toucher ouvre l'accueil, où la carte « Demandes à valider » attend |
 
 - **Un seul message par événement et par caméra** : tant que les passages s'enchaînent devant une même
@@ -66,6 +66,16 @@ Chaque appareil choisit ses catégories (toutes cochées au départ) :
   maison en Présent », « Ce n'est pas moi ») : **la notification ne porte aucun jeton et rien ne change sans
   un appui** dans une session connectée, avec les droits habituels. Le texte ne dit pas le mode de la maison
   (écran verrouillé).
+- **Panne commune** (box, routeur Thread, disjoncteur) : les appareils et caméras tombés à moins de
+  **90 secondes** l'un de l'autre font un seul message, qui les compte et en nomme quatre au plus, caméras
+  d'abord. Une panne isolée n'attend pas ; dans une panne commune, la première attend les autres 2 minutes au
+  plus. Le texte est refait au moment d'envoyer : ce qui répond de nouveau n'y est plus. Des appareils tombés
+  plus tard font un autre message.
+- **Caméra injoignable** : seulement si elle doit surveiller, c'est-à-dire en **Surveillance** dans le mode du
+  moment avec au moins une chose à détecter. Rien pour une caméra éteinte ou en simple diffusion, ni avant son
+  premier essai au démarrage du serveur. Les 10 minutes comptent à partir du moment où elle devrait surveiller
+  et ne répond pas : une caméra débranchée le matin est annoncée 10 minutes après le passage en Absent. Une
+  fois annoncée, elle ne l'est de nouveau qu'après être vraiment revenue, même si le mode change.
 - Pour une alerte plus fine (seulement en mode Absent, seulement la porte d'entrée…), décochez
   « Détections caméra » et faites une règle « Quand une détection… seulement si le mode est Absent →
   Notifier » : elle arrive par la catégorie « Règles ».
@@ -196,6 +206,9 @@ Dans `serveur/` (dossier 0700, fichiers 0600), **jamais exportés** dans une sau
 - 20 appareils abonnés au plus. Un message trop long est coupé (80 caractères de titre, 240 de corps).
 - Une coupure d'Internet plus longue que la durée de vie d'un message, ou un redémarrage du serveur
   pendant la coupure, le fait perdre ([détails](#internet-coupé-ou-service-saturé)).
+- **Une détection suspendue ne prévient pas** : si la caméra répond mais que le Mac est trop chaud ou trop
+  chargé pour l'analyser, ou que le moteur de détection manque, aucune notification ne le dit (l'app et la
+  fenêtre du serveur l'affichent).
 - Les seuils (15 % de pile, 10 minutes d'absence) ne se règlent pas : pour d'autres valeurs, faites
   une règle (« Quand la pile passe sous… », « Quand l'appareil reste injoignable N minutes ») avec
   « Notifier ».

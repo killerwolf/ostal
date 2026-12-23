@@ -305,20 +305,90 @@ pub fn battery(
     payload(clean, "Pile faible", &body, HOME_URL.into(), None)
 }
 
-/// Un appareil injoignable depuis `minutes`.
-pub fn unreachable(
-    clean: &dyn Fn(&str) -> String,
-    name: Option<&str>,
-    minutes: u64,
-) -> PushPayload {
-    let name = display_name(name);
-    payload(
-        clean,
-        "Appareil injoignable",
-        &format!("{name} ne répond plus depuis {minutes} minutes."),
-        HOME_URL.into(),
-        None,
-    )
+/// Un appareil ou une caméra qui ne répond plus.
+pub struct Unreachable<'a> {
+    pub name: Option<&'a str>,
+    /// Une caméra en Surveillance : elle ne surveille plus.
+    pub camera: bool,
+    pub minutes: u64,
+}
+
+/// Dans un message groupé : noms cités au plus, et leur longueur. Le tout, avec la phrase des caméras
+/// et l'heure d'un message en retard, tient dans [`BODY_MAX`].
+const GROUP_NAMES: usize = 4;
+const GROUP_NAME_MAX: usize = 22;
+
+/// Ce qui ne répond plus : un message seul, ou un seul message pour une panne commune.
+pub fn unreachable(clean: &dyn Fn(&str) -> String, down: &[Unreachable<'_>]) -> PushPayload {
+    let cameras = down.iter().filter(|d| d.camera).count();
+    let (title, body) = match down {
+        [one] if one.camera => (
+            "Caméra injoignable",
+            format!(
+                "{} ne répond plus depuis {} minutes : elle ne surveille plus.",
+                one.name
+                    .map_or("Une caméra".into(), |n| format!("La caméra {n}")),
+                one.minutes
+            ),
+        ),
+        [one] => (
+            "Appareil injoignable",
+            format!(
+                "{} ne répond plus depuis {} minutes.",
+                display_name(one.name),
+                one.minutes
+            ),
+        ),
+        _ => {
+            let only_cameras = cameras == down.len();
+            // Les caméras d'abord : c'est la surveillance qui manque.
+            let (first, then): (Vec<_>, Vec<_>) = down.iter().partition(|d| d.camera);
+            let names: Vec<String> = first
+                .into_iter()
+                .chain(then)
+                .filter_map(|d| Some((d.camera, d.name.filter(|n| !n.trim().is_empty())?)))
+                .take(GROUP_NAMES)
+                .map(|(camera, name)| {
+                    let name = truncate(name, GROUP_NAME_MAX);
+                    if camera && !only_cameras {
+                        format!("caméra {name}")
+                    } else {
+                        name
+                    }
+                })
+                .collect();
+            let others = match down.len() - names.len() {
+                _ if names.is_empty() => String::new(),
+                0 => String::new(),
+                1 => " et 1 autre".into(),
+                n => format!(" et {n} autres"),
+            };
+            let names = match names.is_empty() {
+                true => String::new(),
+                false => format!(" : {}{others}", names.join(", ")),
+            };
+            let what = if only_cameras {
+                "caméras"
+            } else {
+                "appareils"
+            };
+            let watch = match cameras {
+                0 => String::new(),
+                _ if only_cameras => " Elles ne surveillent plus.".into(),
+                1 => " La caméra ne surveille plus.".into(),
+                n => format!(" Les {n} caméras ne surveillent plus."),
+            };
+            (
+                if only_cameras {
+                    "Caméras injoignables"
+                } else {
+                    "Appareils injoignables"
+                },
+                format!("{} {what} ne répondent plus{names}.{watch}", down.len()),
+            )
+        }
+    };
+    payload(clean, title, &body, HOME_URL.into(), None)
 }
 
 /// La notification d'essai.

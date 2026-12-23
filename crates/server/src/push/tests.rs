@@ -23,7 +23,7 @@ const AS_PRIVATE: &str = "yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw";
 const AS_PUBLIC: &str =
     "BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8";
 pub(crate) const UA_PRIVATE: &str = "q1dXpw3UpT5VOmu_cf_v6ih07Aems3njxI-JWgLcM94";
-const UA_PUBLIC: &str =
+pub(crate) const UA_PUBLIC: &str =
     "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4";
 pub(crate) const AUTH: &str = "BTBZMqHH6r4Tts7J_aSIgg";
 const SALT: &str = "DGv6ra1nlYgDCS1FRnbzlw";
@@ -995,13 +995,18 @@ fn a_device_back_online_is_not_announced_as_unreachable() {
     fake.cut(&[APPLE]);
     push.check_outages(Instant::now() + minutes(11), UNREACHABLE_AFTER);
     push.run_pending();
-    assert_eq!(lock(&push.retries).len(), 2);
+    assert_eq!(
+        lock(&push.retries).len(),
+        1,
+        "une panne commune : un message"
+    );
     push.observe(&status(8, NodeStatus::Online), None, true);
     fake.cut(&[]);
-    push.advance(minutes(1));
+    push.advance(Duration::from_secs(30));
     let got = fake.to(APPLE);
     assert_eq!(got.len(), 1);
-    assert!(got[0].body.contains("Prise B"), "{}", got[0].body);
+    assert_eq!(got[0].title, "Appareil injoignable");
+    assert_eq!(got[0].body, "Prise B ne répond plus depuis 11 minutes.");
 }
 
 #[test]
@@ -1928,6 +1933,287 @@ fn an_unreachable_device_is_announced_once_per_outage() {
     );
     push.run_pending();
     assert_eq!(fake.count(), 2);
+}
+
+/// `node` ne répond plus depuis `ago` secondes.
+fn fell(push: &Arc<Push>, node: u64, name: &str, now: Instant, ago: u64) {
+    push.observe(&node_down(node), Some(name), true);
+    lock(&push.outages)
+        .get_mut(&Faulty::Device(node))
+        .unwrap()
+        .since = now - Duration::from_secs(ago);
+}
+
+fn node_down(node_id: u64) -> Event {
+    Event::Status {
+        node_id,
+        status: NodeStatus::Unreachable {
+            error: "délai".into(),
+            retry_in_s: 30,
+        },
+    }
+}
+
+fn node_back(node_id: u64) -> Event {
+    Event::Status {
+        node_id,
+        status: NodeStatus::Online,
+    }
+}
+
+/// Un instant assez loin du démarrage de la machine pour en retrancher des minutes.
+fn later() -> Instant {
+    Instant::now() + minutes(60)
+}
+
+#[test]
+fn a_common_outage_makes_one_message() {
+    let (push, fake, _dir) = rig("panne-commune");
+    push.subscribe(request(APPLE), "").unwrap();
+    let now = later();
+    for n in 0..6 {
+        fell(&push, n, &format!("Prise {n}"), now, 540 + 12 * n);
+    }
+    let at = |s| now + Duration::from_secs(s);
+    for s in (0..=120).step_by(30) {
+        push.check_outages(at(s), UNREACHABLE_AFTER);
+        push.run_pending();
+        // La première est à 10 minutes dès le début, la dernière une minute après.
+        assert_eq!(fake.count(), usize::from(s >= 60), "{s} s");
+    }
+    let got = fake.last();
+    assert_eq!(got.title, "Appareils injoignables");
+    assert_eq!(
+        got.body,
+        "6 appareils ne répondent plus : Prise 0, Prise 1, Prise 2, Prise 3 et 2 autres."
+    );
+    // Un septième, plus tard : seul.
+    fell(&push, 9, "Lampe", now, 0);
+    push.check_outages(at(600), UNREACHABLE_AFTER);
+    push.run_pending();
+    assert_eq!(fake.count(), 2);
+    assert_eq!(fake.last().body, "Lampe ne répond plus depuis 10 minutes.");
+}
+
+#[test]
+fn an_isolated_outage_is_not_held_and_a_returned_device_is_not_named() {
+    let (push, fake, _dir) = rig("panne-isolee");
+    push.subscribe(request(APPLE), "").unwrap();
+    let now = later();
+    // Une autre panne, trois minutes plus tard, ne retient pas la première.
+    fell(&push, 1, "Four", now, 600);
+    fell(&push, 2, "Lampe", now, 420);
+    push.check_outages(now, UNREACHABLE_AFTER);
+    push.run_pending();
+    assert_eq!(fake.count(), 1);
+    assert_eq!(fake.last().body, "Four ne répond plus depuis 10 minutes.");
+    // Deux pannes proches ; l'une finit pendant que l'autre l'attend.
+    let now = now + minutes(30);
+    push.observe(&node_back(2), None, true);
+    fell(&push, 3, "Volet", now, 600);
+    fell(&push, 4, "Radiateur", now, 540);
+    push.check_outages(now, UNREACHABLE_AFTER);
+    push.run_pending();
+    assert_eq!(fake.count(), 1, "l'autre arrive dans une minute");
+    push.observe(&node_back(4), None, true);
+    push.check_outages(now + Duration::from_secs(30), UNREACHABLE_AFTER);
+    // En file : tout le monde revient avant l'envoi.
+    push.observe(&node_back(3), None, true);
+    push.run_pending();
+    assert_eq!(fake.count(), 1);
+    // Jamais plus de 90 s d'attente, même si les pannes s'enchaînent.
+    for n in 0..5 {
+        fell(&push, 10 + n, &format!("Prise {n}"), now, 600 - 60 * n);
+    }
+    push.check_outages(now + Duration::from_secs(90), UNREACHABLE_AFTER);
+    push.run_pending();
+    assert_eq!(fake.count(), 2);
+    assert_eq!(
+        fake.last().body,
+        "2 appareils ne répondent plus : Prise 0, Prise 1."
+    );
+}
+
+type Cameras = Arc<Mutex<Vec<CameraWatch>>>;
+
+fn cameras(push: &Push) -> Cameras {
+    let list = Cameras::default();
+    let source = list.clone();
+    push.set_camera_source(Arc::new(move || Some(lock(&source).clone())));
+    list
+}
+
+fn camera(id: u64, name: &str, watched: bool, down_since: Option<u64>) -> CameraWatch {
+    CameraWatch {
+        id,
+        name: name.into(),
+        watched,
+        status: match down_since {
+            Some(since) => CameraStatus::Unreachable {
+                problem: protocol::wire::CameraProblem::Unreachable,
+                detail: None,
+                since: Some(since),
+            },
+            None => CameraStatus::Online,
+        },
+    }
+}
+
+#[test]
+fn a_camera_that_stops_watching_is_announced_once_until_it_really_returns() {
+    let (push, fake, _dir) = rig("panne-camera");
+    push.subscribe(request(APPLE), "").unwrap();
+    let list = cameras(&push);
+    let now = later();
+    let tick = |m: u64| {
+        push.check_outages(now + minutes(m), UNREACHABLE_AFTER);
+        push.run_pending();
+    };
+    let set = |c: CameraWatch| *lock(&list) = vec![c];
+    set(camera(7, "Entrée", true, Some(100)));
+    tick(0);
+    tick(9);
+    assert_eq!(fake.count(), 0, "pas avant 10 minutes");
+    tick(10);
+    tick(20);
+    assert_eq!(fake.count(), 1);
+    let got = fake.last();
+    assert_eq!(got.title, "Caméra injoignable");
+    assert_eq!(
+        got.body,
+        "La caméra Entrée ne répond plus depuis 10 minutes : elle ne surveille plus."
+    );
+    assert_eq!(fake.delivered()[0].ttl_s, 6 * 3600);
+    // Le mode change deux fois, elle est toujours en panne : déjà dit.
+    set(camera(7, "Entrée", false, Some(100)));
+    tick(21);
+    set(camera(7, "Entrée", true, Some(100)));
+    tick(22);
+    tick(40);
+    assert_eq!(fake.count(), 1);
+    // Revenue, puis de nouveau en panne.
+    set(camera(7, "Entrée", true, None));
+    tick(41);
+    set(camera(7, "Entrée", true, Some(200)));
+    tick(42);
+    tick(52);
+    assert_eq!(fake.count(), 2);
+    // Même chose, trop vite pour qu'un tour la voie revenue.
+    set(camera(7, "Entrée", true, Some(300)));
+    tick(53);
+    tick(62);
+    assert_eq!(fake.count(), 2);
+    tick(63);
+    assert_eq!(fake.count(), 3);
+}
+
+#[test]
+fn a_camera_that_does_not_have_to_watch_is_never_announced() {
+    let (push, fake, _dir) = rig("camera-sans-alerte");
+    push.subscribe(request(APPLE), "").unwrap();
+    let list = cameras(&push);
+    let now = later();
+    let tick = |m: u64| {
+        push.check_outages(now + minutes(m), UNREACHABLE_AFTER);
+        push.run_pending();
+    };
+    let unknown = CameraWatch {
+        status: CameraStatus::Unknown,
+        ..camera(1, "Pas encore essayée", true, None)
+    };
+    *lock(&list) = vec![unknown, camera(2, "Éteinte", false, Some(100))];
+    for m in [0, 11, 22] {
+        tick(m);
+    }
+    assert_eq!(fake.count(), 0);
+    // Les 10 minutes comptent à partir du moment où elle doit surveiller.
+    *lock(&list) = vec![camera(2, "Jardin", true, Some(100))];
+    tick(30);
+    tick(39);
+    // Éteinte juste avant.
+    *lock(&list) = vec![camera(2, "Jardin", false, Some(100))];
+    tick(40);
+    *lock(&list) = vec![camera(2, "Jardin", true, Some(100))];
+    tick(41);
+    tick(50);
+    assert_eq!(fake.count(), 0);
+    // Le message attend le réseau quand la caméra est éteinte par le mode : il ne part pas, et
+    // l'annonce reste à faire.
+    fake.cut(&[APPLE]);
+    tick(51);
+    assert_eq!(lock(&push.retries).len(), 1);
+    *lock(&list) = vec![camera(2, "Jardin", false, Some(100))];
+    fake.cut(&[]);
+    push.advance(minutes(2));
+    assert_eq!(fake.count(), 0);
+    *lock(&list) = vec![camera(2, "Jardin", true, Some(100))];
+    tick(60);
+    tick(70);
+    assert_eq!(fake.count(), 1);
+    // Supprimée : plus de panne.
+    lock(&list).clear();
+    tick(71);
+    assert!(lock(&push.outages).is_empty());
+}
+
+#[test]
+fn cameras_and_devices_share_one_message_that_says_who_no_longer_watches() {
+    let (push, fake, _dir) = rig("panne-mixte");
+    push.subscribe(request(APPLE), "").unwrap();
+    let list = cameras(&push);
+    let now = later();
+    // Le même numéro qu'un appareil ponté : deux pannes distinctes.
+    *lock(&list) = vec![camera(1, "Entrée", true, Some(100))];
+    fell(&push, 1, "Prise", now, 0);
+    push.check_outages(now, UNREACHABLE_AFTER);
+    push.check_outages(now + minutes(10), UNREACHABLE_AFTER);
+    fake.cut(&[APPLE]);
+    push.run_pending();
+    fake.cut(&[]);
+    push.advance(Duration::from_secs(5));
+    assert_eq!(fake.count(), 1);
+    assert_eq!(
+        fake.last().body,
+        "2 appareils ne répondent plus : caméra Entrée, Prise. La caméra ne surveille plus."
+    );
+    // La caméra revient pendant l'attente, entre deux tours du fil.
+    push.observe(&node_back(1), None, true);
+    *lock(&list) = vec![camera(1, "Entrée", true, None)];
+    push.check_outages(now + minutes(11), UNREACHABLE_AFTER);
+    *lock(&list) = vec![camera(1, "Entrée", true, Some(200))];
+    push.check_outages(now + minutes(20), UNREACHABLE_AFTER);
+    push.check_outages(now + minutes(30), UNREACHABLE_AFTER);
+    *lock(&list) = vec![camera(1, "Entrée", true, None)];
+    push.run_pending();
+    assert_eq!(fake.count(), 1);
+}
+
+#[test]
+fn a_grouped_outage_text_always_fits() {
+    let long = "Un nom de caméra vraiment très long, presque une phrase";
+    let down = |camera, name| content::Unreachable {
+        name,
+        camera,
+        minutes: 10,
+    };
+    let text = |down: &[content::Unreachable<'_>]| content::unreachable(&|s| s.to_string(), down);
+    let mut many: Vec<_> = (0..12).map(|_| down(true, Some(long))).collect();
+    many.extend((0..90).map(|_| down(false, Some(long))));
+    let late = content::delayed(&text(&many), 1_700_000_000.0, 1_800_000_000.0);
+    assert!(
+        late.body
+            .ends_with(" et 98 autres. Les 12 caméras ne surveillent plus."),
+        "{}",
+        late.body
+    );
+    let cams = text(&[down(true, Some("Entrée")), down(true, Some("Jardin"))]);
+    assert_eq!(cams.title, "Caméras injoignables");
+    assert_eq!(
+        cams.body,
+        "2 caméras ne répondent plus : Entrée, Jardin. Elles ne surveillent plus."
+    );
+    let nameless = text(&[down(false, None), down(false, None)]);
+    assert_eq!(nameless.body, "2 appareils ne répondent plus.");
 }
 
 // ---------------------------------------------------------------------------

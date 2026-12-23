@@ -41,8 +41,9 @@ use std::time::{Duration, Instant};
 
 use protocol::mode::HomeMode;
 use protocol::wire::{
-    DetectionEventView, PushCategories, PushPayload, PushStatus, PushSubscribeRequest,
-    PushSubscriptionView, PushUpdateRequest, PUSH_LABEL_MAX, PUSH_MAX_SUBSCRIPTIONS,
+    CameraStatus, DetectionEventView, PushCategories, PushPayload, PushStatus,
+    PushSubscribeRequest, PushSubscriptionView, PushUpdateRequest, PUSH_LABEL_MAX,
+    PUSH_MAX_SUBSCRIPTIONS,
 };
 
 use crate::events::{now_unix, Event, MeasureKind, NodeStatus, StateKind};
@@ -61,6 +62,9 @@ pub const BATTERY_REARM: f64 = 20.0;
 const RECENT_S: f64 = 600.0;
 /// Un appareil injoignable depuis plus longtemps est signalé (une fois par panne).
 pub const UNREACHABLE_AFTER: Duration = Duration::from_secs(10 * 60);
+/// Des appareils tombés à moins de ce délai l'un de l'autre font un seul message. Une panne isolée
+/// n'attend pas ; dans une panne commune, la première attend au plus ce délai (et un tour du fil).
+const OUTAGE_GROUP: Duration = Duration::from_secs(90);
 /// Le fil vérifie les pannes à ce rythme.
 const TICK: Duration = Duration::from_secs(30);
 /// Nouvel essai du message « Ouvrez Ostal… » après un envoi raté.
@@ -142,8 +146,11 @@ struct Job {
     /// Le passage dont parle ce message : un seul message par appareil et par caméra tant que les
     /// passages s'enchaînent (voir [`episode`]). `None` : le message part toujours.
     passage: Option<episode::Passage>,
-    /// La pile faible ou la panne annoncée : finie, le message ne part plus.
+    /// La pile faible annoncée : remontée, le message ne part plus.
     trouble: Option<Arc<Trouble>>,
+    /// Les pannes annoncées ensemble : le texte est refait à chaque essai, sans celles qui sont finies
+    /// (toutes finies : le message ne part plus). Vide : le message parle d'autre chose.
+    down: Vec<Down>,
     /// Quand le message a été mis en file (secondes Unix, posé par [`Push::enqueue`]).
     at: f64,
     payload: PushPayload,
@@ -159,8 +166,21 @@ impl Job {
             category,
             passage: None,
             trouble: None,
+            down: Vec::new(),
             at: 0.0,
             payload,
+        }
+    }
+
+    /// Le texte à envoyer maintenant : une annonce de pannes ne nomme que ce qui ne répond toujours pas.
+    fn text(&self) -> PushPayload {
+        let left: Vec<&Down> = self.down.iter().filter(|d| !d.trouble.is_over()).collect();
+        if left.is_empty() {
+            return self.payload.clone();
+        }
+        PushPayload {
+            tag: self.payload.tag.clone(),
+            ..unreachable_text(&left)
         }
     }
 
@@ -294,13 +314,68 @@ impl DetectionCtx<'_> {
     }
 }
 
+/// Ce qui peut tomber en panne. Un appareil ponté et une caméra peuvent porter le même numéro.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Faulty {
+    Device(u64),
+    Camera(u64),
+}
+
 /// Une panne en cours.
 struct Outage {
     since: Instant,
     name: Option<String>,
     alerted: bool,
     trouble: Arc<Trouble>,
+    /// Caméra : le début de la panne d'après son suivi. Une autre valeur : elle est revenue entre-temps.
+    seen: Option<u64>,
 }
+
+impl Outage {
+    fn new(since: Instant, name: Option<String>, seen: Option<u64>) -> Outage {
+        Outage {
+            since,
+            name,
+            alerted: false,
+            trouble: Arc::default(),
+            seen,
+        }
+    }
+}
+
+/// Une panne dans un message.
+struct Down {
+    name: Option<String>,
+    camera: bool,
+    minutes: u64,
+    trouble: Arc<Trouble>,
+}
+
+fn unreachable_text(down: &[&Down]) -> PushPayload {
+    let down: Vec<content::Unreachable<'_>> = down
+        .iter()
+        .map(|d| content::Unreachable {
+            name: d.name.as_deref(),
+            camera: d.camera,
+            minutes: d.minutes,
+        })
+        .collect();
+    content::unreachable(&|s| s.to_string(), &down)
+}
+
+/// Une caméra, pour l'annonce des pannes.
+#[derive(Debug, Clone)]
+pub struct CameraWatch {
+    pub id: u64,
+    /// Déjà nettoyé.
+    pub name: String,
+    /// En Surveillance dans le mode du moment, avec quelque chose à détecter.
+    pub watched: bool,
+    pub status: CameraStatus,
+}
+
+/// Les caméras du moment (`None` : le serveur s'arrête).
+pub type CameraSource = Arc<dyn Fn() -> Option<Vec<CameraWatch>> + Send + Sync>;
 
 /// Le résultat d'un envoi à un appareil.
 #[derive(Debug, PartialEq, Eq)]
@@ -340,7 +415,9 @@ pub struct Push {
     shared: Arc<Shared>,
     worker_started: Mutex<bool>,
     detections: Mutex<Detections>,
-    outages: Mutex<BTreeMap<u64, Outage>>,
+    outages: Mutex<BTreeMap<Faulty, Outage>>,
+    /// Les caméras, relues à chaque tour. Appelé sans aucun verrou d'ici (il prend celui du hub).
+    cameras: Mutex<Option<CameraSource>>,
     /// L'état d'un abonnement d'après sa personne et sa connexion (voir [`links`]). Sans filtre :
     /// tout le monde reçoit.
     link: Mutex<Option<LinkFilter>>,
@@ -446,6 +523,7 @@ impl Push {
             worker_started: Mutex::new(false),
             detections: Mutex::new(Detections::default()),
             outages: Mutex::new(BTreeMap::new()),
+            cameras: Mutex::new(None),
             link: Mutex::new(None),
             blocked: Mutex::new(HashSet::new()),
             reminders: Mutex::new(HashMap::new()),
@@ -547,6 +625,11 @@ impl Push {
             lock(&self.blocked).extend(ids.map(|s| s.id.clone()));
         }
         self.update_stored(|s| links::retire(s, false, now_unix(), hit))
+    }
+
+    /// D'où viennent les caméras dont la panne s'annonce.
+    pub fn set_camera_source(&self, source: CameraSource) {
+        *lock(&self.cameras) = Some(source);
     }
 
     /// Dit si une personne a encore une demande d'agent à valider : une demande déjà traitée dans
@@ -921,22 +1004,27 @@ impl Push {
         passage: Option<episode::Passage>,
         trouble: Option<Arc<Trouble>>,
     ) {
+        self.notify_job(Job {
+            passage,
+            trouble,
+            ..Job::new(Some(category), payload)
+        });
+    }
+
+    /// Met le message en file, si un appareil au moins veut sa catégorie.
+    fn notify_job(self: &Arc<Self>, job: Job) {
         {
             let stored = lock(&self.stored);
             if !stored.enabled
                 || !stored
                     .subscriptions
                     .iter()
-                    .any(|s| category.wanted_by(&s.categories))
+                    .any(|s| job.category.is_some_and(|c| c.wanted_by(&s.categories)))
             {
                 return;
             }
         }
-        self.enqueue(Job {
-            passage,
-            trouble,
-            ..Job::new(Some(category), payload)
-        });
+        self.enqueue(job);
     }
 
     /// Comme [`Push::notify`], mais **aux appareils de cette personne seulement** (ceux qui veulent
@@ -1276,20 +1364,17 @@ impl Push {
             Event::Status { node_id, status } => match status {
                 NodeStatus::Unreachable { .. } => {
                     lock(&self.outages)
-                        .entry(*node_id)
-                        .or_insert_with(|| Outage {
-                            since: Instant::now(),
-                            name: name.map(str::to_string),
-                            alerted: false,
-                            trouble: Arc::default(),
+                        .entry(Faulty::Device(*node_id))
+                        .or_insert_with(|| {
+                            Outage::new(Instant::now(), name.map(str::to_string), None)
                         });
                 }
-                NodeStatus::Online => self.outage_over(*node_id),
+                NodeStatus::Online => self.outage_over(Faulty::Device(*node_id)),
                 // « Connexion… » entre deux essais : la panne continue.
                 _ => {}
             },
             Event::NodeRemoved(id) => {
-                self.outage_over(*id);
+                self.outage_over(Faulty::Device(*id));
                 self.battery_ok(*id);
                 let _ = self.update_stored(|s| {
                     s.battery_alerted.remove(id);
@@ -1375,31 +1460,92 @@ impl Push {
     }
 
     /// L'appareil répond de nouveau, ou n'est plus là.
-    fn outage_over(&self, node_id: u64) {
-        if let Some(outage) = lock(&self.outages).remove(&node_id) {
-            outage.trouble.end();
+    fn outage_over(&self, what: Faulty) {
+        end_outage(&mut lock(&self.outages), what);
+    }
+
+    /// Met les pannes de caméras à jour. Une panne s'ouvre pour une caméra **en Surveillance** dite
+    /// injoignable (jamais pour une caméra pas encore vérifiée), et ne finit que si la caméra revient ou
+    /// est supprimée : changer de mode puis revenir ne la fait pas annoncer deux fois.
+    fn sync_cameras(&self, now: Instant) {
+        let source = lock(&self.cameras).clone();
+        let Some(cameras) = source.and_then(|cameras| cameras()) else {
+            return;
+        };
+        let mut outages = lock(&self.outages);
+        let gone: Vec<Faulty> = outages
+            .keys()
+            .filter(|k| matches!(k, Faulty::Camera(id) if !cameras.iter().any(|c| c.id == *id)))
+            .copied()
+            .collect();
+        for what in gone {
+            end_outage(&mut outages, what);
+        }
+        for camera in cameras {
+            let what = Faulty::Camera(camera.id);
+            let down = match camera.status {
+                CameraStatus::Unreachable { since, .. } => Some(since),
+                CameraStatus::Online => {
+                    end_outage(&mut outages, what);
+                    None
+                }
+                _ => None,
+            };
+            // Revenue puis retombée entre deux tours : une autre panne.
+            if down.is_some_and(|since| outages.get(&what).is_some_and(|o| o.seen != since)) {
+                end_outage(&mut outages, what);
+            }
+            if camera.watched {
+                if let Some(since) = down {
+                    outages
+                        .entry(what)
+                        .or_insert_with(|| Outage::new(now, None, since))
+                        .name = Some(camera.name);
+                }
+            } else if outages
+                .get(&what)
+                .is_some_and(|o| !o.alerted || Arc::strong_count(&o.trouble) > 1)
+            {
+                // Elle n'a plus à surveiller, et personne n'est prévenu (ou un message attend
+                // encore) : rien à annoncer, tout recommence si elle est de nouveau en Surveillance.
+                end_outage(&mut outages, what);
+            }
         }
     }
 
-    /// Les pannes plus longues que [`UNREACHABLE_AFTER`] (une fois chacune).
+    /// Annonce les pannes plus longues que `after`, une fois chacune. Celles qui ont commencé presque
+    /// en même temps ([`OUTAGE_GROUP`]) partent dans un seul message.
     pub(crate) fn check_outages(self: &Arc<Self>, now: Instant, after: Duration) {
-        let late: Vec<(Option<String>, u64, Arc<Trouble>)> = lock(&self.outages)
-            .values_mut()
-            .filter(|o| !o.alerted && now.duration_since(o.since) >= after)
-            .map(|o| {
-                o.alerted = true;
-                let minutes = now.duration_since(o.since).as_secs() / 60;
-                (o.name.clone(), minutes, o.trouble.clone())
-            })
-            .collect();
-        for (name, minutes, trouble) in late {
-            self.notify_about(
-                Category::Unreachable,
-                content::unreachable(&|s| s.to_string(), name.as_deref(), minutes),
-                None,
-                Some(trouble),
-            );
-        }
+        self.sync_cameras(now);
+        let down: Vec<Down> = {
+            let mut outages = lock(&self.outages);
+            let waiting = || outages.values().filter(|o| !o.alerted).map(|o| o.since);
+            let Some(first) = waiting().min() else {
+                return;
+            };
+            let last = waiting().filter(|t| *t <= first + OUTAGE_GROUP).max();
+            if last.is_none_or(|last| now.duration_since(last) < after) {
+                return;
+            }
+            outages
+                .iter_mut()
+                .filter(|(_, o)| !o.alerted && now.duration_since(o.since) >= after)
+                .map(|(what, o)| {
+                    o.alerted = true;
+                    Down {
+                        name: o.name.clone(),
+                        camera: matches!(what, Faulty::Camera(_)),
+                        minutes: now.duration_since(o.since).as_secs() / 60,
+                        trouble: o.trouble.clone(),
+                    }
+                })
+                .collect()
+        };
+        let payload = unreachable_text(&down.iter().collect::<Vec<_>>());
+        self.notify_job(Job {
+            down,
+            ..Job::new(Some(Category::Unreachable), payload)
+        });
     }
 
     // -----------------------------------------------------------------------
@@ -1450,7 +1596,9 @@ impl Push {
     /// Le message est-il encore vrai ? Une pile remontée, un appareil revenu ou une demande d'agent
     /// déjà traitée n'ont plus rien à annoncer.
     fn still_true(&self, job: &Job) -> bool {
-        if job.trouble.as_ref().is_some_and(|t| t.is_over()) {
+        if job.trouble.as_ref().is_some_and(|t| t.is_over())
+            || (!job.down.is_empty() && job.down.iter().all(|d| d.trouble.is_over()))
+        {
             return false;
         }
         match (job.category, &job.owner) {
@@ -1466,6 +1614,11 @@ impl Push {
     /// appareil déjà en attente (jusqu'à 15 s par essai) ne retarde donc pas une série de messages
     /// neufs. `false` : il n'y avait rien à faire.
     fn step(&self, job: Option<Job>) -> bool {
+        // Une caméra revenue depuis le dernier tour ne doit plus être annoncée.
+        let camera_down = |k: &Faulty| matches!(k, Faulty::Camera(_));
+        if lock(&self.outages).keys().any(camera_down) {
+            self.sync_cameras(self.now().mono);
+        }
         match job {
             Some(job) => {
                 self.process(job);
@@ -1630,9 +1783,9 @@ impl Push {
         let dated = job.category != Some(Category::Reopen);
         let plaintext = if dated && now - job.at > LATE_S {
             let at = job.passage.as_ref().map_or(job.at, |p| p.start());
-            serde_json::to_vec(&content::delayed(&job.payload, at, now))
+            serde_json::to_vec(&content::delayed(&job.text(), at, now))
         } else {
-            serde_json::to_vec(&job.payload)
+            serde_json::to_vec(&job.text())
         };
         let Ok(plaintext) = plaintext else {
             return Delivery::Failed("message illisible".into());
@@ -1709,6 +1862,13 @@ fn detection_message(
     let house_only =
         event.has_house_member() && matches!(ctx.mode, HomeMode::Present | HomeMode::Nuit);
     (content::detection(clean, event, ctx.name_of), house_only)
+}
+
+/// Fin d'une panne : le message qui l'annonce encore ne la nomme plus.
+fn end_outage(outages: &mut BTreeMap<Faulty, Outage>, what: Faulty) {
+    if let Some(outage) = outages.remove(&what) {
+        outage.trouble.end();
+    }
 }
 
 fn remember(det: &mut Detections, id: &str) {
