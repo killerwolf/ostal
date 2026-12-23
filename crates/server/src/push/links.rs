@@ -83,39 +83,35 @@ pub fn link_of(
     let (Some(filter), Some(user)) = (filter, &sub.user_id) else {
         return Link::Alive;
     };
-    if sub.connection_id.is_none() && unlinked_until.is_some_and(|t| now >= t) {
+    if deadline(sub, unlinked_until).is_some_and(|t| now >= t) {
         return Link::Dead;
     }
     filter(user, sub.connection_id.is_some().then_some(sub.epoch))
 }
 
-/// L'échéance des abonnements sans lien. Aucune tant que le message n'est pas parti : jamais d'arrêt
-/// sans avoir prévenu (serveur éteint, notifications coupées entre-temps).
-pub fn deadline(stored: &Stored) -> Option<f64> {
-    stored.unlinked_until.filter(|_| stored.unlinked_reminded)
+/// L'échéance d'un abonnement sans lien : [`REMIND_S`] après le message au moins. Aucune tant que le
+/// service de push n'a pas accepté ce message : jamais d'arrêt sans avoir prévenu cet appareil
+/// (serveur éteint, réseau coupé, notifications ou compte désactivés entre-temps).
+fn deadline(sub: &Subscription, unlinked_until: Option<f64>) -> Option<f64> {
+    if sub.connection_id.is_some() {
+        return None;
+    }
+    Some(unlinked_until?.max(sub.reminded_at? + REMIND_S))
 }
 
-/// Est-ce le moment de prévenir ? Rend, une seule fois, les abonnements sans lien qui reçoivent
-/// encore ; leur échéance est repoussée si besoin à [`REMIND_S`] d'ici.
-pub fn remind(stored: &mut Stored, now: f64, filter: Option<&LinkFilter>) -> Vec<String> {
-    let Some(until) = stored.unlinked_until else {
-        return Vec::new();
-    };
-    if !stored.enabled || stored.unlinked_reminded || now < until - REMIND_S {
+/// Les abonnements sans lien à prévenir maintenant : bientôt finis, qui reçoivent encore, et pas
+/// encore prévenus.
+pub fn to_remind(stored: &Stored, now: f64, filter: Option<&LinkFilter>) -> Vec<String> {
+    let due = stored.unlinked_until.is_some_and(|t| now >= t - REMIND_S);
+    if !due || !stored.enabled {
         return Vec::new();
     }
-    let ids: Vec<String> = stored
+    let waiting = stored
         .subscriptions
         .iter()
-        .filter(|s| s.connection_id.is_none() && s.user_id.is_some())
-        .filter(|s| link_of(s, None, now, filter) == Link::Alive)
-        .map(|s| s.id.clone())
-        .collect();
-    if !ids.is_empty() {
-        stored.unlinked_reminded = true;
-        stored.unlinked_until = Some(until.max(now + REMIND_S));
-    }
-    ids
+        .filter(|s| s.connection_id.is_none() && s.user_id.is_some() && s.reminded_at.is_none())
+        .filter(|s| link_of(s, None, now, filter) == Link::Alive);
+    waiting.map(|s| s.id.clone()).collect()
 }
 
 /// Au chargement : s'il y a des abonnements sans lien, leur échéance (une seule fois). `true` : à
@@ -228,10 +224,15 @@ mod tests {
         assert!(set_deadline(&mut stored, 1000.0));
         assert!(!set_deadline(&mut stored, 5000.0), "une seule fois");
         let until = stored.unlinked_until;
+        assert_eq!(
+            link_of(&stored.subscriptions[0], until, 1e12, Some(&filter)),
+            Link::Alive,
+            "pas prévenu : pas d'arrêt"
+        );
+        stored.subscriptions[0].reminded_at = Some(1000.0 + UNLINKED_S - REMIND_S);
         let state = |i: usize, now| link_of(&stored.subscriptions[i], until, now, Some(&filter));
         assert_eq!(state(0, 1000.0 + UNLINKED_S - 1.0), Link::Alive);
         assert_eq!(state(0, 1000.0 + UNLINKED_S), Link::Dead);
-        assert_eq!(deadline(&stored), None, "pas prévenu : pas d'arrêt");
         assert_eq!(state(1, 1000.0 + UNLINKED_S), Link::Alive);
         // Tous rattachés : pas d'échéance à poser.
         let mut linked = Stored {
@@ -242,7 +243,7 @@ mod tests {
     }
 
     #[test]
-    fn the_reminder_leaves_once_and_always_before_the_end() {
+    fn a_device_is_reminded_near_the_end_and_keeps_five_days_after_that() {
         let filter: LinkFilter = Arc::new(|u, _| {
             if u == "lea" {
                 Link::Alive
@@ -252,31 +253,25 @@ mod tests {
         });
         let mut paused = sub("c", None);
         paused.user_id = Some("sam".into());
-        let fresh = Stored {
+        let mut stored = Stored {
             subscriptions: vec![sub("a", None), sub("b", Some("tel-1")), paused],
             unlinked_until: Some(UNLINKED_S),
             ..Stored::default()
         };
-        let mut stored = fresh.clone();
         let day = 86_400.0;
-        assert!(
-            remind(&mut stored, 24.9 * day, Some(&filter)).is_empty(),
-            "trop tôt"
-        );
-        assert_eq!(remind(&mut stored, 25.0 * day, Some(&filter)), ["a"]);
-        assert_eq!(deadline(&stored), Some(30.0 * day));
-        assert!(
-            remind(&mut stored, 26.0 * day, Some(&filter)).is_empty(),
-            "une fois"
-        );
-        // Le serveur était éteint, ou les notifications coupées : cinq jours de plus après le message.
-        let mut late = fresh.clone();
-        late.enabled = false;
-        assert!(remind(&mut late, 40.0 * day, Some(&filter)).is_empty());
-        assert_eq!(deadline(&late), None);
-        late.enabled = true;
-        assert_eq!(remind(&mut late, 40.0 * day, Some(&filter)), ["a"]);
-        assert_eq!(deadline(&late), Some(45.0 * day));
+        assert!(to_remind(&stored, 24.9 * day, Some(&filter)).is_empty());
+        assert_eq!(to_remind(&stored, 25.0 * day, Some(&filter)), ["a"]);
+        stored.enabled = false;
+        assert!(to_remind(&stored, 40.0 * day, Some(&filter)).is_empty());
+        stored.enabled = true;
+        // Prévenu en retard : cinq jours de plus.
+        assert_eq!(to_remind(&stored, 40.0 * day, Some(&filter)), ["a"]);
+        stored.subscriptions[0].reminded_at = Some(40.0 * day);
+        assert!(to_remind(&stored, 41.0 * day, Some(&filter)).is_empty());
+        let until = stored.unlinked_until;
+        assert_eq!(deadline(&stored.subscriptions[0], until), Some(45.0 * day));
+        // Le compte désactivé pendant ce temps n'a pas été prévenu : il n'a pas d'échéance.
+        assert_eq!(deadline(&stored.subscriptions[2], until), None);
     }
 
     #[test]

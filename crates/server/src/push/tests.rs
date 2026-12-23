@@ -517,6 +517,12 @@ fn an_unlinked_device_is_told_to_open_the_app_once_before_it_stops() {
         let mut saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         saved["unlinked_until"] = until.into();
+        // Le temps passe aussi pour un message déjà parti.
+        for s in saved["subscriptions"].as_array_mut().unwrap() {
+            if s["reminded_at"].is_number() {
+                s["reminded_at"] = (now_unix() - 6.0 * 86_400.0).into();
+            }
+        }
         std::fs::write(&file, saved.to_string()).unwrap();
         let push = Arc::new(Push::new(&dir, false));
         let fake = Arc::new(Fake::default());
@@ -529,8 +535,37 @@ fn an_unlinked_device_is_told_to_open_the_app_once_before_it_stops() {
     push.sweep_links();
     push.run_pending();
     assert_eq!(fake.count(), 0, "encore dix jours");
+    // L'échéance passée, Internet coupé au moment du message (deux essais ratés) : pas prévenu, donc
+    // toujours là, et le message repart une heure plus tard.
+    let (push, fake) = restart(now_unix() - 1.0);
+    fake.replies.lock().unwrap().extend([Ok(500), Ok(500)]);
+    push.sweep_links();
+    push.run_pending();
+    push.sweep_links();
+    push.run_pending();
+    assert_eq!(
+        fake.count(),
+        2,
+        "un message, deux essais, pas un par minute"
+    );
+    push.sweep_links_at(now_unix() + 30.0 * 86_400.0);
+    assert_eq!(push.status().subscriptions.len(), 2, "jamais prévenu");
+    push.run_pending();
+    assert_eq!(fake.count(), 3, "nouvel essai");
+    push.sweep_links();
+    push.run_pending();
+    assert_eq!((fake.count(), push.status().subscriptions.len()), (3, 2));
+    // Ailleurs, le cas ordinaire : à quatre jours de la fin.
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    for s in saved["subscriptions"].as_array_mut().unwrap() {
+        s.as_object_mut().unwrap().remove("reminded_at");
+    }
+    std::fs::write(&file, saved.to_string()).unwrap();
     let (push, fake) = restart(now_unix() + 4.0 * 86_400.0);
     push.sweep_links();
+    push.sweep_links();
+    push.run_pending();
     push.sweep_links();
     push.run_pending();
     assert_eq!(

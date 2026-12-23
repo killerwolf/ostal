@@ -298,7 +298,7 @@ fn repair_plan(bundle: &mut Bundle) {
 }
 
 /// Désactive les règles **activées** dont un webhook n'a pas d'adresse valable (vide, sans
-/// `http`, avec un espace…) et rend leurs noms. La v0.2.1 enregistrait ces brouillons ; le
+/// `http`, avec un espace…), ou a un caractère nul dans son corps, et rend leurs noms. La v0.2.1 enregistrait ces brouillons ; le
 /// serveur refuse de les activer (`validate::rules`), et une seule règle ainsi faisait refuser
 /// toute la sauvegarde, sans même dire laquelle. Le contenu est gardé tel quel (seul `enabled`
 /// change) : l'utilisateur corrige l'adresse puis réactive. Une règle désactivée ne s'exécute
@@ -313,8 +313,8 @@ fn repair_rules(bundle: &mut Bundle) -> Vec<String> {
     let mut names = Vec::new();
     for rule in set.rules.iter_mut().filter(|r| r.enabled) {
         let incomplete = rule.actions.iter().any(|a| {
-            matches!(a, protocol::automation::Action::Webhook { url, .. }
-                if !protocol::automation::is_webhook_url(url))
+            matches!(a, protocol::automation::Action::Webhook { url, body }
+                if !protocol::automation::is_webhook_url(url) || body.contains('\0'))
         });
         if incomplete {
             rule.enabled = false;
@@ -2197,6 +2197,11 @@ mod tests {
     /// sont nommées dans le résumé ; les autres règles ne bougent pas.
     #[test]
     fn draft_webhooks_are_disabled_with_their_content_not_refused() {
+        let mut nul = webhook_rule(7, "Caractère nul", true, "https://exemple.fr/ok");
+        nul.actions.push(protocol::automation::Action::Webhook {
+            url: "https://exemple.fr/ok".into(),
+            body: "a\0b".into(),
+        });
         let set = RuleSet {
             rules: vec![
                 webhook_rule(1, "Bonne", true, "https://exemple.fr/ok"),
@@ -2205,6 +2210,7 @@ mod tests {
                 webhook_rule(4, "Avec espace", true, "http://exemple.fr/a b"),
                 webhook_rule(5, "Déjà éteinte", false, "http://"),
                 webhook_rule(6, "   ", true, "ftp://x"),
+                nul,
             ],
             ..RuleSet::default()
         };
@@ -2213,14 +2219,15 @@ mod tests {
             (RULES, serde_json::to_string(&set).unwrap()),
         ]);
         let summary = inspect_text(&text).expect("la sauvegarde doit être acceptée");
-        assert_eq!(summary.rules, 6);
+        assert_eq!(summary.rules, 7);
         assert_eq!(
             summary.disabled_rules,
             vec![
                 "Vide".to_string(),
                 "Sans http".into(),
                 "Avec espace".into(),
-                "(sans nom, règle 6)".into()
+                "(sans nom, règle 6)".into(),
+                "Caractère nul".into()
             ]
         );
         let described = summary.describe();
@@ -2231,10 +2238,10 @@ mod tests {
         let dir = base.join("donnees");
         std::fs::write(base.join("sauvegarde.ostal"), &text).unwrap();
         let done = import_file(&dir, &base.join("sauvegarde.ostal")).unwrap();
-        assert_eq!(done.summary.disabled_rules.len(), 4);
+        assert_eq!(done.summary.disabled_rules.len(), 5);
         let stored: RuleSet =
             serde_json::from_str(&std::fs::read_to_string(dir.join(RULES)).unwrap()).unwrap();
-        assert_eq!(stored.rules.len(), 6);
+        assert_eq!(stored.rules.len(), 7);
         for (before, after) in set.rules.iter().zip(&stored.rules) {
             let mut expected = before.clone();
             expected.enabled = before.enabled && after.id == 1;

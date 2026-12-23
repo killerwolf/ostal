@@ -60,6 +60,9 @@ pub struct Subscription {
     /// si elle a changé (nouveau mot de passe, compte désactivé). N'a de sens qu'avec une connexion.
     #[serde(default)]
     pub epoch: u64,
+    /// Sans connexion : quand « Ouvrez Ostal pour continuer à recevoir les alertes. » est parti.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reminded_at: Option<f64>,
 }
 
 /// Le contenu de `push.json`.
@@ -74,12 +77,9 @@ pub struct Stored {
     /// Appareils dont un pourcentage de pile a déjà été lu : pour eux, seul le pourcentage
     /// annonce (sous 15 %) et réarme (20 % ou plus), jamais le drapeau « pile faible ».
     pub battery_percent: BTreeSet<u64>,
-    /// Jusqu'à quand un abonnement sans connexion reçoit encore (secondes Unix).
+    /// Jusqu'à quand un abonnement sans connexion reçoit encore (secondes Unix), s'il a été prévenu.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unlinked_until: Option<f64>,
-    /// Ils ont reçu « Ouvrez Ostal pour continuer à recevoir les alertes. ».
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub unlinked_reminded: bool,
     /// Les abonnements partis : accès retiré, ou connexion coupée.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub former: Vec<super::links::Former>,
@@ -93,7 +93,6 @@ impl Default for Stored {
             battery_alerted: BTreeSet::new(),
             battery_percent: BTreeSet::new(),
             unlinked_until: None,
-            unlinked_reminded: false,
             former: Vec::new(),
         }
     }

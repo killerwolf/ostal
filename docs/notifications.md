@@ -147,8 +147,8 @@ Dans `serveur/` (dossier 0700, fichiers 0600), **jamais exportés** dans une sau
 - **Appareils abonnés avant cette règle** (jusqu'à la 2.1.0) : rien ne dit de quelle connexion ils viennent.
   Ils reçoivent comme avant et se rattachent en ouvrant l'app. Cinq jours avant la fin d'un délai de 30 jours,
   ceux qui ne l'ont pas fait reçoivent une fois « Ouvrez Ostal pour continuer à recevoir les alertes. » ;
-  sans réponse, ils s'arrêtent. Sans ce message (serveur éteint, notifications coupées), rien ne s'arrête :
-  il part plus tard, et laisse cinq jours. Entre-temps, **couper une connexion** ou changer le mot de passe
+  sans réponse, ils s'arrêtent. Tant que ce message n'a pas pu partir (serveur éteint, réseau ou notifications
+  coupés), rien ne s'arrête : il est retenté, et laisse cinq jours. Entre-temps, **couper une connexion** ou changer le mot de passe
   oublie aussi ceux de la personne : la confirmation les nomme, et ils reviennent en ouvrant l'app.
 - 20 appareils abonnés au plus. Un message trop long est coupé (80 caractères de titre, 240 de corps).
 - Si le service de push est saturé (429, 5xx), un seul nouvel essai ; ensuite le message est perdu

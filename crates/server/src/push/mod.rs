@@ -59,6 +59,8 @@ const RECENT_S: f64 = 600.0;
 pub const UNREACHABLE_AFTER: Duration = Duration::from_secs(10 * 60);
 /// Le fil vérifie les pannes à ce rythme.
 const TICK: Duration = Duration::from_secs(30);
+/// Nouvel essai du message « Ouvrez Ostal… » après un envoi raté.
+const REMIND_RETRY_S: f64 = 3600.0;
 /// Passages déjà notifiés retenus (un seul message par passage).
 const SENT_KEPT: usize = 256;
 /// Au plus une question « Est-ce bien vous ? » par personne dans ce délai ; ensuite, les passages
@@ -229,6 +231,9 @@ pub struct Push {
     /// Les abonnements coupés que le disque n'a pas pu oublier : plus aucun envoi, et
     /// [`Push::sweep_links`] recommence. Se prend sous `stored`, jamais l'inverse.
     blocked: Mutex<HashSet<String>>,
+    /// Pour chaque abonnement à prévenir (« Ouvrez Ostal… ») : pas de nouvel essai avant cette heure
+    /// (infini : parti, même si le disque n'a pas pu le noter).
+    reminders: Mutex<HashMap<String, f64>>,
     /// Quand chaque personne a reçu sa dernière question « Est-ce bien vous ? » : au plus une toutes
     /// les [`QUESTION_GAP`] (puis l'alerte ordinaire).
     questions: Mutex<HashMap<String, Instant>>,
@@ -317,6 +322,7 @@ impl Push {
             retry_default: Mutex::new(Duration::from_secs(2)),
             link: Mutex::new(None),
             blocked: Mutex::new(HashSet::new()),
+            reminders: Mutex::new(HashMap::new()),
             questions: Mutex::new(HashMap::new()),
             question_gap: Mutex::new(QUESTION_GAP),
             episodes: Mutex::new(episode::Episodes::default()),
@@ -346,13 +352,22 @@ impl Push {
     /// Chaque minute : prévient une fois les appareils d'avant la mise à jour qui vont s'arrêter, et
     /// oublie les abonnements finis (le filtre les prive déjà de tout envoi).
     pub fn sweep_links(self: &Arc<Self>) {
+        self.sweep_links_at(now_unix());
+    }
+
+    fn sweep_links_at(self: &Arc<Self>, now: f64) {
         let filter = lock(&self.link).clone();
-        let now = now_unix();
-        // Noté avant l'envoi : un disque plein ne fait pas partir le message chaque minute.
-        for id in self
-            .update_stored(|s| links::remind(s, now, filter.as_ref()))
-            .unwrap_or_default()
-        {
+        let mut waiting = links::to_remind(&lock(&self.stored), now, filter.as_ref());
+        // Un envoi raté est retenté, une fois par heure ([`Push::process`] note ceux qui sont partis).
+        waiting.retain(|id| {
+            let mut next = lock(&self.reminders);
+            let due = next.get(id).is_none_or(|t| now >= *t);
+            if due {
+                next.insert(id.clone(), now + REMIND_RETRY_S);
+            }
+            due
+        });
+        for id in waiting {
             self.enqueue(Job {
                 house_only: false,
                 target: Some(id),
@@ -364,7 +379,7 @@ impl Push {
             });
         }
         let n = self.update_stored(|s| {
-            let until = links::deadline(s);
+            let until = s.unlinked_until;
             let blocked = lock(&self.blocked).clone();
             links::retire(s, false, now, |sub| {
                 blocked.contains(&sub.id)
@@ -587,6 +602,7 @@ impl Push {
                 if let Some(from) = from {
                     existing.connection_id = Some(from.connection_id.to_string());
                     existing.epoch = from.epoch;
+                    existing.reminded_at = None;
                 }
                 lock(&self.blocked).remove(&existing.id);
                 return Ok(view(existing));
@@ -610,6 +626,7 @@ impl Push {
                 user_id: owner.map(str::to_string),
                 connection_id: connection_id.map(str::to_string),
                 epoch: from.map_or(0, |f| f.epoch),
+                reminded_at: None,
             };
             let v = view(&sub);
             s.subscriptions.push(sub);
@@ -1223,7 +1240,7 @@ impl Push {
             if !stored.enabled {
                 return;
             }
-            let until = links::deadline(&stored);
+            let until = stored.unlinked_until;
             let blocked = lock(&self.blocked).clone();
             stored
                 .subscriptions
@@ -1273,6 +1290,13 @@ impl Push {
                 episodes.sent(id, passage);
             }
         }
+        let reminder = job.category == Some(Category::Reopen);
+        if reminder {
+            let mut next = lock(&self.reminders);
+            for (id, _) in results.iter().filter(|(_, r)| matches!(r, Delivery::Sent)) {
+                next.insert(id.clone(), f64::INFINITY);
+            }
+        }
         let now = now_unix();
         let _ = self.update_stored(|stored| {
             for (id, result) in &results {
@@ -1285,6 +1309,9 @@ impl Push {
                         if let Some(s) = stored.subscriptions.iter_mut().find(|s| &s.id == id) {
                             s.last_sent_at = Some(now);
                             s.last_error = None;
+                            if reminder {
+                                s.reminded_at = Some(now);
+                            }
                         }
                     }
                     Delivery::Failed(why) => {
