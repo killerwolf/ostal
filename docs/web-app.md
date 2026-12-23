@@ -391,7 +391,7 @@ real_apple_signature`. Les autres essais remplacent la signature par le plist te
 (`OSTAL_TEST_UNSIGNED_SHORTCUTS=1` pour le binaire) : ils ne dépendent ni d'iCloud ni d'Apple.
 
 **Le widget.** `ostal.js` n'a plus de connexion par mot de passe ni de jeton de session dans le
-trousseau : il lit `GET /api/state` et `GET /api/events?limit=1` avec le jeton de lecture écrit dedans.
+trousseau : il lit `GET /api/state` avec le jeton de lecture écrit dedans, et n'en reçoit que les appareils et le mode.
 Un 401 affiche « Jeton révoqué : recopie le widget depuis l'app web ». Ses boutons ouvrent les
 raccourcis par leur nom (`shortcuts://run-shortcut?name=Mode%20present`). L'en-tête est posé d'un
 bloc (`req.headers = headers`) : Scriptable ignore une clé ajoutée après coup.

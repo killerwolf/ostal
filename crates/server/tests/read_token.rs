@@ -78,7 +78,19 @@ fn the_read_token_reads_state_and_events_and_nothing_else() {
             let r = client.get(path, &read).await;
             assert_eq!(r.status, 200, "{path} : {}", r.text());
         }
-        assert!(client.get("/api/state", &read).await.json()["devices"].is_array());
+        // L'état réduit : les appareils et le mode, rien de plus (la liste exacte des champs).
+        let state = client.get("/api/state", &read).await.json();
+        assert!(state["devices"].is_array());
+        let fields: Vec<&String> = state.as_object().unwrap().keys().collect();
+        assert_eq!(fields, ["devices", "mode", "seq", "server_time"], "{state}");
+        // Une session, elle, reçoit toujours tout.
+        let session = login(&client).await;
+        let full = client.get("/api/state", &session).await.json();
+        for field in ["plan", "rules", "rule_runs", "cameras", "pairing_busy"] {
+            assert!(!full[field].is_null(), "{field} : {full}");
+        }
+        assert_eq!(state["devices"], full["devices"]);
+        assert_eq!(state["mode"], full["mode"]);
 
         // Toutes les autres : 401, comme sans jeton.
         let event = "/api/events/20261120T101010Z-0000000000000001";

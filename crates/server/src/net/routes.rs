@@ -724,8 +724,8 @@ async fn require_session(
         return next.run(request).await;
     }
     // Le jeton de lecture (widget de l'iPhone) : seulement sur les deux routes de lecture, et
-    // seulement dans `Authorization` (jamais par le sous-protocole d'un WebSocket). Les deux
-    // gestionnaires ne lisent pas la session : aucune extension n'est posée.
+    // seulement dans `Authorization` (jamais par le sous-protocole d'un WebSocket). Aucune session
+    // n'est posée ; [`ReadOnly`] dit au gestionnaire de l'état de n'en donner que l'essentiel.
     if is_read_route(request.method(), request.uri().path()) {
         if let Some(token) = bearer(request.headers()) {
             // Le jeton d'une personne désactivée ne vaut plus rien.
@@ -734,6 +734,7 @@ async fn require_session(
                 .verify_read_token(token)
                 .is_some_and(|t| state.auth.accounts.is_active(&t.user_id))
             {
+                request.extensions_mut().insert(ReadOnly);
                 return next.run(request).await;
             }
             // Ni session ni jeton de lecture. Rien ne distingue une session expirée d'un essai :
@@ -754,6 +755,21 @@ async fn require_session(
         }
     }
     ApiErr(ApiError::new(ErrorCode::Unauthorized)).into_response()
+}
+
+/// La requête est acceptée par un jeton de lecture (widget), pas par une session.
+#[derive(Clone, Copy)]
+struct ReadOnly;
+
+/// L'état que reçoit un jeton de lecture : ce dont le widget se sert, rien d'autre. Le jeton est en
+/// clair dans le script de l'iPhone : ni règles (leurs webhooks portent des clés), ni exécutions,
+/// ni plan, ni caméras.
+#[derive(serde::Serialize)]
+struct ReadState {
+    seq: u64,
+    server_time: f64,
+    devices: Vec<wire::DeviceView>,
+    mode: Option<protocol::mode::HomeMode>,
 }
 
 /// Les seules routes qu'ouvre le jeton de lecture (le chemin exact, sans la requête `?…`).
@@ -1251,8 +1267,22 @@ async fn cut_connection(
 // État, plan, règles
 // ---------------------------------------------------------------------------
 
-async fn full_state(State(state): State<AppState>) -> Json<Snapshot> {
-    Json(state.hub.current_snapshot())
+/// L'état complet pour une session, réduit ([`ReadState`]) pour un jeton de lecture.
+async fn full_state(
+    State(state): State<AppState>,
+    read_only: Option<Extension<ReadOnly>>,
+) -> Response {
+    let full: Snapshot = state.hub.current_snapshot();
+    if read_only.is_none() {
+        return Json(full).into_response();
+    }
+    Json(ReadState {
+        seq: full.seq,
+        server_time: full.server_time,
+        devices: full.devices,
+        mode: full.mode,
+    })
+    .into_response()
 }
 
 async fn rule_runs(State(state): State<AppState>) -> Json<Vec<wire::RuleRunView>> {
