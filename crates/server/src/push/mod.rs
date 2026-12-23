@@ -41,7 +41,7 @@ use std::time::{Duration, Instant};
 
 use protocol::mode::HomeMode;
 use protocol::wire::{
-    CameraStatus, DetectionEventView, PushCategories, PushPayload, PushStatus,
+    CameraProblem, CameraStatus, DetectionEventView, PushCategories, PushPayload, PushStatus,
     PushSubscribeRequest, PushSubscriptionView, PushUpdateRequest, PUSH_LABEL_MAX,
     PUSH_MAX_SUBSCRIPTIONS,
 };
@@ -67,6 +67,8 @@ pub const UNREACHABLE_AFTER: Duration = Duration::from_secs(10 * 60);
 /// avant d'être dit injoignable. Au bout de 10 minutes pour le premier, les autres le sont donc depuis 5
 /// minutes environ. Rien n'est retardé.
 const OUTAGE_JOIN: Duration = Duration::from_secs(4 * 60);
+/// Une annonce de panne que personne n'a reçue (refusée, périmée) repart au plus à ce rythme.
+const OUTAGE_AGAIN: Duration = Duration::from_secs(3600);
 /// Le fil vérifie les pannes à ce rythme.
 const TICK: Duration = Duration::from_secs(30);
 /// Nouvel essai du message « Ouvrez Ostal… » après un envoi raté.
@@ -239,6 +241,8 @@ struct Trouble {
     battery_of: Option<u64>,
     /// La pile est remontée, l'appareil est revenu ou n'est plus là : le message serait faux.
     over: AtomicBool,
+    /// Une panne : un téléphone au moins a reçu l'annonce.
+    told: AtomicBool,
 }
 
 impl Trouble {
@@ -248,6 +252,10 @@ impl Trouble {
 
     fn is_over(&self) -> bool {
         self.over.load(Ordering::SeqCst)
+    }
+
+    fn is_told(&self) -> bool {
+        self.told.load(Ordering::SeqCst)
     }
 }
 
@@ -327,8 +335,11 @@ enum Faulty {
 struct Outage {
     since: Instant,
     name: Option<String>,
-    alerted: bool,
+    /// La dernière annonce mise en file. Reçue ou non : voir [`Trouble::told`].
+    announced: Option<Instant>,
     trouble: Arc<Trouble>,
+    /// Caméra : pourquoi elle ne donne plus d'image.
+    problem: Option<CameraProblem>,
     /// Caméra : le début de la panne d'après son suivi. Une autre valeur : elle est revenue entre-temps.
     seen: Option<u64>,
 }
@@ -338,17 +349,30 @@ impl Outage {
         Outage {
             since,
             name,
-            alerted: false,
+            announced: None,
             trouble: Arc::default(),
+            problem: None,
             seen,
         }
+    }
+
+    /// Un message en parle encore (en file, ou en attente d'un nouvel essai).
+    fn has_message(&self) -> bool {
+        Arc::strong_count(&self.trouble) > 1
+    }
+
+    /// À annoncer : personne ne l'a reçue, aucun message n'en parle, et le dernier est assez ancien.
+    fn is_untold(&self, now: Instant) -> bool {
+        let again = |at: Instant| now.saturating_duration_since(at) >= OUTAGE_AGAIN;
+        !self.trouble.is_told() && !self.has_message() && self.announced.is_none_or(again)
     }
 }
 
 /// Une panne dans un message.
 struct Down {
     name: Option<String>,
-    camera: bool,
+    /// Une caméra, et pourquoi elle ne donne plus d'image.
+    camera: Option<CameraProblem>,
     minutes: u64,
     trouble: Arc<Trouble>,
 }
@@ -1015,18 +1039,16 @@ impl Push {
 
     /// Met le message en file, si un appareil au moins veut sa catégorie.
     fn notify_job(self: &Arc<Self>, job: Job) {
-        {
-            let stored = lock(&self.stored);
-            if !stored.enabled
-                || !stored
-                    .subscriptions
-                    .iter()
-                    .any(|s| job.category.is_some_and(|c| c.wanted_by(&s.categories)))
-            {
-                return;
-            }
+        if job.category.is_some_and(|c| self.is_wanted(c)) {
+            self.enqueue(job);
         }
-        self.enqueue(job);
+    }
+
+    /// Les notifications sont allumées, et un appareil au moins veut cette catégorie.
+    fn is_wanted(&self, category: Category) -> bool {
+        let stored = lock(&self.stored);
+        let mut subs = stored.subscriptions.iter();
+        stored.enabled && subs.any(|s| category.wanted_by(&s.categories))
     }
 
     /// Comme [`Push::notify`], mais **aux appareils de cette personne seulement** (ceux qui veulent
@@ -1467,8 +1489,8 @@ impl Push {
     }
 
     /// Met les pannes de caméras à jour. Une panne s'ouvre pour une caméra **en Surveillance** dite
-    /// injoignable (jamais pour une caméra pas encore vérifiée), et ne finit que si la caméra revient ou
-    /// est supprimée : changer de mode puis revenir ne la fait pas annoncer deux fois.
+    /// injoignable, et finit quand la caméra revient, est supprimée ou change d'adresse (plus rien n'est
+    /// vérifié). Un changement de mode ne finit pas une panne déjà reçue : elle n'est pas redite.
     fn sync_cameras(&self, now: Instant) {
         let source = lock(&self.cameras).clone();
         let Some(cameras) = source.and_then(|cameras| cameras()) else {
@@ -1485,54 +1507,57 @@ impl Push {
         }
         for camera in cameras {
             let what = Faulty::Camera(camera.id);
-            let down = match camera.status {
-                CameraStatus::Unreachable { since, .. } => Some(since),
-                CameraStatus::Online => {
-                    end_outage(&mut outages, what);
-                    None
-                }
-                _ => None,
+            let CameraStatus::Unreachable { problem, since, .. } = camera.status else {
+                end_outage(&mut outages, what);
+                continue;
             };
             // Revenue puis retombée entre deux tours : une autre panne.
-            if down.is_some_and(|since| outages.get(&what).is_some_and(|o| o.seen != since)) {
+            if outages.get(&what).is_some_and(|o| o.seen != since) {
                 end_outage(&mut outages, what);
             }
             if camera.watched {
-                if let Some(since) = down {
-                    outages
-                        .entry(what)
-                        .or_insert_with(|| Outage::new(now, None, since))
-                        .name = Some(camera.name);
+                let outage = outages
+                    .entry(what)
+                    .or_insert_with(|| Outage::new(now, None, since));
+                outage.name = Some(camera.name);
+                outage.problem = Some(problem);
+            } else if let Some(outage) = outages.get_mut(&what) {
+                // Elle n'a plus à surveiller : un message qui attend encore ne part plus.
+                if !outage.trouble.is_told() {
+                    end_outage(&mut outages, what);
+                } else if outage.has_message() {
+                    outage.trouble.end();
+                    outage.trouble = Arc::new(Trouble {
+                        told: AtomicBool::new(true),
+                        ..Trouble::default()
+                    });
                 }
-            } else if outages
-                .get(&what)
-                .is_some_and(|o| !o.alerted || Arc::strong_count(&o.trouble) > 1)
-            {
-                // Elle n'a plus à surveiller, et personne n'est prévenu (ou un message attend
-                // encore) : rien à annoncer, tout recommence si elle est de nouveau en Surveillance.
-                end_outage(&mut outages, what);
             }
         }
     }
 
-    /// Annonce les pannes plus longues que `after`, une fois chacune, dans un seul message avec celles
-    /// qui durent depuis [`OUTAGE_JOIN`].
+    /// Annonce les pannes plus longues que `after`, dans un seul message avec celles qui durent depuis
+    /// [`OUTAGE_JOIN`]. Une fois reçue, une panne n'est plus annoncée ; sinon, voir [`OUTAGE_AGAIN`].
     pub(crate) fn check_outages(self: &Arc<Self>, now: Instant, after: Duration) {
         self.sync_cameras(now);
+        // Personne n'en veut pour l'instant : rien n'est annoncé, ce sera fait dès que quelqu'un en voudra.
+        if !self.is_wanted(Category::Unreachable) {
+            return;
+        }
         let down: Vec<Down> = {
             let mut outages = lock(&self.outages);
-            let lasts = |o: &Outage, time| !o.alerted && now.duration_since(o.since) >= time;
+            let lasts = |o: &Outage, time| o.is_untold(now) && now.duration_since(o.since) >= time;
             if !outages.values().any(|o| lasts(o, after)) {
                 return;
             }
             outages
-                .iter_mut()
-                .filter(|(_, o)| lasts(o, OUTAGE_JOIN.min(after)))
-                .map(|(what, o)| {
-                    o.alerted = true;
+                .values_mut()
+                .filter(|o| lasts(o, OUTAGE_JOIN.min(after)))
+                .map(|o| {
+                    o.announced = Some(now);
                     Down {
                         name: o.name.clone(),
-                        camera: matches!(what, Faulty::Camera(_)),
+                        camera: o.problem,
                         minutes: now.duration_since(o.since).as_secs() / 60,
                         trouble: o.trouble.clone(),
                     }
@@ -1726,6 +1751,9 @@ impl Push {
                     .and_then(|t| Some((t.battery_of?, t)))
                 {
                     self.battery_told(node_id, trouble);
+                }
+                for down in &item.job.down {
+                    down.trouble.told.store(true, Ordering::SeqCst);
                 }
                 if item_is_reminder {
                     lock(&self.reminders).insert(id.clone(), f64::INFINITY);

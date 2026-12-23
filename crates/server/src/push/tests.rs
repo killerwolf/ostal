@@ -2189,17 +2189,204 @@ fn cameras_and_devices_share_one_message_that_says_who_no_longer_watches() {
     assert_eq!(fake.count(), 1);
 }
 
+/// Personne n'a pu recevoir l'annonce (7 h sans Internet, refus, catégorie décochée) : elle est refaite,
+/// et une seule fois dès qu'un téléphone l'a reçue.
+#[test]
+fn an_outage_nobody_was_told_about_is_announced_again() {
+    for (case, camera_down) in [
+        ("temoin", true),
+        ("7h", true),
+        ("7h", false),
+        ("403", true),
+        ("403", false),
+        ("decochee", true),
+        ("decochee", false),
+    ] {
+        let (push, fake, _dir) = rig(&format!("jamais-dit-{case}-{camera_down}"));
+        let v = push.subscribe(request(APPLE), "").unwrap();
+        let wants = |unreachable| {
+            let categories = PushCategories {
+                unreachable,
+                ..PushCategories::default()
+            };
+            let request = PushUpdateRequest {
+                categories: Some(categories),
+                label: None,
+            };
+            push.update(&v.id, request).unwrap();
+        };
+        let list = cameras(&push);
+        if camera_down {
+            *lock(&list) = vec![camera(7, "Entrée", true, Some(100))];
+        } else {
+            push.observe(&node_down(7), Some("Prise"), true);
+        }
+        let tick = || {
+            push.check_outages(push.now().mono, UNREACHABLE_AFTER);
+            push.run_pending();
+        };
+        tick();
+        match case {
+            "7h" => fake.cut(&[APPLE]),
+            "403" => fake.reply(&[Ok(403)]),
+            "decochee" => wants(false),
+            _ => {}
+        }
+        push.advance(minutes(10));
+        for _ in 0..14 {
+            tick();
+            push.advance(minutes(30));
+        }
+        // Le refus compte comme un envoi pour le faux service.
+        let before = fake.count();
+        let expected = match case {
+            "temoin" => 1,
+            "403" => 2,
+            _ => 0,
+        };
+        assert_eq!(before, expected, "{case} {camera_down}");
+        fake.cut(&[]);
+        wants(true);
+        for _ in 0..48 {
+            push.advance(minutes(30));
+            tick();
+        }
+        let total = if case == "403" { 2 } else { 1 };
+        assert_eq!(fake.count(), total, "{case} {camera_down}");
+    }
+}
+
+/// Un service qui refuse toujours : une annonce par heure au plus.
+#[test]
+fn an_outage_always_refused_is_not_announced_in_a_loop() {
+    let (push, fake, _dir) = rig("toujours-403");
+    push.subscribe(request(APPLE), "").unwrap();
+    fake.reply(&[Ok(403); 100]);
+    push.observe(&node_down(7), Some("Prise"), true);
+    push.advance(minutes(10));
+    for _ in 0..(5 * 60) {
+        push.check_outages(push.now().mono, UNREACHABLE_AFTER);
+        push.advance(minutes(1));
+    }
+    assert_eq!(fake.count(), 5);
+    assert_eq!(fake.last().body, "Prise ne répond plus depuis 4 heures.");
+}
+
+/// Deux téléphones, dont un muet ; Absent, Présent, Absent : le premier n'est prévenu qu'une fois.
+#[test]
+fn a_phone_already_told_is_not_told_again_when_the_mode_changes() {
+    for mute in [false, true] {
+        let (push, fake, _dir) = two_phones(&format!("deja-dit-{mute}"));
+        let list = cameras(&push);
+        let now = later();
+        let tick = |m: u64, watched| {
+            *lock(&list) = vec![camera(7, "Entrée", watched, Some(100))];
+            push.check_outages(now + minutes(m), UNREACHABLE_AFTER);
+            push.run_pending();
+        };
+        if mute {
+            fake.cut(&[GOOGLE]);
+        }
+        tick(0, true);
+        tick(10, true);
+        assert_eq!(fake.to(APPLE).len(), 1);
+        tick(11, false);
+        // Le message du muet n'est plus vrai : la caméra n'a plus à surveiller.
+        assert_eq!(lock(&push.retries).len(), 0);
+        for m in [12, 22, 90, 200] {
+            tick(m, true);
+        }
+        assert_eq!(fake.to(APPLE).len(), 1, "muet={mute}");
+    }
+}
+
+/// Une adresse modifiée remet la caméra à « pas encore essayée » : la panne d'avant ne s'annonce plus.
+#[test]
+fn an_edited_camera_starts_over() {
+    let (push, fake, _dir) = rig("camera-modifiee");
+    push.subscribe(request(APPLE), "").unwrap();
+    let list = cameras(&push);
+    let now = later();
+    let tick = |m: u64, c: CameraWatch| {
+        *lock(&list) = vec![c];
+        push.check_outages(now + minutes(m), UNREACHABLE_AFTER);
+        push.run_pending();
+        fake.count()
+    };
+    let down = |since| camera(7, "Entrée", true, Some(since));
+    let unknown = CameraWatch {
+        status: CameraStatus::Unknown,
+        ..down(0)
+    };
+    tick(0, down(100));
+    assert_eq!(tick(10, unknown), 0);
+    assert_eq!(tick(11, down(700)), 0);
+    assert_eq!(tick(20, down(700)), 0);
+    assert_eq!(tick(21, down(700)), 1);
+}
+
+/// Une caméra qui répond mais refuse ne « répond » pas moins : le texte dit ce qui est vrai.
+#[test]
+fn a_camera_that_refuses_is_not_said_silent() {
+    use CameraProblem::*;
+    let text = |problems: &[Option<CameraProblem>]| {
+        let down: Vec<_> = problems
+            .iter()
+            .map(|camera| content::Unreachable {
+                name: Some("Entrée"),
+                camera: *camera,
+                minutes: 10,
+            })
+            .collect();
+        content::unreachable(&|s| s.to_string(), &down).body
+    };
+    for (problem, says) in [
+        (Unreachable, "ne répond plus"),
+        (Unauthorized, "refuse la connexion"),
+        (NotFound, "refuse la connexion"),
+        (Protocol, "ne donne plus d'image"),
+        (Failed, "ne donne plus d'image"),
+    ] {
+        assert_eq!(
+            text(&[Some(problem)]),
+            format!("La caméra Entrée {says} depuis 10 minutes : elle ne surveille plus.")
+        );
+    }
+    assert_eq!(
+        text(&[None, Some(Unauthorized)]),
+        "2 appareils ne sont plus accessibles : caméra Entrée, Entrée. La caméra ne surveille plus."
+    );
+    // La cause vient bien du suivi de la caméra.
+    let (push, fake, _dir) = rig("camera-refuse");
+    push.subscribe(request(APPLE), "").unwrap();
+    let list = cameras(&push);
+    let mut refusing = camera(7, "Entrée", true, Some(100));
+    refusing.status = CameraStatus::Unreachable {
+        problem: Unauthorized,
+        detail: Some("détail".into()),
+        since: Some(100),
+    };
+    *lock(&list) = vec![refusing];
+    let now = later();
+    push.check_outages(now, UNREACHABLE_AFTER);
+    push.check_outages(now + minutes(10), UNREACHABLE_AFTER);
+    push.run_pending();
+    assert!(fake.last().body.contains("refuse la connexion"));
+}
+
 #[test]
 fn a_grouped_outage_text_always_fits() {
     let long = "Un nom de caméra vraiment très long, presque une phrase";
-    let down = |camera, name| content::Unreachable {
+    let down = |camera: bool, name| content::Unreachable {
         name,
-        camera,
+        camera: camera.then_some(CameraProblem::Unreachable),
         minutes: 10,
     };
     let text = |down: &[content::Unreachable<'_>]| content::unreachable(&|s| s.to_string(), down);
     let mut many: Vec<_> = (0..12).map(|_| down(true, Some(long))).collect();
     many.extend((0..90).map(|_| down(false, Some(long))));
+    // La tournure la plus longue.
+    many[0].camera = Some(CameraProblem::Failed);
     let late = content::delayed(&text(&many), 1_700_000_000.0, 1_800_000_000.0);
     assert!(
         late.body

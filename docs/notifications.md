@@ -76,7 +76,13 @@ Chaque appareil choisit ses catégories (toutes cochées au départ) :
   moment avec au moins une chose à détecter. Rien pour une caméra éteinte ou en simple diffusion, ni avant son
   premier essai au démarrage du serveur. Les 10 minutes comptent à partir du moment où elle devrait surveiller
   et ne répond pas : une caméra débranchée le matin est annoncée 10 minutes après le passage en Absent. Une
-  fois annoncée, elle ne l'est de nouveau qu'après être vraiment revenue, même si le mode change.
+  fois l'annonce reçue, elle n'est refaite qu'après un vrai retour (ou une adresse modifiée), même si le mode
+  change. Une caméra qui répond mais refuse le mot de passe ou le chemin : « refuse la connexion ».
+- **Panne que personne n'a reçue** (Internet coupé plus de 6 heures, refus du service de push) : elle est
+  annoncée de nouveau, une fois par heure au plus, jusqu'à ce qu'un appareil la reçoive ou qu'elle finisse. Si
+  personne ne voulait cette catégorie, elle s'annonce dès que quelqu'un la coche. Ce qui est déjà annoncé
+  n'est pas retenu sur le disque : **un redémarrage du serveur annonce de nouveau**, après 10 minutes, une
+  panne toujours en cours.
 - Pour une alerte plus fine (seulement en mode Absent, seulement la porte d'entrée…), décochez
   « Détections caméra » et faites une règle « Quand une détection… seulement si le mode est Absent →
   Notifier » : elle arrive par la catégorie « Règles ».
