@@ -563,7 +563,8 @@ Risques transversaux :
   feuilles n'y changent rien, ni en bien ni en mal. Le clavier (Tab, Entrée, Échap, flèches dans
   la barre latérale) est à écrire.
 - **⌘, et ⌘Q** : l'app est sans Dock ni barre de menus propre ; les raccourcis ne répondent que
-  menu ouvert. Inchangé, à dire honnêtement dans la doc.
+  menu ouvert. Inchangé, à dire honnêtement dans la doc. (Depuis : ⌘Q marche aussi fenêtre au
+  premier plan et pose la question de « Quitter ».)
 - **Largeur de la barre latérale** : « Modes automatiques » et « Accès à distance » tiennent dans
   184 px en 13 px ; à vérifier en clair et en sombre, avec la pastille.
 - **Écart avec le client** : la barre latérale s'éloigne des onglets du client (principe 7
