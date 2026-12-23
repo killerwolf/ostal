@@ -26,19 +26,53 @@ self.addEventListener("fetch", (event) => {
   // Les raccourcis préparés pour l'iPhone (ils portent un jeton) ne sont jamais gardés, et un
   // téléchargement ne passe pas par le service worker.
   if (url.pathname.startsWith("/app/raccourcis/")) return;
-  // Réseau d'abord (une nouvelle version du serveur se voit tout de suite), cache en secours.
-  event.respondWith(
-    fetch(event.request)
-      .then((response) => {
-        if (response.ok) {
-          const copy = response.clone();
-          caches.open(CACHE).then((c) => c.put(event.request, copy));
-        }
-        return response;
-      })
-      .catch(() => caches.match(event.request).then((hit) => hit || (event.request.mode === "navigate" ? caches.match("index.html") : Response.error()))),
-  );
+  event.respondWith(respond(event));
 });
+
+// Réseau d'abord (une nouvelle version du serveur se voit tout de suite), copie locale en secours : quand le réseau
+// échoue, ou quand il ne dit rien (réseau figé). Un fichier attend plus longtemps que la page : une page venue du
+// réseau ne doit pas recevoir trop vite des fichiers d'une version plus ancienne.
+const PAGE_WAIT_MS = 2000;
+const FILE_WAIT_MS = 10_000;
+/** Les pages ouvertes depuis la copie : leurs fichiers en viennent aussi, sans attendre, donc de la même version. */
+const fromCopy = new Set();
+
+const silence = (ms) => new Promise((resolve) => { setTimeout(() => resolve(null), ms); });
+
+async function respond(event) {
+  const { request } = event;
+  const page = request.mode === "navigate";
+  const copy = async () => (await caches.match(request)) || (page ? caches.match("index.html") : undefined);
+  if (!page && fromCopy.has(event.clientId)) {
+    const hit = await copy();
+    if (hit) return hit;
+  }
+  const network = fetch(request);
+  const first = await Promise.race([network.catch(() => null), silence(page ? PAGE_WAIT_MS : FILE_WAIT_MS)]);
+  if (first) {
+    if (first.ok) {
+      const kept = first.clone();
+      event.waitUntil(caches.open(CACHE).then((c) => c.put(request, kept)).catch(() => {}));
+    }
+    return first;
+  }
+  const hit = await copy();
+  if (!hit) return network.catch(() => Response.error());
+  if (page) {
+    if (event.resultingClientId) fromCopy.add(event.resultingClientId);
+    // Dès que le réseau répond, la copie est refaite pour la prochaine ouverture : jamais une vieille version pour toujours.
+    event.waitUntil(network.then((response) => (response.ok ? refreshCopy() : null)).catch(() => {}));
+  }
+  return hit;
+}
+
+/** Refait toute la copie, ou rien : jamais une page d'une version avec les fichiers d'une autre. */
+async function refreshCopy() {
+  const files = await Promise.all(SHELL.map(async (path) => [path, await fetch(path, { cache: "no-cache" })]));
+  if (files.some(([, response]) => !response.ok)) return;
+  const cache = await caches.open(CACHE);
+  await Promise.all(files.map(([path, response]) => cache.put(path, response)));
+}
 
 // ---------------------------------------------------------------------------
 // Notifications web push (ticket n° 17). Le message arrive chiffré de bout en bout (RFC 8291) ;

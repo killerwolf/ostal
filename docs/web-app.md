@@ -316,6 +316,8 @@ pas de framework, pas de nouvelle dépendance Rust.
   cache du service worker passe en `v4`.
 - Barre d'onglets en bas (style iOS), `safe-area-inset` respecté, thème clair ou sombre selon le
   système. Installable (manifeste + service worker qui garde la coquille ; **jamais** `/api/`).
+  Réseau d'abord ; sans réponse après 2 s, la page et ses fichiers s'ouvrent depuis la copie locale, refaite en entier
+  dès que le réseau répond. Essai : `node --test crates/server/web/sw.test.mjs`.
 - Hors périmètre : la **modification** du plan (elle reste dans l'application de bureau) et les automatisations.
 
 ## Widgets et raccourcis
