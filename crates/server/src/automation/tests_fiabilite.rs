@@ -629,6 +629,27 @@ async fn a_daily_rule_runs_once_a_day_including_on_clock_changes() {
 }
 
 #[tokio::test]
+async fn a_daily_rule_does_not_run_again_when_the_clock_goes_back() {
+    for (hour, minute) in [(21, 30), (0, 1)] {
+        let mut rule = daily(hour, minute);
+        rule.cooldown_s = 0;
+        let due = paris_time(11, 2, hour.into(), minute.into());
+        // En service depuis plus d'un jour : l'horaire de la veille compte aussi.
+        let mut house = House::start(vec![rule], None, due - 90_000.0);
+        house.tick(due - 86_400.0).await;
+        house.tick(due).await;
+        assert_eq!(house.sent(), [OFF, OFF]);
+        house.said();
+        house.tick(due - 120.0).await;
+        house.tick(due).await;
+        assert_eq!(house.sent(), []);
+        assert_eq!(house.said(), (vec![], vec![]), "ni manquée, ni refaite");
+        house.tick(due + 86_400.0).await;
+        assert_eq!(house.sent(), [OFF]);
+    }
+}
+
+#[tokio::test]
 async fn a_daily_rule_only_runs_on_its_days() {
     let mut rule = daily(12, 0);
     if let Trigger::Time { days, .. } = &mut rule.trigger {

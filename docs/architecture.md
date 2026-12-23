@@ -151,6 +151,8 @@ crates/server/src/     serveur (Matter, règles, historique) : aucune dépendanc
   persistence.rs       fichiers JSON, dossier de données, garde-fou controller.json (+ tests)
   history_store.rs     historique sur disque : ajout, relecture, rétention (+ tests)
   automation.rs        moteur de règles, actions (+ tests)
+  automation/runs.rs   une exécution par règle, attentes (« Attendre … ») et leur reprise
+  automation/saved.rs  état des règles sur disque (regles-etat.json)
   backup.rs            export / import des données
   detection/           détection sur les caméras en Surveillance (ticket n° 18, docs/detection.md) :
                        veille et superviseur, pré-enregistrement, mouvement, détecteur (trait +

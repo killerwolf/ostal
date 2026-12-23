@@ -944,7 +944,9 @@ impl Engine {
             .map(|day| (day, (clock.instant)(day, minute)))
             .find(|(_, at)| *at <= clock.now)?;
         let st = self.states.entry(rule.id).or_default();
-        if !days[(day - 1).rem_euclid(7) as usize] || st.last_day == Some(day) || at < st.armed_at {
+        // L'horloge du Mac a pu reculer un peu : un jour déjà traité le reste, et la veille aussi.
+        let handled = st.last_day.is_some_and(|d| (day..=day + 1).contains(&d));
+        if !days[(day - 1).rem_euclid(7) as usize] || handled || at < st.armed_at {
             return None;
         }
         st.last_day = Some(day);
