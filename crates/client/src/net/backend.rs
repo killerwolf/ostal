@@ -832,7 +832,7 @@ fn try_login(
 ) -> Result<Creds, NetError> {
     let primary = ServerAddr::parse(url)?;
     let fingerprint = normalize_fingerprint(fingerprint)
-        .ok_or_else(|| NetError::Protocol("empreinte du certificat invalide".into()))?;
+        .ok_or_else(|| NetError::Protocol("code de vérification du serveur invalide".into()))?;
     let mut creds = Creds::new(primary, &shared.alts(), fingerprint.clone(), String::new());
     // Plusieurs adresses : la première qui répond avec le bon certificat (maison, sinon à
     // distance). À défaut, la principale, dont l'erreur sera celle que l'utilisateur lit.

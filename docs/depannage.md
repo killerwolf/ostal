@@ -9,8 +9,8 @@ Le client ne contacte que votre serveur et ne montre rien sans lui.
 - Le serveur tourne-t-il (`ostal-server`) et l'adresse saisie est-elle la bonne ? Le client
   réessaie seul, de plus en plus lentement (jusqu'à 30 s) ; « Réessayer maintenant » force un essai.
 - **« Le certificat du serveur a changé »** : le serveur ne présente plus le certificat approuvé. Si
-  vous l'avez réinstallé ou remplacé son dossier de données, comparez la nouvelle empreinte
-  (`ostal-server fingerprint`) avec celle affichée, puis « Oublier l'ancien certificat ». Sinon,
+  vous l'avez réinstallé ou remplacé son dossier de données, comparez le nouveau code de vérification
+  (Ostal Server › Ordinateurs, ou `ostal-server fingerprint`) avec celui affiché, puis « Oublier l'ancien certificat ». Sinon,
   ne vous connectez pas : un autre appareil se fait peut-être passer pour votre serveur.
 - **« Votre session a expiré ou a été révoquée »** : saisissez à nouveau le mot de passe.
 - **« Trop de tentatives de connexion »** : le serveur met en attente l'adresse concernée, patientez

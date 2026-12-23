@@ -126,6 +126,11 @@ composants.
   (pile faible) ou `error` (injoignable). Jamais de pastille verte « en ligne ».
 - **Vignette** (`thumbnail`) : une image 16/9 de rayon `radius.md`, le nom dessous, la pièce en
   légende (`caption`, `text_secondary`). Seul l'« injoignable » est signalé.
+- **Écran de connexion de l'app de bureau** : tant que rien n'est tapé, le serveur trouvé sur le
+  réseau est proposé seul (« Ostal Server trouvé »). Dès la première frappe dans une adresse, les
+  champs restent et le serveur trouvé est proposé à côté (« Utiliser ce serveur »). Recherche
+  finie sans résultat : « Aucun serveur trouvé » et « Chercher à nouveau ». Le certificat se
+  compare par son **code de vérification**, qu'affiche Ostal Server › Ordinateurs.
 - **Bouton principal** (`primary_button`) : fond `accent`, texte `on_accent`, rayon `radius.md`. Un
   seul par écran (« + Ajouter »).
 - **Onglets** (`tab`) : texte seul ; l'onglet choisi a le fond `accent` et le texte `on_accent`.

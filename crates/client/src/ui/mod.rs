@@ -3321,4 +3321,6 @@ fn server_address(server: &str) -> String {
 }
 
 #[cfg(test)]
+mod headless;
+#[cfg(test)]
 mod tests;
