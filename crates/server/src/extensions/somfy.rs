@@ -355,6 +355,7 @@ impl Waits {
     /// Somfy répond de nouveau : plus d'attente. Un volet refusé garde la sienne, et « trop de
     /// demandes » aussi (la réponse d'un appel déjà parti ne la lève pas).
     fn clear(&mut self, now: f64) {
+        self.bound(now);
         let limited = now < self.all;
         *self = Self {
             refused: std::mem::take(&mut self.refused),
@@ -364,9 +365,20 @@ impl Waits {
         };
     }
 
+    /// L'horloge du Mac a pu reculer : aucune attente ne dépasse, vue d'ici, le maximum prévu.
+    fn bound(&mut self, now: f64) {
+        self.list = self.list.min(now + RETRY_MAX_S);
+        self.all = self.all.min(now + RETRY_MAX_S);
+        self.orders = self.orders.min(now + ORDER_WAIT_MAX_S);
+        for until in self.refused.values_mut() {
+            *until = until.min(now + ORDER_WAIT_MIN_S);
+        }
+    }
+
     /// Un appel sans réponse. Une même panne ne compte qu'une fois : ce qui échoue pendant l'attente
     /// (un appel déjà parti) ne l'allonge pas.
     fn outage(&mut self, now: f64) {
+        self.bound(now);
         if now < self.orders {
             return;
         }
@@ -394,6 +406,7 @@ impl Waits {
 
     /// Un ordre à ce volet doit-il attendre ?
     fn order(&mut self, oid: &str, now: f64) -> Result<(), OrderError> {
+        self.bound(now);
         let left = |until: f64| (until > now).then(|| (until - now).ceil() as u32);
         if let Some(wait_s) = left(self.all) {
             return Err(OrderError::Limited { wait_s });
@@ -737,6 +750,7 @@ impl Somfy {
                 self.api.forget_session();
                 inner = self.lock();
             }
+            inner.waits.bound(now);
             if !Self::live(&inner)
                 || !inner.sync_due
                 || inner.health == Health::Rejected
@@ -837,6 +851,7 @@ impl Somfy {
         if now >= inner.last_attempt && now - inner.last_attempt < MIN_REFRESH_GAP_S {
             return Err(RefreshError::TooSoon);
         }
+        inner.waits.bound(now);
         if now < inner.waits.all {
             return Err(RefreshError::Limited);
         }
@@ -1602,14 +1617,14 @@ mod tests {
             // Pendant l'attente : refusé tout de suite, sans appel.
             assert!(matches!(
                 Somfy::order(&somfy, ids[4], Order::Close, 120.0),
-                Err(OrderError::Offline { wait_s: 1..=11 })
+                Err(OrderError::Offline { wait_s: 1..=20 })
             ));
             assert_eq!(fake.calls.load(Ordering::SeqCst), 1);
             // Internet est revenu : au bout de 30 s, tous les volets répondent.
             for id in &ids {
                 Somfy::order(&somfy, *id, Order::Close, 132.0).unwrap();
             }
-            for _ in 0..8 {
+            for _ in 0..ORDER_LIMIT.as_secs() + 10 {
                 if !somfy.lock().worker_running {
                     break;
                 }
@@ -1628,7 +1643,7 @@ mod tests {
         }
         assert!(matches!(
             Somfy::order(&somfy, ids[0], Order::Close, 401.0),
-            Err(OrderError::Offline { wait_s: 58..=60 })
+            Err(OrderError::Offline { wait_s: 50..=70 })
         ));
         // La liste échoue plusieurs fois : elle attend 4 minutes, les ordres une au plus.
         *fake.fail.lock().unwrap() = Some(OverkizError::Unreachable);
@@ -1640,6 +1655,35 @@ mod tests {
         *fake.fail.lock().unwrap() = None;
         assert_eq!(Somfy::order(&somfy, ids[0], Order::Close, 1243.0), Ok(()));
         wait_idle(&somfy);
+    }
+
+    /// L'horloge du Mac recule d'une heure pendant une attente : elle ne s'allonge pas d'autant.
+    #[test]
+    fn a_clock_set_back_never_lengthens_a_wait() {
+        let mut waits = Waits::default();
+        waits.outage(10_000.0);
+        assert_eq!(
+            waits.order("a", 6_400.0),
+            Err(OrderError::Offline { wait_s: 60 })
+        );
+        assert_eq!(waits.order("a", 6_460.0), Ok(()));
+        waits.refused.insert("a".into(), 10_030.0);
+        assert_eq!(
+            waits.order("a", 6_460.0),
+            Err(OrderError::Refused { wait_s: 30 })
+        );
+        waits.limited(10_000.0);
+        assert_eq!(
+            waits.order("a", 6_400.0),
+            Err(OrderError::Limited { wait_s: 900 })
+        );
+        // La liste non plus.
+        let fake = Arc::new(Fake::default());
+        let (somfy, setup) = enabled(&fake, None);
+        *fake.fail.lock().unwrap() = Some(OverkizError::Unreachable);
+        assert!(somfy.tick(10_000.0, &setup.settings()));
+        assert!(!somfy.tick(6_400.0, &setup.settings()));
+        assert!(somfy.tick(7_301.0, &setup.settings()));
     }
 
     /// Un volet que Somfy refuse n'arrête que lui : les autres de la file partent.

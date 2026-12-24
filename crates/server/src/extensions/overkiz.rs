@@ -281,7 +281,8 @@ impl CurlOverkiz {
         curl::run(&config, TIMEOUT, self.proto, MAX_BYTES).map_err(|_| OverkizError::Unreachable)
     }
 
-    /// Ouvre une session. 4xx : identifiants refusés ; autre échec : injoignable.
+    /// Ouvre une session. 4xx : identifiants refusés, sauf 403 et 429 (trop de demandes) et 408 ;
+    /// autre échec : injoignable.
     fn login(&self, creds: &Credentials) -> Result<String, OverkizError> {
         let body = login_body(creds);
         let headers = [
@@ -298,10 +299,11 @@ impl CurlOverkiz {
                 .ok_or(OverkizError::BadReply),
             // Trop de requêtes : une panne passagère, pas un mauvais mot de passe. (Le texte exact
             // de Somfy n'est pas dans `overkiz-client` : on cherche « too many » sans casse.)
-            429 => Err(OverkizError::TooMany),
-            _ if too_many_requests(&reply.body) => Err(OverkizError::TooMany),
-            400..=499 => Err(OverkizError::Rejected),
-            _ => Err(OverkizError::Unreachable),
+            // Un refus du compte est gardé sur le disque : un 403 ou un 408 n'en est pas un.
+            status => Err(match refusal(status, &reply.body) {
+                OverkizError::Refused => OverkizError::Rejected,
+                e => e,
+            }),
         }
     }
 
@@ -600,6 +602,34 @@ mod tests {
         };
         assert_eq!(api.devices(&creds), Err(OverkizError::TooMany));
         server.join().unwrap();
+    }
+
+    /// Seul un vrai refus de l'identifiant arrête tout : pas une porte fermée ni un délai.
+    #[test]
+    fn a_login_answer_is_a_refusal_only_when_somfy_says_so() {
+        for (reply, expected) in [
+            (
+                "HTTP/1.1 403 Forbidden\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                OverkizError::TooMany,
+            ),
+            (
+                "HTTP/1.1 408 Request Timeout\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                OverkizError::Unreachable,
+            ),
+            (
+                "HTTP/1.1 401 Unauthorized\r\nContent-Length: 27\r\nConnection: close\r\n\r\n{\"error\":\"Bad credentials\"}",
+                OverkizError::Rejected,
+            ),
+        ] {
+            let (base, server) = serve(vec![reply]);
+            let api = CurlOverkiz::local(base);
+            let creds = Credentials {
+                user: "a".into(),
+                password: "b".into(),
+            };
+            assert_eq!(api.devices(&creds), Err(expected));
+            server.join().unwrap();
+        }
     }
 
     /// Un volet refusé, « trop de demandes » et une panne de Somfy ne se confondent pas.
