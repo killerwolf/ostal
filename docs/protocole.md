@@ -244,11 +244,11 @@ Ticket n° 8, voir [Modes](modes.md). Un mode global : `present`, `absent`, `nui
   celui de ce téléphone. Voir [App web](web-app.md#widgets-et-raccourcis).
 - **Caméras** : `CameraView` porte `emplacement` (`interieure` \| `exterieure`) et `modes`
   (`present`, `absent`, `nuit`, `vacances` → `eteinte` \| `diffusion` \| `surveillance`), tous deux
-  optionnels (absents d'un serveur plus ancien : extérieure, jamais éteinte). Pour une caméra
-  **éteinte** dans le mode actuel, `GET /api/cameras/{id}/snapshot` et le WebSocket du flux répondent
+  optionnels (absents d'un serveur plus ancien : extérieure, jamais arrêtée). Pour une caméra
+  **arrêtée** (`eteinte`) dans le mode actuel, `GET /api/cameras/{id}/snapshot` et le WebSocket du flux répondent
   `503 unavailable` avec `detail` « caméra arrêtée en mode … » (sans `retry_after_s`) ; une lecture
   ouverte est coupée (`EndReason::Changed`) dans les 2 s qui suivent le changement de mode. Pas de
-  nouveau code d'erreur : un client plus ancien le lit comme n'importe quel 503. **Éteinte = aucune
+  nouveau code d'erreur : un client plus ancien le lit comme n'importe quel 503. **Arrêtée = aucune
   connexion** : le serveur ne vérifie plus non plus la joignabilité de cette caméra (pas de `DESCRIBE`),
   et son état est le nouvel état `{"state": "off"}` (un client plus ancien le lit `unknown`) ; le
   changement de mode renvoie `cameras_changed`.

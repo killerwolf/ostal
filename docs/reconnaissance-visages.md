@@ -102,7 +102,7 @@
 caméra qui reconnaît quelqu'un compte comme sa présence » est **abandonnée**. La raison : avec le code
 actuel, une présence déclarée « à la maison » fait passer **Absent ou Vacances à Présent tout de suite**
 (`presence::auto_mode`, arrivée) ; une reconnaissance fausse, ou une photo de la personne montrée à une
-caméra extérieure, éteindrait alors les caméras intérieures (Présent : « Éteinte »), arrêterait les règles
+caméra extérieure, arrêterait alors les caméras intérieures (Présent : « Arrêtée »), arrêterait les règles
 « seulement en Absent ou Vacances » et, depuis le lot 5, ne préviendrait plus pour les gens reconnus. Une
 présence déclarée par une caméra bloquerait aussi l'armement (`others_at_home` compte toute déclaration
 « à la maison », quelle qu'en soit la source). **Aucun de ces chemins ne lit la reconnaissance** :
