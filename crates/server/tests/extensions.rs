@@ -238,6 +238,10 @@ fn somfy_shutters_are_shown_and_driven_but_set_only_on_the_mac() {
         );
 
         // Un ordre : fermer ; l'état montré est ce dernier ordre. Ni arrêt ni pourcentage.
+        let mut ws = client
+            .ws(&token, protocol::wire::PROTOCOL_VERSION)
+            .await
+            .unwrap();
         let r = client
             .send_json(
                 "POST",
@@ -247,6 +251,16 @@ fn somfy_shutters_are_shown_and_driven_but_set_only_on_the_mac() {
             )
             .await;
         assert_eq!(r.status, 202, "{}", r.text());
+        // Le vrai résultat de l'ordre revient, par son numéro.
+        let command = r.json()["command"].clone();
+        let done = common::wait_event(
+            &mut ws,
+            "command_result",
+            std::time::Duration::from_secs(30),
+            |e| e["command"] == command,
+        )
+        .await;
+        assert_eq!(done["event"]["ok"], true, "{done}");
         for bad in [json!("Stop"), json!({"Position": 40})] {
             let r = client
                 .send_json(

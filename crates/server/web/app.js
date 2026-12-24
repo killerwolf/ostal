@@ -2613,7 +2613,7 @@ function renderPush() {
     test.type = "button";
     test.disabled = pushUi.busy || !st.enabled;
     test.addEventListener("click", () => pushAction(async () => {
-      await api.request("POST", `/api/push/subscriptions/${mine.id}/test`);
+      await api.request("POST", `/api/push/subscriptions/${mine.id}/test`, undefined, { timeout: 60_000 });
       pushUi.message = "Essai envoyé : il arrive dans quelques secondes.";
     }));
     stack.appendChild(test);

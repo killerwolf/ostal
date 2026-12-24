@@ -75,6 +75,11 @@ test("une connexion qui ne donne pas le premier état est reprise", () => {
   assert.equal(seen.status.at(-1), "lost");
   pass(1000);
   assert.equal(sockets.length, 2);
+  // Une liaison lente : on patiente deux fois plus au deuxième essai.
+  pass(15_000);
+  assert.equal(seen.status.at(-1), "connecting");
+  sockets[1].say({ type: "snapshot", seq: 1 });
+  assert.equal(seen.status.at(-1), "connected");
   events.close();
 });
 

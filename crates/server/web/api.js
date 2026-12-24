@@ -205,8 +205,10 @@ export function openSocket(path) {
 /** Le serveur donne un signe de vie toutes les 20 s (`alive=1`) : sans rien pendant 45 s, la liaison est
  *  figée (Mac endormi, réseau qui perd tout), même si le navigateur la croit ouverte. */
 export const SILENCE_MS = 45_000;
-/** Une connexion qui n'a pas donné le premier état après ce délai est abandonnée, et reprise. */
+/** Une connexion qui n'a pas donné le premier état après ce délai est abandonnée, et reprise. Le délai double à
+ *  chaque échec, jusqu'à `FIRST_STATE_MAX_MS` : une liaison lente finit par passer. */
 export const FIRST_STATE_MS = 10_000;
+const FIRST_STATE_MAX_MS = 40_000;
 const WATCH_EVERY_MS = 1000;
 
 /** L'heure du serveur, d'après son dernier état complet (l'horloge du téléphone peut être fausse). */
@@ -222,6 +224,7 @@ export function connectEvents({ onSnapshot, onEvent, onStatus, onHello = () => {
   let socket = null;
   let seq = 0;
   let delay = 1000;
+  let patience = FIRST_STATE_MS;
   let closed = false;
   let timer = null;
   let watch = null;
@@ -258,7 +261,8 @@ export function connectEvents({ onSnapshot, onEvent, onStatus, onHello = () => {
       if (Date.now() - tick > 5 * WATCH_EVERY_MS) heardAt = Date.now();
       tick = Date.now();
       const silence = tick - heardAt;
-      if (gotSnapshot ? !beats || silence < SILENCE_MS : silence < FIRST_STATE_MS) return;
+      if (gotSnapshot ? !beats || silence < SILENCE_MS : silence < patience) return;
+      if (!gotSnapshot) patience = Math.min(patience * 2, FIRST_STATE_MAX_MS);
       drop();
       onStatus("lost");
       retryLater();
@@ -276,6 +280,7 @@ export function connectEvents({ onSnapshot, onEvent, onStatus, onHello = () => {
         gotSnapshot = true;
         seq = data.seq;
         delay = 1000;
+        patience = FIRST_STATE_MS;
         if (Number.isFinite(data.server_time)) serverOffset = data.server_time - Date.now() / 1000;
         onStatus("connected");
         onSnapshot(data);
