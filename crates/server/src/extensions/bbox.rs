@@ -417,6 +417,18 @@ impl Bbox {
         st.health = Health::Unknown;
     }
 
+    /// Le mot de passe vient d'être essayé avec succès (`Hub::wifi_link`). S'il est le même qu'avant, aucun
+    /// réglage ne change et `on_change` n'est pas appelé : les anciens échecs sont oubliés ici, et la
+    /// nouvelle génération relance les relevés.
+    pub fn proved(&self) {
+        let mut st = self.lock();
+        st.generation += 1;
+        st.refused_at = None;
+        st.busy_until = None;
+        st.no_session = None;
+        st.health = Health::Unknown;
+    }
+
     /// La box est déliée : le secours des anciens réglages n'a plus cours.
     pub fn clear_legacy(&self) {
         let mut st = self.lock();
@@ -548,7 +560,7 @@ impl BoxConnector for Bbox {
 }
 
 impl Bbox {
-    fn hosts_at(&self, now: f64) -> Result<Vec<Host>, BoxError> {
+    pub(crate) fn hosts_at(&self, now: f64) -> Result<Vec<Host>, BoxError> {
         let (url, password, generation) = {
             let st = self.lock();
             let Some((url, password)) = st.current() else {
@@ -615,6 +627,10 @@ impl Bbox {
                     );
                 }
                 Err(BoxError::Unreachable) => st.health = Health::Unreachable,
+            }
+            // Tant qu'on réessaie, c'est une attente ; `NoSession` dit qu'il faut un geste.
+            if result == Err(BoxError::NoSession) && !st.gave_up() {
+                return Err(BoxError::Busy);
             }
         }
         result
@@ -896,13 +912,14 @@ mod tests {
         every_two_minutes(t);
         assert_eq!(api.calls.load(Ordering::SeqCst), 3);
         assert_eq!(state_of(&bbox, true), "no_session");
+        assert_eq!(bbox.hosts_at(t + 45_000.0), Err(BoxError::NoSession));
         // Un nouveau réglage repart de zéro ; un succès aussi.
         bbox.on_change(
             &settings_of(true, &config, &secrets("autre")),
             &Changes::default(),
         );
         let t = t + 50_000.0;
-        assert_eq!(bbox.hosts_at(t), Err(BoxError::NoSession));
+        assert_eq!(bbox.hosts_at(t), Err(BoxError::Busy));
         assert_eq!(state_of(&bbox, true), "busy");
         api.no_session.store(false, Ordering::SeqCst);
         assert!(bbox.hosts_at(t + 3_600.0).is_ok());

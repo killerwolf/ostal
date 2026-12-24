@@ -31,9 +31,10 @@ const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 /** L'initiale d'une pastille. */
 export const initial = (name) => ([...String(name).trim()][0] ?? "?").toUpperCase();
 
-/** Ce qui empêche de lire la box : une panne passe toute seule, un mot de passe refusé demande un geste. */
+/** Ce qui empêche de lire la box : une panne passe toute seule, un mot de passe refusé ou à vérifier demande un geste. */
 function boxNote(link) {
   if (link === "refused") return "La box refuse le mot de passe : la présence n'est plus à jour. Donnez le bon dans Ostal Server, sur le Mac.";
+  if (link === "no_session") return "La box n'ouvre pas de session : la présence n'est plus à jour. Vérifiez son mot de passe dans Ostal Server, sur le Mac.";
   if (link === "unreachable") return "La box ne répond pas : la présence peut ne pas être à jour.";
   return "";
 }
@@ -43,7 +44,7 @@ function boxNote(link) {
  *  - `lead` : « À la maison : vous et Sam » ;
  *  - `away` : « Léa n'est pas là depuis 17:20 » (neutre : aucun genre n'est supposé) ;
  *  - `mode` : « Mode Présent, automatique » ;
- *  - `note` : la box ne répond pas ou refuse le mot de passe, la présence affichée peut être dépassée ;
+ *  - `note` : la box ne répond pas, refuse le mot de passe ou n'ouvre pas de session, la présence affichée peut être dépassée ;
  *  - `people` : les pastilles, ceux qui sont là d'abord. */
 export function presenceCard(view, mode) {
   if (!view) return null;

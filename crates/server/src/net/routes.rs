@@ -1021,6 +1021,7 @@ fn box_link(link: crate::wifi::Link) -> protocol::presence::BoxLink {
         Link::Ok => BoxLink::Ok,
         Link::Unreachable => BoxLink::Unreachable,
         Link::Refused => BoxLink::Refused,
+        Link::NoSession => BoxLink::NoSession,
     }
 }
 

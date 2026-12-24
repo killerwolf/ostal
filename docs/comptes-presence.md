@@ -64,7 +64,8 @@ n'est modifié, la box reste lue comme avant et le journal dit pourquoi.
   l'accès) avant qu'on en donne un autre. Quand la box limite les essais (429), Ostal n'appelle plus
   pendant 40 minutes, puis réessaie seul. Quand elle n'ouvre pas de session sans dire pourquoi (le mot
   de passe est peut-être faux), il attend de même, mais s'arrête après trois échecs de suite, jusqu'à ce
-  qu'on relie de nouveau la box.
+  qu'on relie de nouveau la box (le même mot de passe suffit) ; l'accueil de l'app web demande alors de le
+  vérifier.
 
 ## Qui a quel téléphone
 

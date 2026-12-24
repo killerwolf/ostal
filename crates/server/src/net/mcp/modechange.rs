@@ -128,7 +128,11 @@ fn someone_home(ctx: &Ctx<'_>) -> bool {
 /// Une box Wi-Fi est liée mais ne répond plus : ses déclarations « absent » sont figées.
 fn box_is_silent(wifi: &crate::wifi::Wifi) -> bool {
     let status = wifi.status();
-    status.linked && matches!(status.link, Link::Unreachable | Link::Refused)
+    status.linked
+        && matches!(
+            status.link,
+            Link::Unreachable | Link::Refused | Link::NoSession
+        )
 }
 
 fn someone_home_in(

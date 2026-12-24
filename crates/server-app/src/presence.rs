@@ -30,6 +30,10 @@ pub fn link_line(status: &Status) -> (bool, String) {
             false,
             "Mot de passe refusé : la box n'est plus interrogée. Donnez-lui le nouveau mot de passe.".into(),
         ),
+        (true, Link::NoSession) => (
+            false,
+            "La box n'ouvre pas de session et n'est plus interrogée : vérifiez son mot de passe, puis reliez-la de nouveau.".into(),
+        ),
         (true, Link::Unreachable) => (
             false,
             "La box ne répond pas : la présence est figée, le mode ne change pas.".into(),
@@ -155,6 +159,8 @@ mod tests {
         );
         let refused = link_line(&status(true, Link::Refused, 0));
         assert!(!refused.0 && refused.1.contains("refusé"));
+        let closed = link_line(&status(true, Link::NoSession, 0));
+        assert!(!closed.0 && closed.1.contains("vérifiez son mot de passe"));
         let down = link_line(&status(true, Link::Unreachable, 0));
         assert!(!down.0 && down.1.contains("figée"));
     }

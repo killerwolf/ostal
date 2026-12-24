@@ -74,7 +74,7 @@ pub enum BoxError {
     /// lui-même avant de rappeler la box.
     Busy,
     /// La box n'ouvre pas de session et ne dit pas pourquoi (mot de passe faux, peut-être) : le
-    /// connecteur attend de même, et s'arrête après quelques échecs de suite.
+    /// connecteur attend de même (`Busy`), et ne rend ceci qu'une fois arrêté, après quelques échecs.
     NoSession,
 }
 

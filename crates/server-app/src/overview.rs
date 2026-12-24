@@ -484,6 +484,12 @@ pub fn presence_check(wifi: &WifiStatus) -> Check {
                 .to_string(),
             fix("Donner le nouveau mot de passe…", Tab::Settings),
         ),
+        (true, Link::NoSession) => (
+            Level::Warn,
+            "la box n'ouvre pas de session : la présence est figée, le mode de la maison ne change pas"
+                .to_string(),
+            fix("Vérifier le mot de passe…", Tab::Settings),
+        ),
     };
     Check {
         title: "Présence",
@@ -1055,6 +1061,9 @@ mod tests {
         // Mot de passe refusé.
         let o = with_presence(&wifi(true, Link::Refused, 0));
         assert!(o.detail.unwrap().contains("refusé le mot de passe"));
+        // Pas de session : un geste aussi.
+        let o = with_presence(&wifi(true, Link::NoSession, 0));
+        assert!(o.detail.unwrap().contains("n'ouvre pas de session"));
     }
 
     #[test]

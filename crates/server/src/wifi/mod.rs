@@ -62,6 +62,9 @@ pub enum Link {
     Unreachable,
     /// La box a refusé le mot de passe.
     Refused,
+    /// La box n'ouvre pas de session : on ne l'appelle plus, le mot de passe est à vérifier.
+    #[serde(rename = "no_session")]
+    NoSession,
 }
 
 /// Les réglages de la présence (`box.json`). `Debug` n'en montre jamais le mot de passe.
@@ -591,7 +594,8 @@ impl Wifi {
             }
             // Le connecteur attend, ou s'arrête, de lui-même (et l'a dit au journal) : on redemande au
             // prochain tour.
-            Err(BoxError::Busy | BoxError::NoSession) => Link::Unreachable,
+            Err(BoxError::Busy) => Link::Unreachable,
+            Err(BoxError::NoSession) => Link::NoSession,
             Err(BoxError::Unreachable) => {
                 log::warn!("box : pas de réponse exploitable");
                 Link::Unreachable
