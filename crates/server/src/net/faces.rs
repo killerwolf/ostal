@@ -117,7 +117,11 @@ async fn status(
 ) -> Result<Json<FacesStatusView>, ApiErr> {
     let hub = state.hub.clone();
     let me = session.user_id;
-    let view = blocking(move || Ok(hub.detection().faces().status(Some(&me)))).await?;
+    let manages = hub.rights().can(&me, Capability::ManageFaces);
+    let mut view = blocking(move || Ok(hub.detection().faces().status(Some(&me)))).await?;
+    if !manages {
+        view.unknown_groups = 0; // les inconnus se nomment avec ce droit
+    }
     Ok(Json(view))
 }
 
@@ -129,7 +133,28 @@ async fn on_the_mac() -> ApiErr {
     ))
 }
 
-async fn groups(State(state): State<AppState>) -> Result<Json<FaceGroupsResponse>, ApiErr> {
+/// Sans le droit `ManageFaces`, il reste les noms (les passages et les événements les écrivent) et ses
+/// propres vignettes : ni inconnus, ni visage d'un autre, ni compte désactivé.
+fn only_mine(view: &mut FaceGroupsResponse, me: &str) {
+    view.groups.clear();
+    view.disabled.clear();
+    view.contacts.clear(); // leurs noms restent dans `consenting`
+    for person in view.people.iter_mut().chain(&mut view.consenting) {
+        if person.person != me {
+            person.thumbs.clear();
+            person.count = 0;
+        }
+    }
+}
+
+async fn groups(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionInfo>,
+) -> Result<Json<FaceGroupsResponse>, ApiErr> {
+    let manages = state
+        .hub
+        .rights()
+        .can(&session.user_id, Capability::ManageFaces);
     let hub = state.hub.clone();
     let auth = state.auth.clone();
     let view = blocking(move || {
@@ -161,6 +186,9 @@ async fn groups(State(state): State<AppState>) -> Result<Json<FaceGroupsResponse
                 contact: false,
             })
             .collect();
+        if !manages {
+            only_mine(&mut view, &session.user_id);
+        }
         Ok(view)
     })
     .await?;
@@ -293,9 +321,34 @@ async fn assign_event_face(
     Ok(accepted())
 }
 
-async fn thumb(State(state): State<AppState>, Path(id): Path<String>) -> Result<Response, ApiErr> {
+async fn thumb(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionInfo>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiErr> {
     let id = checked_id(&id)?;
     let hub = state.hub.clone();
+    // Sans le droit : seulement ses propres vignettes. Le refus est le même que la vignette existe ou non.
+    if !state
+        .hub
+        .rights()
+        .can(&session.user_id, Capability::ManageFaces)
+    {
+        let (hub, id, me) = (hub.clone(), id.clone(), session.user_id.clone());
+        let mine = blocking(move || {
+            // Un nom vide suffit : sans nom, le compte passerait pour désactivé.
+            let view = hub.detection().faces().groups(&|_| Some(String::new()));
+            Ok(view
+                .people
+                .iter()
+                .chain(&view.consenting)
+                .any(|p| p.person == me && p.thumbs.contains(&id)))
+        })
+        .await?;
+        if !mine {
+            require(&state, &session.user_id, Capability::ManageFaces)?;
+        }
+    }
     let jpeg = blocking(move || Ok(hub.detection().faces().thumb(&id))).await?;
     let Some(jpeg) = jpeg else {
         return Err(ApiErr(ApiError::with_detail(

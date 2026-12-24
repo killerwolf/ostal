@@ -345,9 +345,9 @@ const EXEMPT: &[(&str, &str)] = &[
     ),
     (
         "wire::FACES_GROUPS_PATH",
-        "lecture (groupes, personnes, comptes qui ont accepté ; jamais de signature)",
+        "lecture ; sans `ManageFaces`, les noms et ses propres vignettes seulement",
     ),
-    ("wire::FACES_THUMB_PATH", "lecture (vignette, comme les captures d'événement)"),
+    ("wire::FACES_THUMB_PATH", "lecture ; sans `ManageFaces`, ses propres vignettes seulement"),
     (
         "/api/me/faces/consent",
         "son propre accord à la reconnaissance : jamais celui d'un autre compte",

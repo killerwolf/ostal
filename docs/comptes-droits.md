@@ -68,7 +68,7 @@ n'a choisi, rien n'est restreint.**
 | `POST /mcp`, chaque outil | `UseAgents` et `View`, plus `ControlDevices` ou `ChangeMode` pour agir |
 | `POST /api/agent-requests/{id}/approve` | `UseAgents`, plus la capacité de l'action demandée |
 | `PUT /api/extensions/{id}`, recherche de lieu, volets Somfy, `PUT /api/faces/settings` | refusé à **tous** : sur le Mac |
-| lectures : `/api/state`, `/api/ws`, `/api/plan`, `/api/rules`, `/api/rule-runs`, `/api/cameras`, images, clips et flux, `/api/events`, historiques et CSV, `/api/mode/history`, `/api/energy`, `/api/weather`, `/api/extensions`, visages (groupes, vignettes, état), présence | tout compte actif |
+| lectures : `/api/state`, `/api/ws`, `/api/plan`, `/api/rules`, `/api/rule-runs`, `/api/cameras`, images, clips et flux, `/api/events`, historiques et CSV, `/api/mode/history`, `/api/energy`, `/api/weather`, `/api/extensions`, visages (état, noms ; un membre ne reçoit que ses propres vignettes, jamais les inconnus ni le visage d'un autre), présence | tout compte actif |
 | ce qui est à soi : `/api/me…` (connexions, accord et oubli de son visage), `/api/tokens…` (raccourcis, widget), abonnements aux notifications et essai, son téléphone, voir et révoquer ses agents, refuser une demande | la personne elle-même |
 | `/api/version`, `/api/login`, `/app…` | sans compte |
 

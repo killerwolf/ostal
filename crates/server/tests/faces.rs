@@ -184,6 +184,17 @@ fn faces_end_to_end_with_the_fake_engine() {
 
         // Nommer demande le droit ; un compte inconnu ou invalide est refusé.
         rig.hub.rights().deny(Capability::ManageFaces);
+        // Sans ce droit, ni les inconnus ni leurs vignettes ; les noms restent. Le refus ne dit pas si
+        // la vignette existe.
+        let seen = client.get("/api/faces/groups", &token).await.json();
+        assert!(seen["groups"].as_array().unwrap().is_empty(), "{seen}");
+        let status = client.get("/api/faces/status", &token).await.json();
+        assert_eq!(status["unknown_groups"], 0);
+        assert_eq!(seen["consenting"][0]["person"], me.as_str());
+        for id in [thumb_id.as_str(), "0123456789abcdef"] {
+            let r = client.get(&format!("/api/faces/thumb/{id}"), &token).await;
+            assert_eq!((r.status, r.code().as_str()), (403, "forbidden"));
+        }
         let path = format!("/api/faces/groups/{group}/assign");
         let r = client
             .send_json("POST", &path, &token, &json!({"person": me}))
@@ -220,6 +231,11 @@ fn faces_end_to_end_with_the_fake_engine() {
             .send_json("POST", &event_path, &token, &json!({"person": me}))
             .await;
         assert_eq!(r.status, 403, "{}", r.text());
+        // Mes propres vignettes me restent ouvertes.
+        let seen = client.get("/api/faces/groups", &token).await.json();
+        let own = seen["people"][0]["thumbs"][0].as_str().unwrap().to_string();
+        let r = client.get(&format!("/api/faces/thumb/{own}"), &token).await;
+        assert_eq!(r.status, 200);
         // « Ce n'est pas moi » marche même sans le droit : le passage porte mon nom.
         // Corriger depuis l'événement : « Ce n'est pas moi » (le serveur apprend : la signature quitte ma
         // fiche et retourne aux inconnus, avec sa caméra), puis « C'est moi ».
