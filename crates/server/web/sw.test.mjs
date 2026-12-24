@@ -47,6 +47,14 @@ test("réseau figé : la page et ses fichiers viennent de la copie", async () =>
   assert.ok(Date.now() - started < 50, "sans attendre de nouveau");
 });
 
+test("réseau figé, sans identifiant de page : les fichiers viennent aussi de la copie, sans attendre", async () => {
+  const w = worker(never);
+  assert.equal((await w.get("", { mode: "navigate" })).body, "ancien index");
+  const started = Date.now();
+  assert.equal((await w.get("app.js")).body, "ancien app");
+  assert.ok(Date.now() - started < 50);
+});
+
 test("une page venue du réseau ne reçoit pas un vieux fichier au bout de 2 s", async () => {
   const w = worker(() => new Promise((resolve) => { setTimeout(() => resolve(answer("neuf")), 50); }));
   assert.equal((await w.get("app.js", { clientId: "p" })).body, "neuf");

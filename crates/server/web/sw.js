@@ -36,6 +36,9 @@ const PAGE_WAIT_MS = 2000;
 const FILE_WAIT_MS = 10_000;
 /** Les pages ouvertes depuis la copie : leurs fichiers en viennent aussi, sans attendre, donc de la même version. */
 const fromCopy = new Set();
+/** Un navigateur qui ne dit pas quelle page s'ouvre : pendant 30 s, les fichiers viennent d'abord de la copie. */
+const COPY_WINDOW_MS = 30_000;
+let copyFirstUntil = 0;
 
 const silence = (ms) => new Promise((resolve) => { setTimeout(() => resolve(null), ms); });
 
@@ -43,7 +46,7 @@ async function respond(event) {
   const { request } = event;
   const page = request.mode === "navigate";
   const copy = async () => (await caches.match(request)) || (page ? caches.match("index.html") : undefined);
-  if (!page && fromCopy.has(event.clientId)) {
+  if (!page && (fromCopy.has(event.clientId) || Date.now() < copyFirstUntil)) {
     const hit = await copy();
     if (hit) return hit;
   }
@@ -60,6 +63,7 @@ async function respond(event) {
   if (!hit) return network.catch(() => Response.error());
   if (page) {
     if (event.resultingClientId) fromCopy.add(event.resultingClientId);
+    else copyFirstUntil = Date.now() + COPY_WINDOW_MS;
     // Dès que le réseau répond, la copie est refaite pour la prochaine ouverture : jamais une vieille version pour toujours.
     event.waitUntil(network.then((response) => (response.ok ? refreshCopy() : null)).catch(() => {}));
   }
