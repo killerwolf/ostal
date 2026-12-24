@@ -9,7 +9,7 @@
 [![Dernière version](https://img.shields.io/github/v/release/killerwolf/ostal)](https://github.com/killerwolf/ostal/releases/latest)
 
 Pilote et observe vos appareils **Matter** (Thread ou Wi-Fi) déjà installés dans Apple Maison :
-mesures en direct, plan de la maison, automatisations. Il s'ajoute comme un contrôleur de plus.
+mesures en direct, plan de la maison, automatismes. Il s'ajoute comme un contrôleur de plus.
 **Aucun cloud de l'éditeur : rien de la maison ne part sans une option que vous activez**
 ([la liste exacte](#ce-qui-sort-de-la-maison)).
 
@@ -30,7 +30,7 @@ installation, **« Essayer avec des appareils simulés »** (voir [Essayer sans 
 
 | | Rôle | Où |
 |---|---|---|
-| **Serveur** (`ostal-server`) | Tourne en continu, sans fenêtre, sur un Mac du réseau local (un ancien Mac convient). Il pilote les appareils, exécute les automatisations, garde les données et l'historique. | Service macOS qui démarre avec le Mac |
+| **Serveur** (`ostal-server`) | Tourne en continu, sans fenêtre, sur un Mac du réseau local (un ancien Mac convient). Il pilote les appareils, exécute les automatismes, garde les données et l'historique. | Service macOS qui démarre avec le Mac |
 | **Client** (« Ostal ») | L'application avec fenêtre : elle affiche et commande, sans stocker de données. On y saisit l'adresse du serveur, un identifiant et un mot de passe. | N'importe quel Mac du réseau |
 
 Liaison chiffrée (HTTPS, certificat du serveur épinglé par le client), un compte par personne du foyer, aucun cloud de l'éditeur.
@@ -77,7 +77,7 @@ Vous venez de la v0.2.1 ? [Reprenez vos données](docs/migration.md) sans réapp
   appareil à part entière.
 - **Piles** : niveau et alerte de pile faible.
 - **Plan de la maison** : étages, pièces, appareils placés avec leur état en direct.
-- **Automatisations** : « quand la porte s'ouvre la nuit, envoyer une notification », « éteindre
+- **Automatismes** : « quand la porte s'ouvre la nuit, envoyer une notification », « éteindre
   la prise à 23 h », « fermer les volets à 21 h 30 »… Notifications macOS, marche / arrêt des
   prises et lampes, commandes de volets, webhooks.
 
@@ -154,7 +154,7 @@ propre dossier temporaire (jamais les données de la maison), ne parle pas au r�
 disparaît quand on la quitte : bouton « Quitter la démonstration » dans sa fenêtre, ou « Quitter »
 dans le menu de sa barre de menus.
 
-En ligne de commande, le **mode démo** du serveur simule thermomètres, porte, prise, volets et automatisations (dossier
+En ligne de commande, le **mode démo** du serveur simule thermomètres, porte, prise, volets et automatismes (dossier
 temporaire, écoute sur `127.0.0.1:8443`, compte « demo » dont le mot de passe est affiché) :
 
 ```bash
@@ -231,8 +231,8 @@ Trois onglets en haut de la fenêtre :
 - **Appareils** : la liste à gauche, la fiche de l'appareil sélectionné à droite.
 - **Plan de la maison** : « ✏ Modifier le plan » pour dessiner les pièces et y glisser vos
   appareils, puis « ✔ Terminer » pour suivre leur état en direct.
-- **Automatisations** : « + Nouvelle règle », puis choisissez Quand, Si et Alors. Le bouton
-  « ▶ Tester » exécute la règle tout de suite.
+- **Automatismes** : « + Nouvelle règle », puis choisissez Quand, Si et Alors. Le bouton
+  « Essayer maintenant » exécute la règle tout de suite.
 
 Les règles sont exécutées par **le serveur**, en continu, même quand aucun client n'est ouvert :
 les notifications sont envoyées aux clients connectés (un client fermé n'en reçoit pas).
@@ -256,7 +256,7 @@ d'usage. Rien de la maison ne part sans une option que vous activez, ou un servi
 | Descriptions des événements par IA ([détails](docs/descriptions.md)) | Si vous les activez avec votre clé d'API : une image par événement choisi, jamais la vidéo | API d'Anthropic |
 | Notifications push ([détails](docs/notifications.md)) | Si un appareil s'abonne : message chiffré de bout en bout | Service de push d'Apple, Google, Mozilla ou Microsoft, selon l'appareil |
 | Accès à distance ([détails](docs/acces-distant.md)) | Si vous utilisez Tailscale | Votre réseau privé Tailscale |
-| Webhooks | Si une automatisation en contient un | L'adresse que vous avez choisie |
+| Webhooks | Si un automatisme en contient un | L'adresse que vous avez choisie |
 | Extension « Météo extérieure » | Si vous l'activez (Ostal Server › Extensions, sur le Mac ; éteinte par défaut) : le texte cherché (ville, code postal), puis la latitude et la longitude du lieu choisi, toutes les 15 minutes ; avec elles, une fois, les dates des 3 dernières années pour l'archive des températures (6 appels), puis au plus un appel par jour pour les jours manquants | Open-Meteo (`open-meteo.com`), sans compte ni clé |
 | Extension « Volets Somfy » | Si vous l'activez (Ostal Server › Extensions, sur le Mac ; éteinte par défaut) : l'identifiant et le mot de passe de votre compte TaHoma à chaque connexion, la liste de vos appareils quand vous l'activez ou l'actualisez, et chaque ordre (ouvrir, fermer) | Le cloud de Somfy (`ha101-1.overkiz.com`, l'API de l'app TaHoma) : le Kit n'a pas d'API locale |
 | Extension « Électricité (Linky) » ([détails](docs/energie.md)) | Si vous l'activez (Ostal Server › Extensions, sur le Mac ; éteinte par défaut) : votre jeton et votre numéro de compteur (PRM), une fois par jour entre 6 h et 10 h, et à l'activation pour reprendre l'historique | Conso API (`conso.boris.sh`, service indépendant), qui relaie à Enedis |
@@ -285,7 +285,7 @@ des mesures y est gardé **7 jours**.
 | [Guide d'utilisation](docs/utilisation.md) | fiches des appareils, nom et icône, export CSV, options de lancement |
 | [Plan de la maison](docs/plan.md) | dessin, couleurs, sauvegarde |
 | [Modes de la maison](docs/modes.md) | Présent, Absent, Nuit, Vacances ; caméras selon le mode ; changer de mode avec Raccourcis sur iPhone |
-| [Automatisations](docs/automatisations.md) | déclencheurs, conditions, actions, variables |
+| [Automatismes](docs/automatisations.md) | déclencheurs, conditions, actions, variables |
 | [Détection](docs/detection.md) | personnes, animaux, véhicules sur les caméras en Surveillance ; événements, clips, rétention, vie privée |
 | [Notifications](docs/notifications.md) | alertes sur l'iPhone ou l'iPad même app fermée (web push) : activer, ce qui sort du serveur, révoquer, limites |
 | [Descriptions des événements](docs/descriptions.md) | une phrase et un niveau de menace par événement, avec l'API Anthropic (clé de l'utilisateur, désactivé par défaut) ; ce qui est envoyé, coûts, limite de dépense |

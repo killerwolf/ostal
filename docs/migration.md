@@ -1,6 +1,6 @@
 # Migrer la v0.2.1 vers le serveur
 
-Reprendre les appareils, le plan, les automatisations et l'historique de l'application de bureau
+Reprendre les appareils, le plan, les automatismes et l'historique de l'application de bureau
 v0.2.1 sur le serveur, **avec la même identité Matter : aucun appareil à réappairer**.
 
 Pour installer le serveur lui-même, voir [installation-serveur.md](installation-serveur.md). Cette

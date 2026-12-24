@@ -26,7 +26,7 @@ possède quoi, pour que leurs fusions ne se marchent pas dessus, et ce qui est d
   serveur n'ouvre aucune connexion vers elle ; avec, il n'en ouvre qu'une par flux.
 - **Une caméra éteinte n'a ni spectateur ni cible** (ticket n° 8, [Modes](modes.md)) : dans un mode où
   son comportement est « Éteinte », `Hub::acquire_camera_viewer` et `Hub::camera_target` ne rendent
-  rien, le direct et l'image fixe répondent `503 unavailable` (« caméra éteinte en mode … »), et une
+  rien, le direct et l'image fixe répondent `503 unavailable` (« caméra arrêtée en mode … »), et une
   lecture ouverte se ferme d'elle-même (la cible disparaît, comme pour une caméra supprimée).
   « Surveillance » se regarde comme « Diffusion » ; la détection (ticket n° 18, [Détection](detection.md))
   s'y abonne **comme un spectateur** du même registre (`Hub::live`) : jamais une connexion de plus.

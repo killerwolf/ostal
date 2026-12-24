@@ -1,6 +1,6 @@
 # Descriptions des événements (API Anthropic)
 
-[← Retour au README](../README.md) · [Détection](detection.md) · [Automatisations](automatisations.md) · [Données](donnees.md)
+[← Retour au README](../README.md) · [Détection](detection.md) · [Automatismes](automatisations.md) · [Données](donnees.md)
 
 Ticket n° 19. Comme la revue GenAI de Frigate, le serveur peut faire décrire chaque événement de
 [détection](detection.md) par un modèle Claude : **une phrase en français** (200 caractères au plus) et

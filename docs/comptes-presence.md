@@ -58,7 +58,7 @@ n'est modifié, la box reste lue comme avant et le journal dit pourquoi.
   rien de leur propriétaire (ce pourrait être le téléphone d'un invité).
 - Le mot de passe est dans `serveur/extensions.json` (0600, extension Bbox) : jamais affiché,
   journalisé ni exporté.
-- **Box injoignable, mot de passe refusé, ou liste sans aucun appareil actif : rien n'est conclu**, le
+- **Box qui ne répond pas, mot de passe refusé, ou liste sans aucun appareil actif : rien n'est conclu**, le
   mode est figé (jamais lu comme « personne à la maison »), et les absences en cours de comptage
   repartent de zéro. Un mot de passe refusé n'est plus rejoué (la box pourrait bloquer l'accès) avant
   qu'on en donne un autre.
@@ -112,11 +112,11 @@ se vérifie **sous le verrou du mode**, au moment d'appliquer : une déclaration
 entre-temps empêche d'armer la maison. Une arrivée l'emporte sur un départ au même relevé. Un choix fait
 à la main entre-temps n'est jamais écrasé. La règle « aucun téléphone relié à un compte actif : jamais »
 ne vaut que pour la source Wi-Fi. Chaque arrivée ou départ vu sur le Wi-Fi, chaque changement automatique
-et chaque changement du délai de départ sont écrits au journal. Box reliée mais injoignable : un « Je
+et chaque changement du délai de départ sont écrits au journal. Box reliée mais qui ne répond pas : un « Je
 pars » n'arme pas la maison (le raccourci le dit).
 
 **Maison vide restée en Présent.** Un départ n'arme la maison qu'au moment où il est compté. S'il n'a
-pas pu le faire (la box ne répondait pas, ou la maison était en Nuit et une automatisation l'a remise en
+pas pu le faire (la box ne répondait pas, ou la maison était en Nuit et un automatisme l'a remise en
 Présent ensuite), Ostal le revoit à chaque tour du relevé (toutes les 2 minutes environ, avec ou sans
 box) : interrupteur allumé, maison en **Présent**, au moins une personne a dit où elle est et **aucune**
 n'est à la maison, box qui répond quand elle sert de source : la maison passe en **Absent** (journal :

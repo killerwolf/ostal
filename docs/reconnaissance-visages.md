@@ -1,8 +1,8 @@
 # Reconnaissance des visages de la maison (spécification)
 
-[← Retour au README](../README.md) · [Détection](detection.md) · [Présence](comptes-presence.md) · [Notifications](notifications.md) · [Automatisations](automatisations.md) · [Données](donnees.md)
+[← Retour au README](../README.md) · [Détection](detection.md) · [Présence](comptes-presence.md) · [Notifications](notifications.md) · [Automatismes](automatisations.md) · [Données](donnees.md)
 
-**Statut : lots 1 (moteur), 2 (serveur), 3 (app web), 4 (app de bureau et Ostal Server), 5 (alertes et automatisations) et 6 (« Est-ce bien vous ? » et contacts sans compte) faits ; le moteur n'a pas encore vu de vrai visage en production.** Cible : version 2.2 (après la 2.1.0). Rédigée le
+**Statut : lots 1 (moteur), 2 (serveur), 3 (app web), 4 (app de bureau et Ostal Server), 5 (alertes et automatismes) et 6 (« Est-ce bien vous ? » et contacts sans compte) faits ; le moteur n'a pas encore vu de vrai visage en production.** Cible : version 2.2 (après la 2.1.0). Rédigée le
 9/12/2026 à partir de la discussion avec Hamdi.
 
 ### Ce qui est fait (lot 2, branche `claude/visages-serveur`)
@@ -75,7 +75,7 @@
   `web-mock` est en HTTP) et Ostal Server ne se lance pas ici (port 8443, vraies données) : les deux écrans
   n'ont jamais été vus dessinés.
 
-### Lot 5 : alertes, notifications et automatisations
+### Lot 5 : alertes, notifications et automatismes
 
 - **Quand part quoi** : le message web push d'un passage part à la fin du passage ; la reconnaissance se
   fait juste après, dans un fil à part. Le message **attend donc ses résultats, 5 secondes au plus**
@@ -90,7 +90,7 @@
   Notifications). En Absent et Vacances, la notification part toujours, avec le nom (« Personne · Anna ·
   Entrée »). Aucune personne de la maison reconnue (que des inconnus, aucun visage exploitable), délai dépassé :
   comme avant.
-- **Automatisations** : filtre « de » du déclencheur de détection (`faces` : inconnu, maison, personne
+- **Automatismes** : filtre « de » du déclencheur de détection (`faces` : inconnu, maison, personne
   précise) et variable `{qui}`, réglés dans l'éditeur de règles de l'app de bureau.
 - **Jamais envoyé à Anthropic** : seule l'image part pour la description ; un essai le vérifie avec un nom
   de compte reconnaissable.
@@ -357,7 +357,7 @@ Nouvelle règle par défaut pour les **détections caméra** :
 - Si une description est attendue, la notification part toujours avec elle ; le nom n'est jamais
   envoyé à l'API Anthropic (seule l'image part, comme aujourd'hui).
 
-### Automatisations
+### Automatismes
 
 - Le déclencheur « une caméra détecte une personne » gagne un filtre : **quelqu'un d'inconnu**,
   **quelqu'un de la maison**, ou **une personne précise** (Anna).
@@ -488,7 +488,7 @@ quand l'interrupteur est éteint.
 2. **Serveur** : interrupteur, analyse après passage, groupes, fichiers, API, consentement, effacer.
 3. **App web** : Réglages › Visages, Mon compte, nom sur les événements.
 4. **App de bureau** : même écran, mêmes mots (test de parité avec l'app web).
-5. **Alertes et automatisations** : règle par défaut des notifications, filtre du déclencheur,
+5. **Alertes et automatismes** : règle par défaut des notifications, filtre du déclencheur,
    `{qui}`.
 6. **« Est-ce bien vous ? » et contacts sans compte** (fait) ; la présence par la caméra est abandonnée.
 7. **(Plus tard, après de vraies captures)** signatures « nuit » séparées, seuil par caméra.

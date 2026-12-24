@@ -18,7 +18,7 @@ chaque appareil placé montre son état en direct :
 | bleu, vert, orange | température < 18 °C, 18–24 °C, > 24 °C |
 | jaune / gris foncé | prise allumée / éteinte, avec sa puissance |
 | bleu / gris foncé | volet ouvert (avec son ouverture en %) / fermé ; ▲ ▼ pendant un mouvement |
-| gris | appareil injoignable ou pas encore connu |
+| gris | appareil qui ne répond plus ou pas encore connu |
 | point rouge | pile faible |
 
 Survolez un appareil pour un résumé ; cliquez pour ouvrir sa fiche.

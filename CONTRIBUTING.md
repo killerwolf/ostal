@@ -19,7 +19,7 @@ adresses IP, identifiants de vos appareils et de votre fabric, chemins contenant
   de Xcode (`xcode-select --install`) pour construire le `.app` et l'icône, et Python 3
   pour la mise en page du DMG.
 - Pas besoin d'appareil Matter pour la plupart des modifications : le **mode démo** simule
-  thermomètres, porte, prise et automatisations.
+  thermomètres, porte, prise et automatismes.
 
 Le dépôt est un workspace Cargo de trois crates : `crates/protocol` (types partagés),
 `crates/server` (Matter, règles, historique ; binaire `ostal-server`, sans fenêtre) et

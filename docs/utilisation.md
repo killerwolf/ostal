@@ -18,7 +18,7 @@ serveur (`ostal-server create-account`).
    pour approuver le nouveau certificat.
 
 Sans serveur, la phrase d'état devient « Plus de connexion à la maison », l'adresse de la barre
-du haut passe en orange avec « injoignable », et une carte explique : « Liaison perdue : le
+du haut passe en orange avec « plus de connexion », et une carte explique : « Liaison perdue : le
 serveur ne répond plus. » (le Mac serveur est peut-être en veille ou éteint), avec **Changer de
 serveur** et **Réessayer maintenant**. L'application se reconnecte seule (attente de 1 s jusqu'à
 30 s). Rien n'est affiché ni commandé tant que le serveur n'est pas joint.
@@ -29,11 +29,11 @@ La fenêtre s'ouvre en 1280 × 800 et se réduit jusqu'à 600 × 520. De haut en
 haut (logotype, pastille **Mode**, adresse du serveur, **+ Ajouter**), la phrase d'état (« La
 maison va bien. » ou « Une chose à regarder : … » avec **Voir l'appareil**), les onglets
 **Maison**, **Températures**, **Caméras** (les mêmes que l'app web), le contenu, puis le journal
-replié sur sa dernière ligne (un clic le déplie). Les **Automatisations** s'ouvrent par le menu
-**Présentation** (⌥⌘A) ; elles ont alors leur onglet à la suite.
+replié sur sa dernière ligne (un clic le déplie). Les **Automatismes** s'ouvrent par le menu
+**Présentation** (⌥⌘A) ; ils ont alors leur onglet à la suite.
 
 Menu **Présentation** : **Maison** ⌘1, **Maison › Plan** ⌘2 (depuis Maison, ⌘2 bascule entre
-Liste et Plan), **Températures** ⌘3, **Caméras** ⌘4, **Automatisations** ⌥⌘A. Une erreur de commande reste affichée sous les onglets
+Liste et Plan), **Températures** ⌘3, **Caméras** ⌘4, **Automatismes** ⌥⌘A. Une erreur de commande reste affichée sous les onglets
 jusqu'au ✕ et propose **Réessayer** ; les notifications d'information disparaissent seules.
 **Fichier → Se déconnecter** révoque le jeton et efface les informations de connexion.
 
@@ -69,7 +69,7 @@ génère un code d'appairage Matter dans ses réglages.
 
 Après la lecture de sa description, le pont apparaît comme « Passerelle » et **chaque volet
 devient un appareil à part entière** : sa propre fiche, son nom (celui donné dans l'app
-TaHoma, modifiable ici), sa place sur le plan, ses automatisations. La fiche du pont liste
+TaHoma, modifiable ici), sa place sur le plan, ses automatismes. La fiche du pont liste
 ses appareils ; la fiche d'un volet indique son pont. « Oublier » n'existe que sur le pont :
 il retire tous ses appareils.
 
@@ -103,8 +103,8 @@ les efface pas.
 
 Cliquez sur une rangée de la Liste ou sur un appareil du Plan. Au-delà de 800 px de large, la
 fiche est un panneau de 360 px à droite (la Liste se resserre à côté) ; en dessous, elle s'ouvre
-en feuille par-dessus la page (**OK**, Échap ou un clic à côté la ferment). Elle montre son état (joignable,
-connexion, injoignable avec la prochaine tentative), le niveau de sa pile, puis une section
+en feuille par-dessus la page (**OK**, Échap ou un clic à côté la ferment). Elle montre son état (« Répond »,
+« Connexion… », « Ne répond plus » avec la prochaine tentative), le niveau de sa pile, puis une section
 par type de mesure :
 
 - **Thermomètre** : grande valeur, humidité, mode de réception (souscription ou interrogation
@@ -142,7 +142,7 @@ Réglages, section des services / applications connectés (libellé variable sel
   (déduite de ce que mesure l'appareil). Pour une prise qui alimente une lampe, choisissez
   « Lumière » : le plan affiche une lumière.
 
-Le nom et l'icône s'appliquent partout (liste, fiche, plan, automatisations).
+Le nom et l'icône s'appliquent partout (liste, fiche, plan, automatismes).
 
 ## Options de lancement
 
@@ -150,7 +150,7 @@ Le nom et l'icône s'appliquent partout (liste, fiche, plan, automatisations).
 |---|---|
 | `ostal` | lance l'application et se connecte au serveur |
 | `ostal --plan` | ouvre directement le plan de la maison |
-| `ostal --rules` | ouvre directement les automatisations |
+| `ostal --rules` | ouvre directement les automatismes |
 | `ostal --device X` | ouvre la fiche du premier appareil dont le nom contient X |
 | `ostal --import F`, `--import-preview`, `--error-preview` | essais et captures : ouvre la lecture d'une sauvegarde sans sélecteur, la confirmation d'import fictive, ou un bandeau d'erreur réel (commande refusée par le serveur) |
 | `RUST_LOG=debug ostal` | journaux détaillés |

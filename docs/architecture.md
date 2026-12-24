@@ -60,7 +60,7 @@ Branchée par `[patch.crates-io]` dans `Cargo.toml`, chaque modification est rep
   déconnexion.
 - Côté serveur, chaque attente réseau est bornée : 60 s par requête, 150 s par connexion, 30 s par
   commande. Un appareil endormi ne bloque ni les autres appareils ni les clients.
-- `EventSink::with_tap` envoie une copie de chaque événement au moteur d'automatisations.
+- `EventSink::with_tap` envoie une copie de chaque événement au moteur d'automatismes.
 - Les commandes On/Off passent par la session CASE déjà ouverte avec l'appareil, partagée
   avec la souscription (`Ctx::set_connection`).
 - Le mode démo (`crates/server/src/demo.rs`) émet les mêmes événements et utilise le même moteur de règles,
@@ -187,7 +187,7 @@ crates/client/src/     client (egui) : aucune dépendance matc, tokio ni serveur
   ui/thermometer.rs    vue thermomètre
   ui/sensors.rs        vues ouverture, prise, volet (+ tests)
   ui/plan.rs           plan de la maison (+ tests)
-  ui/rules.rs          onglet Automatisations (+ test)
+  ui/rules.rs          onglet Automatismes (+ test)
   ui/customize.rs      éditeur nom et icône
 crates/client/tests/   couche connexion contre le vrai ostal-server --demo
 vendor/matc/           copie modifiée de matc 0.1.3

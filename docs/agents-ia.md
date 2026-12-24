@@ -2,7 +2,7 @@
 
 Ostal Server peut recevoir un agent d'IA (Claude Code, Cursor…) qui lit l'état de la maison par le
 protocole MCP. **C'est éteint tant que vous ne l'allumez pas.** Les appareils, les pièces,
-l'historique, les automatisations et les caméras se lisent avec le droit de lecture ; **la présence
+l'historique, les automatismes et les caméras se lisent avec le droit de lecture ; **la présence
 et le mode** demandent un droit à part, « occupation », éteint par défaut. Un troisième droit,
 « commandes », permet d'**allumer ou d'éteindre des prises et des lampes** et de **commander des
 volets**, un par un ou **par pièce**, parmi les appareils que vous avez nommés. Un quatrième, « mode »,
@@ -275,14 +275,14 @@ maison** (`View`, toujours accordé en V1) en plus du droit du jeton.
 
 | Outil | Rend |
 |---|---|
-| `ostal_home_summary` | nombre d'appareils, joignables, injoignables, en connexion ; la phrase d'état (la même que sur les autres écrans) ; nombre de caméras ; piles faibles. **Le mode seulement avec le droit « occupation »** ; sans lui, une caméra éteinte par le mode n'est ni comptée ni nommée |
+| `ostal_home_summary` | nombre d'appareils, combien répondent, combien ne répondent plus, combien se connectent ; la phrase d'état (la même que sur les autres écrans) ; nombre de caméras ; piles faibles. **Le mode seulement avec le droit « occupation »** ; sans lui, une caméra arrêtée par le mode n'est ni comptée ni nommée |
 | `ostal_list_devices` | 200 appareils au plus : `id` (texte décimal), `name`, `kind` (`cover`, `on_off`, `sensor`, `other`), `room` (`{id, name}` ou `null`), `status` (`online`, `connecting` ou `unreachable` avec une raison fermée), `last_seen`, `latest`. Filtres : `kind`, `room` (identifiant de pièce), `only_problems`, `limit` |
 | `ostal_get_device` | un appareil par son `id` : mêmes champs, plus `capabilities`, `open_since`, `cover_motion` |
 | `ostal_list_rooms` | les étages et leurs pièces : `id` (texte décimal) et `name` de chacun, `device_count` par pièce, `devices_without_room`. **Sans coordonnées.** L'identifiant de pièce se donne au filtre `room` de `ostal_list_devices` (deux étages peuvent avoir une pièce du même nom) |
 | `ostal_get_history` | `id`, `metrics?` (liste de `temperature`, `humidity`, `power`, `energy`, `battery`, `position`, `open`, `on_off`, `battery_low`), `since?` et `until?` (secondes Unix ; 24 h avant maintenant par défaut, 7 jours au plus), `buckets?` (1 à 48, 24 par défaut) : des points `{at, metric, value}` lissés (minimum et maximum de chaque tranche), **500 au plus** (les plus récents, avec `truncated`). Jamais le CSV |
 | `ostal_list_automations` | 100 au plus : `id`, `name`, `enabled`, `summary` (une phrase fermée : « Quand la porte s'ouvre, sous 1 condition : notifier. »). **Jamais** une adresse de webhook, un corps de requête, le titre ou le texte d'une notification ; un mode n'y est pas nommé |
 | `ostal_list_automation_runs` | `limit?` (1 à 50, 20 par défaut) : `rule_id`, `name`, `at`, `ok`. **Pas de compte rendu** : il cite l'hôte d'un webhook, l'erreur de `curl` ou le mode demandé (« mode : Nuit »). Sans le droit « occupation », les exécutions des règles liées au mode ou à la détection (et celles d'une règle qui n'existe plus, qu'on ne sait pas classer) sont omises : leur date dit que le mode vient de changer |
-| `ostal_list_cameras` | `id`, `name`, `placement` (`indoor`, `outdoor`), `reachable`. **Jamais une adresse, un flux ni une image.** `reachable` n'est faux que pour une caméra dite injoignable : une caméra éteinte par le mode ou pas encore vérifiée compte comme joignable, sinon l'agent verrait quelles caméras sont éteintes, donc le mode. Avec « occupation » : aussi `behavior_now` |
+| `ostal_list_cameras` | `id`, `name`, `placement` (`indoor`, `outdoor`), `reachable`. **Jamais une adresse, un flux ni une image.** `reachable` n'est faux que pour une caméra qui ne répond plus : une caméra arrêtée par le mode ou pas encore vérifiée compte comme si elle répondait, sinon l'agent verrait quelles caméras sont arrêtées, donc le mode. Avec « occupation » : aussi `behavior_now` |
 
 ### Avec le droit « occupation » (en plus de « lecture »)
 
@@ -367,9 +367,9 @@ fichier ressemble à ceci :
    dans les deux cas **la même phrase** (« Cet agent n'a pas le droit de commander cet appareil. »)
    sans rien dire de la maison : un agent ne sonde pas les appareils ni la liste « jamais ».
 4. L'appareil existe (`not_found`) et c'est une prise ou une lampe (`invalid_argument`).
-5. **Les automatisations.** Une prise qui s'allume peut faire partir « quand la prise s'allume, change
+5. **Les automatismes.** Une prise qui s'allume peut faire partir « quand la prise s'allume, change
    le mode » ou « …appelle cette adresse » : l'agent ferait alors, sans confirmation, ce qu'on lui
-   interdit de faire directement. Le serveur regarde donc les automatisations **actives** dont le
+   interdit de faire directement. Le serveur regarde donc les automatismes **actifs** dont le
    déclencheur est « la prise s'allume » ou « s'éteint » (dans le sens de la commande) ou une mesure
    franchissant un seuil (dans les deux sens), **de proche en proche** (une règle qui commande un
    autre appareil, dont les règles comptent aussi). La commande est **refusée** si l'une de leurs
@@ -377,7 +377,7 @@ fichier ressemble à ceci :
    liste `never`, commande un appareil hors des appareils permis de ce jeton (`devices`) ou est
    inconnue de ce serveur. Les conditions sont ignorées (elles peuvent être
    vraies à ce moment-là), les règles désactivées ne comptent pas (le calcul est refait à chaque
-   commande). La réponse dit seulement « ferait partir une automatisation que seule une personne
+   commande). La réponse dit seulement « ferait partir un automatisme que seule une personne
    peut déclencher », **sans nom de règle, de mode ni d'adresse**.
 6. Le débit : **20 commandes par minute et par jeton**, en plus des 60 appels (429 +
    `Retry-After`), compté avant tout le reste pour un jeton qui a le droit de commander ; une
@@ -385,7 +385,7 @@ fichier ressemble à ceci :
 7. `Hub::set_on_off`, puis la ligne du journal.
 
 Limite connue, dite en clair : trois sortes de déclencheurs ne sont pas suivies. Une règle « quand
-la prise X reste injoignable » (`Unreachable`) : couper la prise d'un autre appareil peut en
+la prise X ne répond plus » (`Unreachable`) : couper la prise d'un autre appareil peut en
 déclencher une. Un seuil (`Threshold`) posé sur **un autre appareil** dont la mesure dépend de la
 prise commandée (un thermomètre près d'un radiateur, par exemple) : le serveur ne sait pas que
 l'un influe sur l'autre. Et le capteur de contact d'une porte de garage est un autre appareil que
@@ -397,8 +397,8 @@ son moteur : « quand la porte s'ouvre » ne se déduit pas de la commande du mo
   connexion `agent` et son libellé, `target` le nom (nettoyé) de l'appareil, `detail` `on` ou `off`.
   Jamais regroupée avec les lectures, jamais le jeton.
 - Un refus : `agent_denied` (`result: refused`), au plus une ligne par minute, par agent et par
-  motif, avec un mot fermé : `device` (hors de `devices` ou dans `never`), `rule` (une automatisation
-  réservée aux personnes), `control_rights` (le compte n'a plus le droit de commander), `scope`,
+  motif, avec un mot fermé : `device` (hors de `devices` ou dans `never`), `rule` (un automatisme
+  réservé aux personnes), `control_rights` (le compte n'a plus le droit de commander), `scope`,
   `rate`. Jamais l'identifiant ni le nom de l'appareil visé.
 
 ## Les confirmations (E3)
@@ -415,7 +415,7 @@ la personne à qui appartient l'agent et répond à l'agent :
    de l'app de bureau (les mêmes mots ; au clavier, Entrée n'y autorise rien) (et reçoit une
    notification, si elle en a activé la catégorie « Demandes d'un agent d'IA à valider ») : le nom de
    l'agent, **une phrase fabriquée par Ostal** (« Mettre la maison en mode Vacances (elle est en
-   Absent). »), **pourquoi** une personne doit valider, les **automatisations qui partiraient** (leurs
+   Absent). »), **pourquoi** une personne doit valider, les **automatismes qui partiraient** (leurs
    noms, jamais une adresse), un compte à rebours, **Autoriser** et **Refuser**. Rien de ce texte ne
    vient de l'agent.
 2. **L'agent** rappelle le **même outil** avec les **mêmes arguments** et `confirmation_id`, ou lit
@@ -447,7 +447,7 @@ l'app web ou de l'app de bureau reste le seul signal.
 
 | Outil | Confirmation |
 |---|---|
-| `ostal_set_on_off`, `ostal_set_cover`, `ostal_set_room` | **non**, sauf si un appareil visé est **sensible** (liste `sensitive`), ou si la commande fait partir, de proche en proche, une automatisation qui change le mode, appelle une adresse web, commande un appareil sensible, « jamais » ou hors des appareils permis du jeton, ou est inconnue |
+| `ostal_set_on_off`, `ostal_set_cover`, `ostal_set_room` | **non**, sauf si un appareil visé est **sensible** (liste `sensitive`), ou si la commande fait partir, de proche en proche, un automatisme qui change le mode, appelle une adresse web, commande un appareil sensible, « jamais » ou hors des appareils permis du jeton, ou est inconnu |
 | `ostal_set_mode` | **décidée par l'effet réel**, voir plus bas |
 
 ### Les outils de l'étape E3
@@ -478,7 +478,7 @@ Le serveur calcule le passage du mode actuel au mode demandé **avec le tableau 
 
 1. une caméra qui **surveille** cesserait de surveiller (elle passerait à `off` ou `live`) : on se désarme ;
 2. une caméra **intérieure** se mettrait à surveiller ou à diffuser alors que **quelqu'un est à la
-   maison, ou que la présence est inconnue** (box Wi-Fi liée mais injoignable ou refusée, dont les
+   maison, ou que la présence est inconnue** (box Wi-Fi liée mais qui ne répond pas ou refuse le mot de passe, dont les
    déclarations « absent » sont figées, ou une personne active sans état déclaré : dans le doute,
    quelqu'un est là) ;
 3. le mode demandé est **`vacances`**, toujours ;
@@ -493,7 +493,7 @@ caméras intérieures, donc une confirmation. **Le même mode que l'actuel** : r
 demandé (une ligne `agent_occupation` garde la trace de la lecture). Le changement se fait **sous le verrou du mode** : si le mode a bougé depuis le calcul, rien
 n'est changé et la demande ne vaut plus.
 
-La réponse et la carte **listent les automatisations qui se déclenchent** (noms nettoyés). Un
+La réponse et la carte **listent les automatismes qui se déclenchent** (noms nettoyés). Un
 changement de mode écrit une ligne `mode_changed` d'origine `agent` avec le libellé de l'agent.
 
 ### La liste « sensible »
@@ -531,7 +531,7 @@ Hors des spécifications ou à confirmer :
   s'ajoute à « lecture », il ne la remplace pas).
 - `ostal_list_automation_runs` ne rend **pas** le texte des exécutions (les spécifications en
   parlaient, assaini) : il peut citer un hôte de webhook, une erreur de `curl` ou le mode demandé.
-- `ostal_list_cameras` : `reachable` est vrai pour une caméra éteinte ou non vérifiée (voir plus haut).
+- `ostal_list_cameras` : `reachable` est vrai pour une caméra arrêtée ou non vérifiée (voir plus haut).
 - Les mots `indoor`, `outdoor`, `off`, `live`, `surveillance`, `home`, `away` et la forme du détail
   d'une ligne `agent_read` sont de notre fait.
 - `ostal_get_history` : `since` et `until` en secondes Unix (pas de date écrite), 500 points au plus
@@ -542,7 +542,7 @@ Hors des spécifications ou à confirmer :
   ne permet aucun appareil. La liste `devices` se coche dans l'app web et les listes `never` et
   `sensitive` dans la fenêtre d'Ostal Server (étape E4) ; on peut toujours les écrire à la main. Une liste `devices` vide ou absente ne permet rien : le droit
   « commandes » seul ne commande rien. Les règles **désactivées** ne comptent pas dans le calcul
-  des automatisations déclenchées (elles ne partiraient pas). Pour l'appareil commandé, le sens
+  des automatismes déclenchés (ils ne partiraient pas). Pour l'appareil commandé, le sens
   compte (« s'allume » ou « s'éteint ») ; pour les appareils commandés ensuite par des règles, on
   suppose les deux sens. Le texte de refus ne nomme jamais la règle, le mode ni l'adresse.
   Un appel à `ostal_set_on_off` (ou à un autre outil d'écriture) par un jeton sans le droit est un refus `scope` (comme pour
@@ -573,7 +573,7 @@ Hors des spécifications ou à confirmer :
   la fenêtre d'Ostal Server (étape E4), d'après le **nom** des appareils.
 - **E4 : ce qu'on n'a pas fait** : pas d'assistant en plusieurs pages (l'interrupteur ouvre le choix
   des listes, c'est tout), pas de réglage de la durée de confirmation ni de la durée par défaut d'un
-  jeton, pas de filtre « Source » à quatre valeurs (« personne, raccourci, automatisation, agent »)
+  jeton, pas de filtre « Source » à quatre valeurs (« personne, raccourci, automatisme, agent »)
   mais deux (toutes, agents d'IA), pas de création d'agent depuis la fenêtre du Mac (une personne le
   fait depuis l'app web, avec son compte). Les compteurs « dernier appel » et « appels du jour » sont
   en mémoire et repartent de zéro au redémarrage.

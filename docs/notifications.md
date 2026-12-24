@@ -1,6 +1,6 @@
 # Notifications sur iPhone et iPad (web push)
 
-[← Retour au README](../README.md) · [App web](web-app.md) · [Automatisations](automatisations.md) · [Détection](detection.md) · [Données](donnees.md)
+[← Retour au README](../README.md) · [App web](web-app.md) · [Automatismes](automatisations.md) · [Détection](detection.md) · [Données](donnees.md)
 
 Ticket n° 17. L'app web installée sur l'écran d'accueil reçoit une alerte **même fermée** : une
 porte qui s'ouvre en mode Absent, une personne devant la caméra, une pile faible… C'est le « web
@@ -32,10 +32,10 @@ Chaque appareil choisit ses catégories (toutes cochées au départ) :
 
 | Catégorie | Quand | Texte |
 |---|---|---|
-| **Règles « Notifier »** | une règle d'automatisation exécute « Notifier » | le titre et le message de la règle (variables remplacées) |
+| **Règles « Notifier »** | une règle exécute « Notifier » | le titre et le message de la règle (variables remplacées) |
 | **Détections caméra** | un passage détecté sur une caméra en **Surveillance** ([Détection](detection.md)) : **un seul message par événement** (voir plus bas), à la fin du passage ; si une [description](descriptions.md) est attendue, avec elle (45 s au plus après la fin) | « Personne · Entrée » ; la description et le niveau de menace, ou « Passage détecté à 14:05. » ; le toucher ouvre la fiche de l'événement |
 | **Pile faible** | une pile passe sous **15 %** ; un seul message, jusqu'à ce qu'elle remonte à 20 % ou plus (retenu même après un redémarrage du serveur). Si aucun appareil n'a pu le recevoir, l'alerte revient à la mesure suivante. Un appareil qui ne donne pas de pourcentage : son signal « pile faible » (un message, jusqu'à ce qu'il redevienne correct). Dès qu'un pourcentage a été lu, c'est lui qui fait foi | « Capteur salon : pile à 12 %. » |
-| **Appareil injoignable** | un appareil, ou une **caméra en Surveillance**, ne répond plus depuis **10 minutes** ; un message par panne, **un seul pour une panne commune** (voir plus bas) | « Prise du four ne répond plus depuis 10 minutes. » ; « La caméra Entrée ne répond plus depuis 10 minutes : elle ne surveille plus. » ; « 6 appareils ne répondent plus : caméra Entrée, Prise du four, Lampe, Volet et 2 autres. La caméra ne surveille plus. » |
+| **Un appareil ou une caméra ne répond plus** | un appareil, ou une **caméra en Surveillance**, ne répond plus depuis **10 minutes** ; un message par panne, **un seul pour une panne commune** (voir plus bas) | « Prise du four ne répond plus depuis 10 minutes. » ; « La caméra Entrée ne répond plus depuis 10 minutes : elle ne surveille plus. » ; « 6 appareils ne répondent plus : caméra Entrée, Prise du four, Lampe, Volet et 2 autres. La caméra ne surveille plus. » |
 | **Demandes d'un agent d'IA à valider** | un [agent d'IA](agents-ia.md#les-confirmations-e3) demande une action sensible (changer le mode, commander un appareil sensible…) ; **seulement les appareils de la personne à qui appartient l'agent**, jamais ceux des autres ; urgence haute, valable 5 minutes (la durée de la demande) | « Demande à valider : « Claude Code » attend votre accord dans l'app Ostal. » **Rien de plus** : ni le mode demandé, ni l'appareil, car le texte s'affiche sur l'écran verrouillé et « Vacances » dit que la maison est vide. Le toucher ouvre l'accueil, où la carte « Demandes à valider » attend |
 
 - **Un seul message par événement et par caméra** : tant que les passages s'enchaînent devant une même
@@ -72,8 +72,8 @@ Chaque appareil choisit ses catégories (toutes cochées au départ) :
   au plus, caméras d'abord ; rien n'est retardé. Le texte est refait au moment d'envoyer : ce qui répond de
   nouveau n'y est plus. Les capteurs à pile, dont le silence se voit jusqu'à 15 minutes après la coupure,
   peuvent faire un ou deux messages de plus.
-- **Caméra injoignable** : seulement si elle doit surveiller, c'est-à-dire en **Surveillance** dans le mode du
-  moment avec au moins une chose à détecter. Rien pour une caméra éteinte ou en simple diffusion, ni avant son
+- **Caméra qui ne répond plus** : seulement si elle doit surveiller, c'est-à-dire en **Surveillance** dans le mode du
+  moment avec au moins une chose à détecter. Rien pour une caméra arrêtée ou seulement en direct, ni avant son
   premier essai au démarrage du serveur. Les 10 minutes comptent à partir du moment où elle devrait surveiller
   et ne répond pas : une caméra débranchée le matin est annoncée 10 minutes après le passage en Absent. Une
   fois l'annonce reçue, elle n'est refaite qu'après un vrai retour (ou une adresse modifiée), même si le mode
@@ -111,9 +111,9 @@ de push refuse pour l'instant (429, 5xx), **attend et repart** :
   une fois, à son tour, et les suivants attendent jusqu'à 15 secondes pour chacun ;
 - un message attend au plus **sa durée de vie** : 1 heure pour les règles et les détections (comptée
   depuis le dernier passage de l'événement), 24 heures pour une pile, 6 heures pour un appareil
-  injoignable, 5 minutes pour une demande d'agent, 10 minutes pour un essai, 5 jours pour « Ouvrez Ostal… ». **32 messages** au plus par
+  qui ne répond plus, 5 minutes pour une demande d'agent, 10 minutes pour un essai, 5 jours pour « Ouvrez Ostal… ». **32 messages** au plus par
   appareil : au-delà, sont abandonnés d'abord ceux dont un autre message en attente dit déjà
-  l'événement, puis les moins urgents (piles, appareils injoignables), puis les plus anciens ;
+  l'événement, puis les moins urgents (piles, appareils qui ne répondent plus), puis les plus anciens ;
 - parti avec plus d'une minute de retard, il **dit l'heure de l'événement** : « À 14:05 : … » (« Le 22/12
   à 14:05 : … » un autre jour), sauf si son texte la donne déjà ;
 - un message **devenu faux** ne part pas : l'appareil répond de nouveau, la pile a été changée, la demande
@@ -228,7 +228,7 @@ Dans `serveur/` (dossier 0700, fichiers 0600), **jamais exportés** dans une sau
 
 Chaque appareil abonné appartient à la personne qui l'a abonné : elle ne voit, ne règle, n'essaie et ne
 révoque que les siens (`404` pour celui d'un autre), et il reçoit selon **ses** catégories. Les messages
-de la maison (règles, détections, piles, injoignables) partent vers les appareils de **toutes** les
+de la maison (règles, détections, piles, pannes) partent vers les appareils de **toutes** les
 personnes actives ; ceux d'une personne désactivée ne reçoivent plus rien (réactivée, elle se
 reconnecte et ils reprennent). Un téléphone qui s'abonne
 depuis un autre compte passe à la nouvelle personne (avec les choix par défaut ; ce qui attendait pour

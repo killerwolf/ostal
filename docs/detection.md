@@ -1,6 +1,6 @@
 # Détection (personnes, animaux, véhicules)
 
-[← Retour au README](../README.md) · [Modes](modes.md) · [Automatisations](automatisations.md) · [Données](donnees.md)
+[← Retour au README](../README.md) · [Modes](modes.md) · [Automatismes](automatisations.md) · [Données](donnees.md)
 
 Ticket n° 18. Une caméra en **Surveillance** dans le mode actuel de la maison (voir [Modes](modes.md))
 est analysée en continu par le serveur : quand une **personne**, un **chat**, un **chien** ou un
@@ -108,7 +108,7 @@ collée en haut à gauche, bordure grise (114). Un autre modèle s'ajoute dans
    d'une image à l'autre : immobile depuis **10 s** (voiture garée, chat endormi), il ne compte
    plus, jusqu'à ce qu'il bouge.
 5. **Passage** : le premier objet actif ouvre l'événement, **annoncé tout de suite « en cours »**
-   (capture, automatisations) ; les suivants le prolongent ; **8 s** sans objet actif le ferment et
+   (capture, automatismes) ; les suivants le prolongent ; **8 s** sans objet actif le ferment et
    l'événement est complété (meilleure capture, clip). Un passage dure **2 minutes au plus** : il
    est alors fermé et enregistré, et le suivant demande un nouvel objet en mouvement. Le clip =
    pré-enregistrement + passage + ces 8 s, en **MP4 sans réencodage** (les images de la caméra
@@ -178,7 +178,7 @@ Ces réglages sont relus à chaud (sans redémarrer la surveillance).
 - **API** : `GET /api/events?since=&camera=&limit=`, `GET /api/events/{id}`,
   `GET /api/events/{id}/snapshot`, `GET /api/events/{id}/clip` (avec `Range`),
   `DELETE /api/events/{id}`, et l'événement `detection` du WebSocket (voir [Protocole](protocole.md)).
-- **Automatisations** : « Quand une caméra détecte… » (voir [Automatisations](automatisations.md)),
+- **Automatismes** : « Quand une caméra détecte… » (voir [Automatismes](automatisations.md)),
   au **début** du passage, ou quand une classe suivie par la règle apparaît en cours de passage.
 - **Notifications** sur l'iPhone ou l'iPad, même app fermée : un seul message tant que
   les passages s'enchaînent devant la même caméra, à la fin du premier
@@ -191,7 +191,7 @@ Ces réglages sont relus à chaud (sans redémarrer la surveillance).
   part vers un service extérieur**, sauf si vous activez les [descriptions](descriptions.md) (ticket
   n° 19, désactivées par défaut) : la capture d'un événement, et elle seule, est alors envoyée à l'API
   d'Anthropic avec votre clé.
-- Seules les caméras en **Surveillance** dans le mode actuel sont analysées. Une caméra **Éteinte**
+- Seules les caméras en **Surveillance** dans le mode actuel sont analysées. Une caméra **Arrêtée**
   n'a aucune connexion, et une caméra en Diffusion n'est pas analysée.
 - Les clips et captures sont lisibles par les clients connectés au compte du serveur, comme le
   direct. Ils disparaissent au bout de 7 jours.

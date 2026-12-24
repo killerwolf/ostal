@@ -146,7 +146,7 @@ Ce qui suit décrit l'app avant la refonte iPhone ; les points que le lot 1 remp
 - **Demandes à valider** : en tête de toutes les vues et de Réglages, une carte par demande d'un agent d'IA qui attend
   **votre** accord (`GET /api/agent-requests`, relue toutes les 5 s tant qu'il y en a une, 20 s sinon) :
   « Claude Code demande », la phrase fabriquée par Ostal, pourquoi une personne doit valider, les
-  automatisations qui partiraient (leur vrai nombre, huit noms au plus), « Expire dans 4 min 36 s » et **Autoriser** /
+  automatismes qui partiraient (leur vrai nombre, huit noms au plus), « Expire dans 4 min 36 s » et **Autoriser** /
   **Refuser**. Dès qu'une carte arrive, part ou est décidée, ou que les cartes bougent à l'écran sans que la personne
   ait fait défiler, **tous** les boutons sont grisés 1 s (`createGuard`) : un double toucher n'autorise jamais une autre
   demande, glissée sous le doigt. Un défilement ne grise rien. Un texte coupé finit par « … ».
@@ -333,10 +333,10 @@ pas de framework, pas de nouvelle dépendance Rust.
     écartement des pastilles, état anormal), des tests du serveur (fichier servi avec la CSP stricte, service worker,
     onglet) et les captures vérifiées `Plan-ajuste`, `Plan-etages`, `Plan-etage-haut` d'`ecrans-verif.mjs` (scénario
     `etages` : aucune pastille ni nom hors du cadre ou l'un sur l'autre, segment en retrait au texte entier).
-- **Mode de la maison** (ticket n° 8) : `mode.js` (libellés, caméra éteinte ou non, sans dépendance). La
+- **Mode de la maison** (ticket n° 8) : `mode.js` (libellés, caméra arrêtée ou non, sans dépendance). La
   pastille de mode de la rangée de titre suit le `mode` du snapshot et l'événement `mode_changed` ;
   un tap ouvre une feuille de quatre choix (`PUT /api/mode` avec le jeton de session de la page, la
-  pastille ne change qu'à la confirmation du serveur). Une caméra éteinte dans le mode actuel n'ouvre ni
+  pastille ne change qu'à la confirmation du serveur). Une caméra arrêtée dans le mode actuel n'ouvre ni
   flux ni image fixe (« Arrêtée en mode Nuit »). Essai : `node crates/server/web/mode.test.mjs`. Le
   cache du service worker passe en `v4`.
 - Barre d'onglets en bas (style iOS), `safe-area-inset` respecté, thème clair ou sombre selon le
@@ -348,7 +348,7 @@ pas de framework, pas de nouvelle dépendance Rust.
   s'ouvrir et que personne n'y a touché, se recharge alors une fois ; sinon, la nouvelle version vient à la prochaine
   ouverture (sur ordinateur, tant que deux onglets d'Ostal restent ouverts, elle
   attend qu'un seul reste). Un appareil plein ou toujours sur un réseau très lent garde l'ancienne version. Essai : `node --test crates/server/web/sw.test.mjs`.
-- Hors périmètre : la **modification** du plan (elle reste dans l'application de bureau) et les automatisations.
+- Hors périmètre : la **modification** du plan (elle reste dans l'application de bureau) et les automatismes.
 
 ## Widgets et raccourcis
 

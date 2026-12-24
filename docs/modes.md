@@ -1,6 +1,6 @@
 # Modes de la maison
 
-[← Retour au README](../README.md) · [Automatisations](automatisations.md) · [Accès à distance](acces-distant.md)
+[← Retour au README](../README.md) · [Automatismes](automatisations.md) · [Accès à distance](acces-distant.md)
 
 Ticket n° 8. Un **mode global**, tenu par le serveur et le même pour tous les clients :
 **Présent**, **Absent**, **Nuit** ou **Vacances** (Présent au premier lancement). Il se choisit :
@@ -13,13 +13,13 @@ Ticket n° 8. Un **mode global**, tenu par le serveur et le même pour tous les 
 Chaque changement est enregistré (`mode.json`, voir [Données](donnees.md)), diffusé aux clients
 (`mode_changed`), inscrit au journal, et peut déclencher des règles. **Chaque changement dit d'où il
 vient** : raccourci iPhone (jeton de mode), app web, app de bureau, fenêtre du serveur,
-automatisation (avec le nom de la règle) ou autre (un client plus ancien, qui ne le dit pas). Le journal du serveur
+automatisme (avec le nom de la règle) ou autre (un client plus ancien, qui ne le dit pas). Le journal du serveur
 écrit « mode : Présent → Absent (raccourci iPhone) », celui de l'app de bureau « Mode : Absent
 (raccourci iPhone) » ; l'app web montre une notification brève (« Mode Absent · raccourci iPhone »)
 quand le changement vient d'ailleurs ; une règle « Quand le mode devient… » peut l'écrire dans sa
 notification avec `{source}`. Le widget Scriptable ne fait que lire : ses boutons lancent les
 raccourcis, qui comptent comme « raccourci iPhone ». Redemander le mode actuel ne
-fait rien (ni écriture, ni diffusion, ni déclenchement) : une automatisation « Arriver » qui part
+fait rien (ni écriture, ni diffusion, ni déclenchement) : une automatisation « Arriver » de l'iPhone qui part
 alors qu'on est déjà Présent est sans effet.
 
 ## Les caméras selon le mode
@@ -28,19 +28,19 @@ Chaque caméra a un **emplacement** (Intérieure ou Extérieure) et un **comport
 
 | Comportement | Effet |
 |---|---|
-| **Éteinte** | le serveur **refuse** le direct et l'image fixe (erreur 503 « caméra éteinte en mode … ») et **ferme** une lecture en cours dans les 2 s qui suivent le changement de mode |
-| **Diffusion** | on peut la regarder (direct et image fixe) |
-| **Surveillance** | se regarde comme en Diffusion, **et** le serveur l'analyse : personnes, animaux et véhicules deviennent des événements avec capture et clip (voir [Détection](detection.md)). Sans modèle installé : comme Diffusion |
+| **Arrêtée** | le serveur **refuse** le direct et l'image fixe (erreur 503 « caméra arrêtée en mode … ») et **ferme** une lecture en cours dans les 2 s qui suivent le changement de mode |
+| **En direct** | on peut la regarder (direct et image fixe) |
+| **Surveillance** | se regarde comme « En direct », **et** le serveur l'analyse : personnes, animaux et véhicules deviennent des événements avec capture et clip (voir [Détection](detection.md)). Sans modèle installé : comme « En direct » |
 
 Choisir l'emplacement **pré-remplit** le tableau, qui reste modifiable ligne par ligne :
 
 | Emplacement | Présent | Absent | Nuit | Vacances |
 |---|---|---|---|---|
-| Extérieure | Diffusion | Surveillance | Surveillance | Surveillance |
-| Intérieure | Éteinte | Surveillance | Éteinte | Surveillance |
+| Extérieure | En direct | Surveillance | Surveillance | Surveillance |
+| Intérieure | Arrêtée | Surveillance | Arrêtée | Surveillance |
 
 - **Une ligne par mode** (`HomeMode::effect()`) : les interfaces disent en une phrase ce que fait le
-  mode des caméras, avec les mots du lexique (« en direct » pour Diffusion, « arrêtée » pour Éteinte). Elle est **calculée** à partir de ce tableau (`CameraModes::for_placement`), donc
+  mode des caméras, avec les mêmes mots (dans le code et l'API : `diffusion` et `eteinte`). Elle est **calculée** à partir de ce tableau (`CameraModes::for_placement`), donc
   jamais en contradiction avec lui : Présent « Caméras intérieures arrêtées, extérieures en
   direct. » ; Absent et Vacances « Toutes les caméras en surveillance. » ; Nuit « Caméras
   intérieures arrêtées, extérieures en surveillance. ». C'est la ligne **par défaut** : une caméra
@@ -52,15 +52,15 @@ Choisir l'emplacement **pré-remplit** le tableau, qui reste modifiable ligne pa
 - **Où le régler** : fenêtre « Caméras… » de l'application du serveur (le seul endroit où les
   caméras se modifient : aucune route de l'API ne les écrit). Les clients, eux, voient
   l'emplacement et le tableau (`CameraView`, sans adresse ni mot de passe) et n'ouvrent rien pour une
-  caméra éteinte (« Éteinte en mode Nuit »).
+  caméra arrêtée (« Arrêtée en mode Nuit »).
 - **Caméras déjà enregistrées** : elles deviennent **Extérieures** (tableau extérieur : jamais
-  éteintes), donc rien ne change tant qu'on n'a pas choisi autre chose.
-- **Éteinte = aucune connexion** : le serveur ne se connecte plus du tout à la caméra, pas même pour
+  arrêtées), donc rien ne change tant qu'on n'a pas choisi autre chose.
+- **Arrêtée = aucune connexion** : le serveur ne se connecte plus du tout à la caméra, pas même pour
   vérifier qu'elle répond (le `DESCRIBE` d'une minute est sauté). Les clients affichent l'état neutre
-  « Éteinte » à la place de la dernière joignabilité connue ; elle est revérifiée dès que le mode la
+  « Arrêtée » au lieu de dire si elle répond ; elle est revérifiée dès que le mode la
   rallume. Le bouton « Tester » de la fenêtre du serveur, lui, reste possible (action manuelle).
 
-## Automatisations
+## Automatismes
 
 - **Alors** : « Changer le mode de la maison » (`Action::SetMode`) : par exemple *à 23:00, passer en
   Nuit*. Le même mode n'a aucun effet. Une règle « quand le mode devient X » qui change le mode doit

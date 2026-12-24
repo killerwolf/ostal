@@ -14,7 +14,7 @@ dans cette version.
 | `password_changed`, `user_created`, `user_disabled`, `user_enabled` | comptes, depuis la ligne de commande ou Ostal Server. `password_changed` dit aussi que tous les accès du compte sont coupés (raccourcis, widget, agents), sans une ligne pour chacun |
 | `mode_changed` | seulement quand le mode change vraiment ; `target` est le mode, `source` dit d'où il vient |
 | `device_command` | marche/arrêt d'une prise, volet ; `target` est le nom de l'équipement, `detail` la commande. Un agent d'IA écrit la sienne avec `source: "agent"` et son libellé |
-| `automation_changed`, `automation_tested` | automatisations |
+| `automation_changed`, `automation_tested` | automatismes |
 | `device_paired`, `device_removed` | appairage (le code n'est jamais écrit) et suppression d'un équipement |
 | `event_deleted` | un événement de caméra effacé ; `target` est le nom de la caméra |
 | `history_cleared` | l'historique d'un équipement effacé ; `target` est son nom |
@@ -26,11 +26,11 @@ dans cette version.
 | `agent_read`, `agent_occupation`, `agent_denied` | ce que fait un agent d'IA : ses lectures **regroupées** (une ligne par 10 minutes), ses lectures de la présence et du mode **une par une**, ses appels refusés. Jamais une valeur lue. Voir [Agents d'IA](agents-ia.md#le-journal-daudit-des-agents) |
 
 La source d'un changement de mode : `person` (une personne, dans une app), `shortcut` (un
-raccourci de l'iPhone), `automation` (une automatisation, son nom est dans `detail`) ou `automatic`
+raccourci de l'iPhone), `automation` (un automatisme, son nom est dans `detail`) ou `automatic`
 (la maison toute seule, par la règle de présence : le journal l'attribue à celui qui a dit partir
 ou rentrer) ; `agent` (un agent d'IA, son libellé est dans `detail`) ; une origine d'une version plus récente se lit `autre`.
 
-Les actions des automatisations (une règle qui allume une prise) ne sont pas écrites une à une :
+Les actions des automatismes (une règle qui allume une prise) ne sont pas écrites une à une :
 elles ont déjà leur historique.
 
 ## Où et combien de temps

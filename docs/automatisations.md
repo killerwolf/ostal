@@ -1,8 +1,8 @@
-# Automatisations
+# Automatismes
 
 [← Retour au README](../README.md)
 
-Onglet **« Automatisations »** (anciennement « Règles ») : à gauche, une liste de 420 px où chaque
+Onglet **« Automatismes »** (anciennement « Règles », puis « Automatisations ») : à gauche, une liste de 420 px où chaque
 règle s'écrit en phrase, avec son interrupteur et sa **dernière exécution** (« aujourd'hui 18:30 »).
 Une règle dont la dernière exécution a échoué le dit (icône, cause) et propose **Réessayer**, qui
 relance un essai. À droite, l'éditeur de la règle sélectionnée (**Quand**, **Seulement si**,
@@ -19,7 +19,7 @@ Dans l'app web, **Réglages › Automatismes** montre les mêmes règles en lect
 | **Si** (toutes les conditions) | plage horaire (elle peut passer minuit : 22:00 → 07:00) ; le mode de la maison est l'un des modes cochés (« Absent ou Vacances ») ; porte ouverte / fermée ; prise allumée / éteinte ; mesure au-dessus / en dessous d'une valeur |
 | **Alors** (dans l'ordre) | notification macOS ; allumer / éteindre / inverser une prise ou lampe ; ouvrir / fermer / arrêter un volet ou l'amener à N % d'ouverture ; appeler une URL (webhook) ; attendre N secondes ; changer le mode de la maison (voir [Modes](modes.md)) |
 
-**« ▶ Tester »** exécute les actions tout de suite, sans vérifier « Quand » ni « Si ».
+**« Essayer maintenant »** exécute les actions tout de suite, sans vérifier « Quand » ni « Si ».
 
 ## Exemples
 
@@ -46,13 +46,13 @@ Les textes des notifications et des webhooks acceptent :
 | Variable | Remplacée par |
 |---|---|
 | `{appareil}` | nom de l'appareil qui a déclenché la règle (de la caméra pour une détection) |
-| `{valeur}` | valeur ou état (« ouverte », « 26,40 °C », « allumée »…, le nom du mode pour « Quand le mode devient… », la classe pour une détection : « personne », « chat », « chien », « véhicule ») |
+| `{valeur}` | valeur ou état (« ouverte », « 26,40 °C », « allumée », « ne répond plus »…, le nom du mode pour « Quand le mode devient… », la classe pour une détection : « personne », « chat », « chien », « véhicule ») |
 | `{heure}` | heure du déclenchement (HH:MM) |
 | `{regle}` | nom de la règle |
 | `{description}` | pour une détection : la phrase qui décrit l'événement (voir [Descriptions](descriptions.md)) ; vide sans description |
 | `{niveau}` | pour une détection : `normal`, `suspect` ou `critique` ; vide sans description |
 | `{qui}` | pour une détection : les noms des personnes vues, séparés par des virgules (« Anna », « Hamdi, Inconnu ») ; « Inconnu » sans visage reconnu (voir [Reconnaissance des visages](reconnaissance-visages.md)) |
-| `{source}` | pour « Quand le mode devient… » : d'où vient le changement (« raccourci iPhone », « app web », « app de bureau », « fenêtre du serveur », « automatisation « Nuit à 23 h » », « autre ») ; vide sinon |
+| `{source}` | pour « Quand le mode devient… » : d'où vient le changement (« raccourci iPhone », « app web », « app de bureau », « fenêtre du serveur », « automatisme « Nuit à 23 h » », « autre ») ; vide sinon |
 
 Une règle dont le texte emploie `{description}` ou `{niveau}` **attend la description** de l'événement
 (à la fin du passage, ou dès la première description si « Décrire dès l'ouverture » est coché) avant de
@@ -121,11 +121,11 @@ service, chez tout le monde, et l'app dit que l'enregistrement a échoué. Il en
 - **Seuils** : une règle ne se déclenche qu'une fois tant que le seuil reste franchi ; elle
   se réarme quand la mesure repasse de l'autre côté. Un redémarrage ne la fait pas repartir si elle
   l'a déjà fait ; si le seuil a été franchi pendant l'arrêt, elle part à la première mesure reçue.
-  « Pendant N minutes » ne compte que le temps où l'appareil répond : injoignable, le décompte est
-  suspendu, puis reprend à son retour (une minute d'écoute au moins). Un redémarrage remet ce décompte
+  « Pendant N minutes » ne compte que le temps où l'appareil répond : s'il ne répond plus, le décompte
+  est suspendu, puis reprend à son retour (une minute d'écoute au moins). Un redémarrage remet ce décompte
   à zéro.
-- **Appareil injoignable** : le décompte continue pendant un redémarrage, et la règle ne prévient
-  qu'une fois par absence. Après un redémarrage, l'appareil doit rester injoignable encore 5 minutes
+- **Appareil qui ne répond plus** : le décompte continue pendant un redémarrage, et la règle ne prévient
+  qu'une fois par absence. Après un redémarrage, l'appareil doit rester sans réponse encore 5 minutes
   (moins si la règle demande moins) avant qu'elle parte : le réseau du Mac met parfois un moment à
   revenir. Les volets Somfy comptent aussi (compte refusé).
 - **À heure fixe** : une fois par jour, même si le serveur redémarre. Un horaire manqué de **10 minutes
@@ -152,7 +152,7 @@ service, chez tout le monde, et l'app dit que l'enregistrement a échoué. Il en
   actions n'attendent pas ; l'étape suivante (après « Attendre ») et la fin de la règle, si. En cas
   d'échec, le journal le dit et une notification « Appareil non commandé » (ou « Volet non commandé »)
   part. Jamais de second essai pour un ordre refusé par l'appareil, pour « Arrêter » un volet, ni pour
-  « Inverser » quand l'ordre est **peut-être** passé : inverser deux fois ne ferait rien. « Tester »
+  « Inverser » quand l'ordre est **peut-être** passé : inverser deux fois ne ferait rien. « Essayer maintenant »
   répond tout de suite, sans second essai.
 - **Le second essai ne défait rien.** Il est abandonné si la règle n'est plus voulue, si un ordre **plus
   récent** a été donné à l'appareil (dans l'app ou par une autre règle : le dernier ordre demandé gagne),
@@ -181,7 +181,7 @@ service, chez tout le monde, et l'app dit que l'enregistrement a échoué. Il en
   allumée ne change rien), sauf « Inverser », déjà fait. Si l'anti-rafale ou une condition retient ce
   nouveau déclenchement (souvent parce que la règle a elle-même allumé la lampe), rien n'est refait,
   seule l'attente repart ; cela vaut pour les portes, prises, détections, modes et horaires, pas pour
-  les seuils ni « injoignable ». Pendant qu'une action se fait, les déclenchements attendent leur tour :
+  les seuils ni « ne répond plus ». Pendant qu'une action se fait, les déclenchements attendent leur tour :
   tous (5 au plus) pour une règle sans « Attendre », seulement le dernier pour une règle avec.
 - **Redémarrage pendant « Attendre »** : la suite est gardée sur le disque et reprend. Une échéance
   passée depuis **15 minutes au plus** est faite tout de suite ; plus vieille, elle ne l'est pas (la
@@ -193,7 +193,7 @@ service, chez tout le monde, et l'app dit que l'enregistrement a échoué. Il en
   faite et le journal de la règle dit « arrêtée » et pourquoi. Les autres conditions ne sont pas revues :
   les actions de la règle elle-même les changent souvent (« si la lampe est éteinte : allumer, attendre
   5 min, éteindre »), et une plage horaire a été vérifiée au départ. Une règle qui change elle-même le
-  mode ne revoit pas sa condition « mode ». « Tester » ne regarde ni l'interrupteur ni le mode : seule
+  mode ne revoit pas sa condition « mode ». « Essayer maintenant » ne regarde ni l'interrupteur ni le mode : seule
   une règle supprimée ou modifiée l'arrête.
 
 ## Limites
@@ -204,7 +204,7 @@ service, chez tout le monde, et l'app dit que l'enregistrement a échoué. Il en
 - Les notifications partent vers les clients connectés au serveur et s'affichent dans leur
   interface, **et** vers les iPhone et iPad abonnés en web push, même app fermée (catégorie
   « Règles », voir [Notifications](notifications.md)). Un client de bureau fermé ne reçoit rien.
-- Le temps de veille du Mac compte dans « pendant N minutes » et « injoignable N minutes » : au réveil,
+- Le temps de veille du Mac compte dans « pendant N minutes » et « ne répond plus depuis N minutes » : au réveil,
   une telle règle peut partir un peu trop tôt.
 - Des passages qui se suivent sans arrêt prolongent « Attendre » sans limite.
 - Une règle modifiée pendant son attente est abandonnée : seul le journal le dit.

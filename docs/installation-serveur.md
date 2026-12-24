@@ -4,7 +4,7 @@
 
 Le **serveur** est un petit programme sans fenêtre qui tourne en permanence sur un Mac de votre
 réseau (un ancien Mac fait très bien l'affaire). Il parle à vos appareils Matter, exécute les
-automatisations et garde les données. Le **client** (l'application « Ostal »)
+automatismes et garde les données. Le **client** (l'application « Ostal »)
 s'y connecte, depuis ce Mac ou depuis un autre.
 
 Le plus simple : **l'application « Ostal Server »**. Elle se glisse dans Applications,
@@ -80,7 +80,7 @@ terminer).
 Le menu répond à « la maison va bien ? » : un titre (« La maison va bien. », « Une chose à
 regarder », « Le serveur est à l'arrêt »), une ligne par sujet (appareils, caméras et détection,
 accès à distance) et, seulement quand quelque chose ne va pas, une action (« Voir l'appareil
-injoignable… »). Viennent ensuite le sous-menu « Mode de la maison », les sous-menus « Ajouter »
+qui ne répond plus… »). Viennent ensuite le sous-menu « Mode de la maison », les sous-menus « Ajouter »
 et « Connecter » (« Un ordinateur… », « L'iPhone hors de la maison… »), puis « Ouvrir Ostal
 Server », « Réglages… » et « Quitter Ostal Server… ». Quitter demande confirmation : les automatismes
 s'arrêtent tant que l'application n'est pas rouverte.
@@ -88,7 +88,7 @@ s'arrêtent tant que l'application n'est pas rouverte.
 ### La fenêtre
 
 Six onglets : **Vue d'ensemble** (l'état, le mode, les tâches courantes), **Appareils**
-(injoignables, comment en ajouter un), **Caméras** (liste, détection, descriptions par IA),
+(ceux qui ne répondent plus, comment en ajouter un), **Caméras** (liste, détection, descriptions par IA),
 **Connexion** (connecter un ordinateur, l'iPhone à distance, les Raccourcis), **Activité** (qui a
 fait quoi ; `ostal-server audit` le lit aussi dans le Terminal) et **Réglages**
 (compte, lancement à l'ouverture de session, sauvegarde, journal). Le détail et les raisons sont

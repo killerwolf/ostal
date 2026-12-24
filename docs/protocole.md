@@ -186,7 +186,7 @@ l'état complet ou de `GET /api/version`). Arrivé après cette date, l'ordre es
   `detail` dit dans combien de temps réessayer) : 30 s à 1 minute, plus longtemps après « trop de demandes ».
 - Matter : l'ordre est envoyé dès son arrivée, puis la date n'est plus regardée. La pile Matter peut le répéter à l'appareil
   jusqu'à 45 s ; sans réponse après 30 s, la fin est inconnue (« non confirmé »), et l'appareil a pu obéir tard.
-- L'app de bureau, les automatisations et les anciens clients n'envoient **pas** de date limite : un de leurs ordres,
+- L'app de bureau, les automatismes et les anciens clients n'envoient **pas** de date limite : un de leurs ordres,
   bloqué en route, s'exécute dès qu'il arrive. Dans la file Somfy, il est abandonné après 60 s d'attente.
 
 **Signe de vie** : avec `?alive=1`, le serveur envoie aussi `{"type": "alive"}` (sans `seq`) toutes les 20 s, le premier
@@ -214,7 +214,7 @@ Ticket n° 8, voir [Modes](modes.md). Un mode global : `present`, `absent`, `nui
   `mode_changed` porte un champ facultatif `source`, par exemple
   `{"type": "mode_changed", "mode": "nuit", "source": {"kind": "rule", "name": "Nuit à 23 h"}}`.
   `kind` vaut `shortcut` (raccourci iPhone : jeton de mode), `web`, `desktop`, `server_app` (fenêtre
-  du serveur), `rule` (automatisation, avec `name`), `widget`, `presence`, `agent` (un agent d'IA, par le serveur MCP : aucun client ne peut se le donner, voir [Agents d'IA](agents-ia.md)) ou `other`. Un client l'annonce dans
+  du serveur), `rule` (automatisme, avec `name`), `widget`, `presence`, `agent` (un agent d'IA, par le serveur MCP : aucun client ne peut se le donner, voir [Agents d'IA](agents-ia.md)) ou `other`. Un client l'annonce dans
   `PUT /api/mode` (`"source": {"kind": "web"}`), mais le serveur ne garde que ce que le jeton
   permet : avec le jeton de mode, `shortcut` (ou `widget` s'il le dit) ; avec une session, `web` ou
   `desktop`, sinon `other` (un ancien client n'envoie rien). Une valeur inconnue se lit `other` ; un
@@ -246,7 +246,7 @@ Ticket n° 8, voir [Modes](modes.md). Un mode global : `present`, `absent`, `nui
   (`present`, `absent`, `nuit`, `vacances` → `eteinte` \| `diffusion` \| `surveillance`), tous deux
   optionnels (absents d'un serveur plus ancien : extérieure, jamais éteinte). Pour une caméra
   **éteinte** dans le mode actuel, `GET /api/cameras/{id}/snapshot` et le WebSocket du flux répondent
-  `503 unavailable` avec `detail` « caméra éteinte en mode … » (sans `retry_after_s`) ; une lecture
+  `503 unavailable` avec `detail` « caméra arrêtée en mode … » (sans `retry_after_s`) ; une lecture
   ouverte est coupée (`EndReason::Changed`) dans les 2 s qui suivent le changement de mode. Pas de
   nouveau code d'erreur : un client plus ancien le lit comme n'importe quel 503. **Éteinte = aucune
   connexion** : le serveur ne vérifie plus non plus la joignabilité de cette caméra (pas de `DESCRIBE`),

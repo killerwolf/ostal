@@ -62,7 +62,7 @@ automatiquement » pour l'autre.
 
 ## Les appareils Matter ne reviennent pas après une coupure du réseau
 
-**Ce qu'on voit.** Le réseau est revenu, mais les appareils restent injoignables.
+**Ce qu'on voit.** Le réseau est revenu, mais les appareils ne répondent toujours pas.
 
 **Pourquoi.** Cause très probable : un appareil a changé d'adresse pendant la coupure et Ostal Server
 essayait toujours l'ancienne.
