@@ -116,9 +116,10 @@ impl StoredUser {
 
 impl UsersFile {
     /// Un seul administrateur au plus : rien à revoir. Les suivants seront nommés exprès, la question
-    /// ne se posera plus. À appeler avant de changer un rôle ou d'ajouter un compte.
+    /// ne se posera plus. À appeler avant de changer un rôle ou d'ajouter un compte. Les comptes
+    /// désactivés comptent : réactivé, un ancien compte redeviendrait administrateur sans être choisi.
     fn settle_roles(&mut self) {
-        if self.users.iter().filter(|u| u.is_active_admin()).count() <= 1 {
+        if self.users.iter().filter(|u| !u.member).count() <= 1 {
             self.roles_reviewed = true;
         }
     }
@@ -1101,11 +1102,6 @@ mod tests {
         std::fs::write(dir.join(USERS_FILE), file.to_string()).unwrap();
     }
 
-    fn write_v220_again(dir: &Path) {
-        std::fs::remove_file(dir.join(USERS_FILE)).unwrap();
-        write_v220(dir);
-    }
-
     /// Deux personnes se retirent le rôle l'une à l'autre au même instant : une seule y arrive.
     #[test]
     fn simultaneous_demotions_leave_one_administrator() {
@@ -1159,8 +1155,7 @@ mod tests {
             "un seul administrateur actif"
         );
         set_role(&dir, "lea", Role::Admin).unwrap();
-        assert!(!roles_to_review(&dir).unwrap(), "nommée exprès");
-        write_v220_again(&dir);
+        // Tom, désactivé, n'a pas été choisi : la question reste, jusqu'à « J'ai choisi ».
         assert!(roles_to_review(&dir).unwrap());
         mark_roles_reviewed(&dir).unwrap();
         assert!(
@@ -1170,6 +1165,19 @@ mod tests {
         // Un compte ajouté ensuite ne repose pas la question.
         add_as(&dir, "ana", None, PW, Role::Admin).unwrap();
         assert!(!roles_to_review(&dir).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Un ancien compte désactivé n'a pas été choisi : le réactiver pose la question.
+    #[test]
+    fn an_old_disabled_administrator_is_still_to_review_when_reactivated() {
+        let dir = temp("roles-reactive");
+        write_v220(&dir);
+        set_active(&dir, "lea", false).unwrap();
+        assert!(!roles_to_review(&dir).unwrap(), "un seul actif");
+        add(&dir, "sam", None, PW).unwrap();
+        set_active(&dir, "tom", true).unwrap();
+        assert!(roles_to_review(&dir).unwrap());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
