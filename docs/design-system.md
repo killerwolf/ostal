@@ -1,9 +1,9 @@
 # Design system
 
 Ce document décrit le langage visuel du client Ostal, issu de la refonte du ticket n° 13.
-La source de vérité est **`design/tokens.json`** : le client egui la lit au build, et la future app
-web mobile (ticket n° 15) lira `design/tokens.css`, généré depuis ce JSON. On ne copie jamais une
-couleur ou une taille ailleurs.
+La source de vérité est **`design/tokens.json`** : le client egui la lit au build, et l'app web lit
+`design/tokens.css`, généré depuis ce JSON. On ne copie jamais une **couleur** ailleurs. Les
+**tailles**, elles, ne sont pas partagées : voir « La web app consomme `design/tokens.css` ».
 
 ## Principes
 
@@ -87,9 +87,9 @@ ou `dark`.
 
 ## Les composants
 
-Dans le client : `crates/theme/src/lib.rs`. Ils sont décrits ici par leurs tokens ; la web
-app les redessinera elle-même avec les mêmes variables, il n'y a pas de feuille de style de
-composants.
+Dans le client : `crates/theme/src/lib.rs`. Ils sont décrits ici par leurs tokens ; l'app web
+les dessine elle-même (`crates/server/web/app.css`) avec les mêmes couleurs, il n'y a pas de feuille
+de style de composants commune.
 
 - **Carte de pièce** (`maison::show_list`, `radius.group`) : la Liste de Maison, comme l'app web.
   Une carte par pièce, en grille de 3 colonnes au plus, chacune d'au moins 300 px
@@ -175,3 +175,22 @@ fichier déclare des variables CSS sur `:root`, avec ces préfixes :
 
 La web app les utilise telles quelles (`background: var(--color-surface)`) ; on ne modifie jamais
 une valeur à la main de ce côté.
+
+**Ce qui est partagé, et ce qui ne l'est pas.** L'app web prend dans les tokens les couleurs,
+l'échelle de température, `tile.on_tint_alpha`, les graisses et les rayons `card`, `group` et `sheet`. Elle a ses
+**propres tailles**, en tête d'`app.css` : ses textes suivent les styles d'iOS et le réglage « Taille
+du texte » du téléphone (`--fs-*`, `--lh-*`, jamais des px fixes comme `font.size.*`), et ses cibles
+tactiles font 44 px (`--web-*`, `--h-*`). Changer `font.size`, `size` ou `space` dans `tokens.json`
+ne change donc que l'app de bureau et Ostal Server. C'est voulu : une souris et un doigt n'ont pas
+les mêmes besoins.
+
+**Règles propres à l'app web** :
+
+- Une feuille se ferme par **« OK »** en haut à droite. « Fermer » est l'ordre d'un volet, rien d'autre.
+- **Ce qui alerte n'est jamais coupé.** Quand la place manque, c'est le nom (d'un capteur, d'une
+  caméra) qui se termine par « … » ; « Ne répond plus », « Critique », « Pile faible » restent entiers.
+  Le niveau d'un événement s'écrit donc avant sa date.
+- **On ne devine pas.** Un volet qui n'a jamais dit sa position se lit « Position inconnue », avec
+  deux boutons (ouvrir, fermer) ; une caméra n'est « En direct » qu'avec une image à l'écran.
+- La courbe d'un thermomètre a la couleur de ce capteur sur la page Températures.
+- Chaque mode dit, avant qu'on le choisisse, quand il sert et ce qu'il fait aux caméras.
