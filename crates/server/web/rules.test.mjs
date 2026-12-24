@@ -64,11 +64,42 @@ test("un échec se dit en une phrase simple, jamais avec le texte technique du s
     ["échec : webhook: réponse HTTP 500", "l'adresse web a refusé (code 500)"],
     ["échec : webhook: adresse invalide (http:// ou https:// attendu, sans espace)", "l'adresse web n'est pas valable"],
     ["échec : os error 35", "une action a échoué"],
+    // Le second essai (`retry_orders`, `Job::give_up`) : la cause est entre parenthèses.
+    ["échec : Volet : fermer (appareil non connecté pour l'instant, même au second essai)", `${volet} ne répond plus`],
+    ["Lampe : allumer (au second essai) ; échec : Volet : ouvrir à 20 % (pas de réponse à la commande, même au second essai)", `${volet} n'a pas répondu`],
+    ["échec : Volet : fermer (commande refusée par l'appareil (statut 0x81), même au second essai)", `${volet} a refusé l'ordre`],
+    ["échec : Volet : fermer (appareil non connecté pour l'instant, pas de nouvel essai : il n'est pas revenu à temps)", `${volet} ne répond plus`],
+    ["échec : Volet : fermer (tlv 0x15, pas de nouvel essai : la maison a changé de mode)", `l'ordre à ${volet} a échoué`],
+    ["échec : Volet (salon) : fermer (appareil non connecté pour l'instant, même au second essai)", "«\u00a0Volet (salon)\u00a0» ne répond plus"],
+    // Un volet Somfy (`extension_cover`, extensions/somfy.rs).
+    ["échec : Volet : fermer : Somfy ne répond pas, pas de nouvel essai : un ordre plus récent a été donné", "Somfy n'a pas répondu"],
+    ["échec : Volet : fermer : Somfy refuse l'ordre pour ce volet, même au second essai", `Somfy a refusé l'ordre à ${volet}`],
+    ["échec : Volet : fermer : Somfy reçoit trop de demandes, même au second essai", "Somfy a reçu trop de demandes"],
+    ["échec : Volet : arrêter : ce volet Somfy (RTS) ne sait qu'ouvrir et fermer", `${volet} ne peut pas faire cela`],
+    ["échec : Volet : fermer : ordre abandonné, remplacé ou extension arrêtée", `l'ordre à ${volet} n'est pas parti`],
+    ["échec : Volet : fermer : pas de réponse de l'extension à temps", "Somfy n'a pas répondu"],
+    ["échec : mode Absent non changé : pas de réponse à temps", "la maison n'est pas passée en mode Absent"],
+    ["échec : action inconnue de ce serveur", "le serveur ne connaît pas une de ses actions"],
+    ["attente 60 s ; suite abandonnée : Ostal Server s'est arrêté pendant ses dernières actions", "le Mac ou Ostal Server s'est arrêté avant la fin"],
+    ["attente 60 s (prolongée) ; suite abandonnée : le Mac ou Ostal Server était arrêté, et l'heure est passée depuis 42 min", "le Mac ou Ostal Server s'est arrêté avant la fin"],
     ["refusé : une règle déclenchée par un visage ne peut pas changer le mode de la maison", "un automatisme déclenché par un visage n'a pas le droit de faire cela"],
     // Le nom d'un appareil n'est pas une cause.
     ["échec : Lampe en attente : allumer: tlv 0x15", "l'ordre à «\u00a0Lampe en attente\u00a0» a échoué"],
   ]) assert.equal(why(detail), text, detail);
   assert.equal(runOutcome({ ok: true, detail: "arrêtée : xyz 0x12" }).why, "la suite n'était plus voulue");
+});
+
+test("une règle manquée, relancée ou refaite au second essai (automation/runs.rs)", () => {
+  const out = (ok, detail) => { const { outcome, why } = runOutcome({ ok, detail }); return [outcome, why]; };
+  assert.deepEqual(out(false, "pas exécutée à 07:05 : le Mac ou Ostal Server était arrêté"), ["missed", "le Mac ou Ostal Server était arrêté à cette heure-là"]);
+  assert.deepEqual(out(false, "ignorée : la règle est encore occupée par ses exécutions d'avant"), ["missed", "il n'avait pas fini ses exécutions d'avant"]);
+  assert.deepEqual(out(true, "Lampe : allumer ; relancée pendant l'attente : le minuteur repart de zéro"), ["restarted", ""]);
+  assert.deepEqual(out(true, "remplacée par un déclenchement plus récent"), ["restarted", ""]);
+  assert.deepEqual(out(true, "horaire de 07:05 rattrapé ; Volet : fermer (au second essai) ; Lampe : inverser (déjà fait) ; Prise : éteindre (déjà dans cet état)"), ["ok", ""]);
+  assert.deepEqual(out(true, "aucune action"), ["ok", ""]);
+  const row = (ok, detail) => { const r = ruleRow(rule(onOpen), [{ rule_id: "1", at: 0, ok, detail }], house); return [r.last.replace(/^.*?\d\d:\d\d, /, ""), r.lastTone]; };
+  assert.deepEqual(row(false, "pas exécutée à 07:05 : le Mac ou Ostal Server était arrêté"), ["manquée : le Mac ou Ostal Server était arrêté à cette heure-là", "error"]);
+  assert.deepEqual(row(true, "relancée pendant l'attente : le minuteur repart de zéro"), ["remplacée par un départ plus récent", ""]);
 });
 
 test("la dernière exécution est la plus récente de cette règle", () => {

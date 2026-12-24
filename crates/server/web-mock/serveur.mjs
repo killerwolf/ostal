@@ -42,7 +42,7 @@ export const SCENARIOS = {
   "commande-sans-reponse": "Une commande est acceptée, puis l'appareil ne répond pas (une seconde après) : la fin est inconnue.",
   "commande-figee": "Une commande ne reçoit jamais de réponse (réseau figé) ; le reste marche.",
   "demandes-trois": "Trois demandes courtes d'un agent d'IA (la première, la dernière et celle du milieu).",
-  demandes: "Deux demandes d'un agent d'IA attendent l'accord d'une personne (la première, longue, avec 11 automatisations).",
+  demandes: "Deux demandes d'un agent d'IA attendent l'accord d'une personne (la première, longue, avec 11 automatismes).",
   meteo: "L'extension Météo a un relevé : « À l'extérieur » 8,4 °C, et sa courbe horaire sur 7 jours.",
   "sans-evenement": "Aucun événement de détection.",
   visages: "La reconnaissance des visages est active : trois comptes (Hamdi et Anna ont donné leur accord, Léa non), trois groupes à nommer dont un ignoré, des événements avec des visages ; nommer, fusionner, corriger et « Oublier mon visage » marchent en mémoire.",

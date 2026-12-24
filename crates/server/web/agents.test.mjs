@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { GUARD_MS, createGuard, decisionError, expiryText, isMissingRoute, refreshDelay, remainingText, requestCards, rulesText, titleOf } from "./agents.js";
+import { GUARD_MS, createGuard, decisionError, expiryText, isMissingRoute, ofAgent, refreshDelay, remainingText, requestCards, rulesText, titleOf } from "./agents.js";
 
 const ID = "0123456789abcdef0123456789abcdef";
 const card = (extra = {}) => ({ id: ID, agent: "Claude Code", text: "Mettre la maison en mode Vacances.", details: ["Le mode Vacances dit que la maison est vide."], rules: [], created: 100, expires: 400, ...extra });
@@ -101,9 +101,11 @@ test("le texte venu du serveur est ramené à du texte court, jamais interprét�
   assert.equal(anonymous.agent, "Un agent d'IA");
   assert.equal(titleOf(anonymous), "Un agent d'IA demande");
   assert.equal(titleOf({ agent: "Claude Code" }), "Claude Code demande");
+  assert.equal(ofAgent(anonymous), "d'un agent d'IA");
+  assert.equal(ofAgent({ agent: "Claude Code" }), "de Claude Code");
 });
 
-test("les automatisations qui partiraient", () => {
+test("les automatismes qui partiraient", () => {
   assert.equal(rulesText([]), "");
   assert.equal(rulesText(["Nuit"]), "Elle ferait partir l'automatisme « Nuit ».");
   assert.equal(rulesText(["A", "B"]), "Elle ferait partir 2 automatismes : « A », « B ».");

@@ -443,11 +443,11 @@ function patchRequests() {
     row.dataset.request = c.id;
     const approve = make("button", "primary", "Autoriser");
     approve.type = "button";
-    approve.setAttribute("aria-label", `Autoriser la demande de ${c.agent}`);
+    approve.setAttribute("aria-label", `Autoriser la demande ${agents.ofAgent(c)}`);
     approve.addEventListener("click", () => decideRequest(c.id, "approve"));
     const refuse = make("button", "btn", "Refuser");
     refuse.type = "button";
-    refuse.setAttribute("aria-label", `Refuser la demande de ${c.agent}`);
+    refuse.setAttribute("aria-label", `Refuser la demande ${agents.ofAgent(c)}`);
     refuse.addEventListener("click", () => decideRequest(c.id, "refuse"));
     row.append(approve, refuse);
     section.appendChild(row);
@@ -2288,7 +2288,7 @@ async function recheck(dev) {
     await api.request("POST", `/api/devices/${dev.id}/retry`);
     if (checks.get(dev.id) === mine) checks.set(dev.id, { ...mine, phase: "trying" }); // le prochain état annoncé est le résultat
   } catch (error) {
-    checks.delete(dev.id);
+    if (checks.get(dev.id) === mine) checks.delete(dev.id); // jamais une vérification plus récente
     if (error.code !== "unauthorized") toast(reasonOf(error, "Vérification non lancée."), { error: true });
     if (sheetId === dev.id) renderSheet(false);
   }

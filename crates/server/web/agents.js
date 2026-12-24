@@ -3,7 +3,7 @@
 // françaises, sans DOM, pour l'essayer à la main : node --test crates/server/web/agents.test.mjs
 //
 // Le serveur ne rend que du texte qu'il a fabriqué lui-même (phrase de l'action, motifs, noms
-// d'automatisations nettoyés) et le libellé de l'agent. Rien de tout cela n'est une consigne : l'app
+// d'automatismes nettoyés) et le libellé de l'agent. Rien de tout cela n'est une consigne : l'app
 // l'affiche en texte brut (`textContent`), jamais en HTML.
 
 /** Une personne ne voit que ses propres demandes ; un serveur plus ancien n'a pas la route. */
@@ -11,6 +11,7 @@ export const isMissingRoute = (error) => error?.status === 404 || error?.status 
 
 /** Au plus ce qu'on montre : un texte venu du serveur ne déborde jamais de la carte. */
 const TEXT_MAX = 300;
+const UNKNOWN_AGENT = "Un agent d'IA";
 const LIST_MAX = 8;
 
 /** Un texte coupé finit par « … » : on sait qu'il en manque. */
@@ -46,7 +47,7 @@ export function requestCards(response, now = Date.now() / 1000) {
     .map((r) => ({ r, details: strings(r.details), rules: strings(r.rules) }))
     .map(({ r, details, rules }) => ({
       id: r.id,
-      agent: text(r.agent) || "Un agent d'IA",
+      agent: text(r.agent) || UNKNOWN_AGENT,
       text: text(r.text),
       details: [...details.slice(0, LIST_MAX).map(text), ...(details.length > LIST_MAX ? [`et ${others(details.length - LIST_MAX)}`] : [])],
       rules: rules.slice(0, LIST_MAX).map(text),
@@ -59,6 +60,9 @@ export function requestCards(response, now = Date.now() / 1000) {
 
 /** Le titre de la carte : « Claude Code demande ». */
 export const titleOf = (card) => `${card.agent} demande`;
+
+/** « de Claude Code », ou « d'un agent d'IA » quand il n'a pas de nom. */
+export const ofAgent = (card) => (card.agent === UNKNOWN_AGENT ? "d'un agent d'IA" : `de ${card.agent}`);
 
 /** « Elle ferait partir 2 automatismes : A, B. » (rien quand il n'y en a pas). `count` : leur vrai nombre. */
 export function rulesText(rules, count = rules.length) {

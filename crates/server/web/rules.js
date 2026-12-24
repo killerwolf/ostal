@@ -107,9 +107,11 @@ const CAUSES = [
   [/pas de réponse à la commande/, (who) => `${who} n'a pas répondu`],
   [/refusée par l'appareil/, (who) => `${who} a refusé l'ordre`],
   [/appareil inconnu|n'est plus dans l'extension/, () => "un de ses appareils n'existe plus"],
-  [/ne se commande pas|n'est pas un volet/, (who) => `${who} ne peut pas faire cela`],
+  [/ne se commande pas|n'est pas un volet|ne sait qu'ouvrir et fermer/, (who) => `${who} ne peut pas faire cela`],
   [/Somfy refuse l'identifiant/, () => "Somfy refuse l'identifiant ou le mot de passe"],
   [/extension Somfy est éteinte/, () => "l'extension Somfy est éteinte ou sans mot de passe"],
+  [/Somfy refuse l'ordre|Somfy vient de refuser/, (who) => `Somfy a refusé l'ordre à ${who}`],
+  [/trop de demandes/, () => "Somfy a reçu trop de demandes"],
   [/Somfy ne répond pas|réponse inattendue de Somfy|pas de réponse de l'extension/, () => "Somfy n'a pas répondu"],
   [/ordres en attente|en attente|ordre abandonné/, (who) => `l'ordre à ${who} n'est pas parti`],
   [/action inconnue/, () => "le serveur ne connaît pas une de ses actions"],
@@ -121,33 +123,42 @@ const STOPS = [
   [/changé de mode/, "la maison a changé de mode"],
 ];
 
-/** « Volet : ouvrir à 20 %: appareil non connecté… » → « Volet » ne répond plus. */
+/** « Volet : fermer (appareil non connecté…, même au second essai) » → « Volet » ne répond plus. La cause suit l'ordre
+ *  après « : » (échec tout de suite) ou entre parenthèses (second essai raté ou abandonné : sa raison n'est pas la panne). */
 function failureText(text) {
   if (text.startsWith("webhook")) {
     const code = /HTTP (\d{3})/.exec(text)?.[1];
     if (code) return `l'adresse web a refusé (code ${code})`;
     return text.includes("adresse invalide") ? "l'adresse web n'est pas valable" : "l'adresse web n'a pas répondu";
   }
-  const m = /^(.+?) : (?:allumer|éteindre|inverser|ouvrir à \d+ %|ouvrir|fermer|arrêter)(?: ?: (.*))?$/.exec(text);
+  const mode = /^mode (\S+) non changé/.exec(text);
+  if (mode) return `la maison n'est pas passée en mode ${mode[1]}`;
+  const m = /^(.+?) : (?:allumer|éteindre|inverser|ouvrir à \d+ %|ouvrir|fermer|arrêter)(?:(?: ?: | \()(.*))?$/.exec(text);
   // Un appareil sans nom connu du serveur est écrit par son numéro : il n'est pas montré.
   const who = m && !/^[0-9A-F]{16}$/.test(m[1]) ? quoted(m[1]) : "un appareil";
-  const cause = m ? m[2] ?? "" : text; // jamais cherchée dans le nom de l'appareil
+  const cause = (m ? m[2] ?? "" : text).split(", pas de nouvel essai")[0]; // jamais cherchée dans le nom de l'appareil
   const known = CAUSES.find(([re]) => re.test(cause));
   if (known) return known[1](who);
   return m ? `l'ordre à ${who} a échoué` : "une action a échoué";
 }
 
 /** Le compte rendu d'une exécution : `outcome` « ok », « stopped » (arrêté après une attente : le serveur le note
- *  « réussi », la suite n'a pourtant pas eu lieu) ou « failed », et la raison en mots simples (`""` si tout a réussi). */
+ *  « réussi », la suite n'a pourtant pas eu lieu), « restarted » (un départ plus récent l'a remplacé : c'est lui qui fera
+ *  la suite), « missed » (jamais parti) ou « failed », et la raison en mots simples (`""` si tout a réussi). */
 export function runOutcome(run) {
   const bad = new Set();
-  let stopped = false;
+  let missed = false;
+  let stopped = null;
   for (const p of String(run.detail ?? "").split(" ; ")) {
     if (p.startsWith("échec : ")) bad.add(failureText(p.slice(8)));
     else if (p.startsWith("refusé : ")) bad.add("un automatisme déclenché par un visage n'a pas le droit de faire cela");
-    else if (p.startsWith("arrêtée : ")) { stopped = true; bad.add(STOPS.find(([re]) => re.test(p))?.[1] ?? "la suite n'était plus voulue"); }
+    else if (p.startsWith("arrêtée : ")) { stopped = "stopped"; bad.add(STOPS.find(([re]) => re.test(p))?.[1] ?? "la suite n'était plus voulue"); }
+    else if (p.startsWith("suite abandonnée : ")) bad.add("le Mac ou Ostal Server s'est arrêté avant la fin");
+    else if (p.startsWith("pas exécutée à ")) { missed = true; bad.add("le Mac ou Ostal Server était arrêté à cette heure-là"); }
+    else if (p.startsWith("ignorée : ")) { missed = true; bad.add("il n'avait pas fini ses exécutions d'avant"); }
+    else if (p.startsWith("relancée pendant l'attente") || p === "remplacée par un déclenchement plus récent") stopped = "restarted";
   }
-  return { outcome: !run.ok ? "failed" : stopped ? "stopped" : "ok", why: [...bad].join(", ") };
+  return { outcome: missed ? "missed" : !run.ok ? "failed" : stopped ?? "ok", why: [...bad].join(", ") };
 }
 
 /** La dernière exécution connue d'une règle (`runs` : les plus récentes en dernier) ; `null` : aucune. */
@@ -236,9 +247,9 @@ export function ruleRow(rule, runs, house, now = Date.now()) {
   let lastTone = "";
   if (run) {
     const { outcome, why } = runOutcome(run);
-    const word = { ok: "réussie", stopped: "arrêtée en route", failed: "échouée" }[outcome];
+    const word = { ok: "réussie", stopped: "arrêtée en route", restarted: "remplacée par un départ plus récent", missed: "manquée", failed: "échouée" }[outcome];
     last = `Dernière exécution : ${whenText(run.at, now)}, ${word}${why ? ` : ${why}` : ""}`;
-    lastTone = outcome === "failed" ? "error" : outcome === "stopped" ? "warn" : "";
+    lastTone = { failed: "error", missed: "error", stopped: "warn" }[outcome] ?? "";
   }
   return {
     id: rule.id, name: rule.name, active: Boolean(rule.enabled), sentence: capital(ruleSentence(rule, namesOf(house.devices, house.cameras))),

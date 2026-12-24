@@ -391,7 +391,8 @@ export const unreachableSince = (d, now = Date.now()) => sinceWhen(d.last_seen, 
  * `a_retry_does_not_hide_an_outage`) : « connecting » n'apprend rien. « slow » : pas de résultat à temps.
  */
 export function nextCheck(check, state, now = Date.now()) {
-  if (!check || check.phase === "failed" || check.phase === "back") return check;
+  if (!check || check.phase === "failed") return check;
+  if (check.phase === "back") return state === "unreachable" ? null : check; // de nouveau muet : « répond de nouveau » serait faux
   if (state === "online") return { phase: "back", at: now };
   if (state !== "unreachable" || check.phase === "asked") return check;
   return { phase: "failed", at: now };
