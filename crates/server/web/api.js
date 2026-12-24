@@ -123,10 +123,13 @@ const forbiddenListeners = new Set();
 export const onForbidden = (fn) => forbiddenListeners.add(fn);
 
 /** Ce compte est-il administrateur ? (`GET /api/me`.) Un serveur d'avant les droits n'a pas la route : tout y est
- *  permis. Sans réponse, `known` reste vrai : c'est le serveur qui décide de toute façon. */
-export async function loadAdmin(known, get = (path) => request("GET", path)) {
+ *  permis. Sans réponse, un second essai peu après, puis `known` reste vrai : c'est le serveur qui décide de toute façon. */
+export async function loadAdmin(known, get = (path) => request("GET", path), retry = () => new Promise((done) => setTimeout(done, 5000))) {
   try { return (await get("/api/me")).admin !== false; }
-  catch (error) { return error?.status === 404 ? true : known; }
+  catch (error) {
+    if (error?.status === 404) return true;
+    return retry ? retry().then(() => loadAdmin(known, get, null)) : known;
+  }
 }
 
 /** Le délai d'une requête (réponse lue en entier) : sur un réseau figé, `fetch` attendrait des minutes.

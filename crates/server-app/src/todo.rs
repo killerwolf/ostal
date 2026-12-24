@@ -252,7 +252,7 @@ pub fn list(i: &Input<'_>) -> Vec<Todo> {
         out.push(open(
             Kind::Finish,
             "Choisir qui est administrateur".into(),
-            "Tous les comptes peuvent encore exporter les clés de la maison.",
+            "Plusieurs comptes peuvent encore exporter les clés de la maison.",
             Dest::page(Page::Accounts),
             "Voir les comptes…",
         ));

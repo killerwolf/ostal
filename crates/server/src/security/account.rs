@@ -115,6 +115,14 @@ impl StoredUser {
 }
 
 impl UsersFile {
+    /// Un seul administrateur au plus : rien à revoir. Les suivants seront nommés exprès, la question
+    /// ne se posera plus. À appeler avant de changer un rôle ou d'ajouter un compte.
+    fn settle_roles(&mut self) {
+        if self.users.iter().filter(|u| u.is_active_admin()).count() <= 1 {
+            self.roles_reviewed = true;
+        }
+    }
+
     /// Ce compte est-il le seul administrateur actif ? Sans lui, plus personne n'aurait tous les droits.
     fn is_last_admin(&self, i: usize) -> bool {
         self.users[i].is_active_admin()
@@ -479,9 +487,7 @@ pub fn add_as(
             bail!("l'identifiant « {username} » est déjà pris");
         }
         let first = !file.users.iter().any(StoredUser::is_active_admin);
-        if file.users.is_empty() {
-            file.roles_reviewed = true;
-        }
+        file.settle_roles();
         let user = StoredUser {
             id: new_id(),
             username: username.to_string(),
@@ -536,6 +542,7 @@ pub fn set_role(dir: &Path, key: &str, role: Role) -> Result<User> {
             if member && file.is_last_admin(i) {
                 bail!("c'est le dernier administrateur actif : nommez-en un autre d'abord");
             }
+            file.settle_roles();
             file.users[i].member = member;
             write_users(dir, &file)?;
         }
@@ -545,7 +552,7 @@ pub fn set_role(dir: &Path, key: &str, role: Role) -> Result<User> {
 
 /// Faut-il montrer sur le Mac qui est administrateur ? Oui après la mise à jour qui apporte les
 /// droits, s'il y a plusieurs comptes : tous y restent administrateurs, pour n'enfermer personne
-/// dehors. Oui de nouveau si une version d'avant les droits a réécrit le fichier : elle efface les
+/// dehors. Non si le deuxième administrateur a été nommé exprès. Oui de nouveau si une version d'avant les droits a réécrit le fichier : elle efface les
 /// rôles, et tout le monde redevient administrateur.
 pub fn roles_to_review(dir: &Path) -> Result<bool> {
     let file = read_users(dir)?;
@@ -686,12 +693,14 @@ pub struct AccountStore {
 
 impl AccountStore {
     pub fn open(dir: &Path) -> Result<Self> {
+        // L'empreinte d'abord : une écriture pendant la lecture fera relire, jamais garder l'ancien.
+        let stamp = stamp_of(&users_path(dir));
         let file = read_users(dir)?;
         Ok(Self {
             dir: dir.to_path_buf(),
             cache: Mutex::new(Cache {
                 users: file.users,
-                stamp: stamp_of(&users_path(dir)),
+                stamp,
             }),
         })
     }
@@ -703,7 +712,8 @@ impl AccountStore {
             match read_users(&self.dir) {
                 Ok(file) => {
                     cache.users = file.users;
-                    cache.stamp = stamp_of(&users_path(&self.dir));
+                    // Celle d'avant la lecture (voir `open`).
+                    cache.stamp = stamp;
                 }
                 // Fichier illisible : on garde les comptes connus plutôt que d'ouvrir ou de
                 // fermer l'accès au hasard.
@@ -1091,6 +1101,40 @@ mod tests {
         std::fs::write(dir.join(USERS_FILE), file.to_string()).unwrap();
     }
 
+    fn write_v220_again(dir: &Path) {
+        std::fs::remove_file(dir.join(USERS_FILE)).unwrap();
+        write_v220(dir);
+    }
+
+    /// Deux personnes se retirent le rôle l'une à l'autre au même instant : une seule y arrive.
+    #[test]
+    fn simultaneous_demotions_leave_one_administrator() {
+        let dir = temp("roles-ensemble");
+        add(&dir, "a", None, PW).unwrap();
+        add_as(&dir, "b", None, PW, Role::Admin).unwrap();
+        let store = AccountStore::open(&dir).unwrap();
+        for _ in 0..20 {
+            let done = std::thread::scope(|s| {
+                let run = |who: &'static str| {
+                    let dir = &dir;
+                    s.spawn(move || set_role(dir, who, Role::Member).is_ok())
+                };
+                let (a, b) = (run("a"), run("b"));
+                while !(a.is_finished() && b.is_finished()) {
+                    store.users();
+                }
+                [a.join().unwrap(), b.join().unwrap()]
+            });
+            assert_eq!(done.iter().filter(|ok| **ok).count(), 1);
+            // Le serveur voit le même rôle que le fichier, sans attendre une autre écriture.
+            let roles = |users: Vec<User>| users.iter().map(|u| u.role).collect::<Vec<_>>();
+            assert_eq!(roles(store.users()), roles(list(&dir).unwrap()));
+            set_role(&dir, "a", Role::Admin).unwrap();
+            set_role(&dir, "b", Role::Admin).unwrap();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn after_the_update_everybody_stays_an_administrator_until_someone_chooses() {
         let dir = temp("roles-220");
@@ -1115,6 +1159,8 @@ mod tests {
             "un seul administrateur actif"
         );
         set_role(&dir, "lea", Role::Admin).unwrap();
+        assert!(!roles_to_review(&dir).unwrap(), "nommée exprès");
+        write_v220_again(&dir);
         assert!(roles_to_review(&dir).unwrap());
         mark_roles_reviewed(&dir).unwrap();
         assert!(

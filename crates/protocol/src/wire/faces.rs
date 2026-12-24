@@ -17,7 +17,7 @@ pub const FACES_THUMB_PATH: &str = "/api/faces/thumb/{id}";
 pub const FACES_CONTACTS_PATH: &str = "/api/faces/contacts";
 /// `PUT` (nom, case « Compter comme gens de la maison ») et `DELETE` (oubli complet) d'un contact.
 pub const FACES_CONTACT_PATH: &str = "/api/faces/contacts/{id}";
-/// `DELETE` : oublier le visage d'un compte désactivé ou disparu (droit « commandes »).
+/// `DELETE` : oublier le visage d'un compte désactivé ou disparu (administrateurs).
 pub const FACES_ACCOUNT_PATH: &str = "/api/faces/accounts/{id}";
 
 /// Où en est la reconnaissance. L'interrupteur général est en lecture seule : il se règle dans

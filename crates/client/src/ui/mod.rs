@@ -202,6 +202,9 @@ struct Toast {
     until: Instant,
 }
 
+/// Le temps d'attente avant de redemander des droits qui n'ont pas pu être lus.
+const RIGHTS_RETRY: Duration = Duration::from_secs(5);
+
 /// Pourquoi un élément est grisé pour un membre.
 const ADMIN_ONLY: &str = "Réservé aux administrateurs de la maison";
 
@@ -309,6 +312,8 @@ pub struct MatterApp {
     /// Ce compte est administrateur (`GET /api/me`, relu à chaque liaison et après un refus) ; `true`
     /// tant qu'on ne sait pas, comme avec un serveur d'avant les droits. Le serveur décide toujours.
     admin: bool,
+    /// Les droits n'ont pas pu être lus : quand les redemander.
+    rights_retry: Option<Instant>,
     /// Adresse configurée (fichier de connexion), lue au lancement : la barre du haut l'affiche
     /// même si le serveur n'a jamais répondu.
     saved_address: Option<String>,
@@ -413,6 +418,7 @@ impl MatterApp {
             server: None,
             account: None,
             admin: true,
+            rights_retry: None,
             draft_server: None,
             test_after_save: None,
             notifier: notify::system_notifier(),
@@ -1648,8 +1654,8 @@ impl MatterApp {
                 Ok(me) => self.set_admin(me.admin),
                 // Un serveur d'avant les droits n'a pas la route : tout y est permis.
                 Err(e) if e.api_code() == Some(ErrorCode::NotFound) => self.set_admin(true),
-                // Coupure : on garde ce qu'on savait, relu à la prochaine liaison.
-                Err(_) => {}
+                // Coupure : on garde ce qu'on savait, relu dans un instant.
+                Err(_) => self.rights_retry = Some(Instant::now() + RIGHTS_RETRY),
             }
             return;
         }
@@ -3391,8 +3397,12 @@ impl MatterApp {
         self.maintain_requests(ctx, now);
     }
 
-    /// Relit qui est à la maison : à la connexion, toutes les minutes, et dès que le mode change.
+    /// Relit qui est à la maison (et les droits qu'une coupure a empêché de lire) : à la connexion, toutes les minutes, et dès que le mode change.
     fn maintain_people(&mut self, now: Instant) {
+        if self.connected() && self.rights_retry.is_some_and(|at| now >= at) {
+            self.rights_retry = None;
+            self.ask_rights();
+        }
         const EVERY: Duration = Duration::from_secs(60);
         if !self.connected() || self.people_pending || self.people_unsupported {
             return;

@@ -213,13 +213,26 @@ fn faces_end_to_end_with_the_fake_engine() {
         assert_eq!(status["my_signatures"], 1);
         assert_eq!(status["unknown_groups"], 0);
 
+        // Sans le droit, on ne met un nom sur aucun visage, pas même le sien.
+        let event_path = format!("/api/events/{}/faces/0/assign", ev.id);
+        rig.hub.rights().deny(Capability::ManageFaces);
+        let r = client
+            .send_json("POST", &event_path, &token, &json!({"person": me}))
+            .await;
+        assert_eq!(r.status, 403, "{}", r.text());
+        // « Ce n'est pas moi » marche même sans le droit : le passage porte mon nom.
         // Corriger depuis l'événement : « Ce n'est pas moi » (le serveur apprend : la signature quitte ma
         // fiche et retourne aux inconnus, avec sa caméra), puis « C'est moi ».
-        let event_path = format!("/api/events/{}/faces/0/assign", ev.id);
         let r = client
             .send_json("POST", &event_path, &token, &json!({"person": null}))
             .await;
         assert_eq!(r.status, 202, "{}", r.text());
+        // Il ne porte plus mon nom : ce n'est plus à moi de le corriger.
+        let r = client
+            .send_json("POST", &event_path, &token, &json!({"person": null}))
+            .await;
+        assert_eq!(r.status, 403, "{}", r.text());
+        rig.hub.rights().allow_all();
         let one = client
             .get(&format!("/api/events/{}", ev.id), &token)
             .await

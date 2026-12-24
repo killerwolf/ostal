@@ -114,7 +114,7 @@ async fn decide(
             )),
             DecideError::NotAllowed => ApiErr(ApiError::with_detail(
                 ErrorCode::Forbidden,
-                "ce compte n'a pas le droit de faire cela",
+                super::routes::refusal(Capability::UseAgents),
             )),
         })?;
     let action = if approve {

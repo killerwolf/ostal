@@ -46,6 +46,7 @@ export const SCENARIOS = {
   meteo: "L'extension Météo a un relevé : « À l'extérieur » 8,4 °C, et sa courbe horaire sur 7 jours.",
   "sans-evenement": "Aucun événement de détection.",
   visages: "La reconnaissance des visages est active : trois comptes (Hamdi et Anna ont donné leur accord, Léa non), trois groupes à nommer dont un ignoré, des événements avec des visages ; nommer, fusionner, corriger et « Oublier mon visage » marchent en mémoire.",
+  membre: "Le compte est membre : comme « visages », sans la page Visages ni « Effacer », et l'interrupteur commun des notifications est grisé.",
   "visages-eteints": "La reconnaissance des visages est éteinte sur le Mac.",
   energie: "L'extension Électricité (Linky) a 400 jours de relevés et la courbe de la veille : section « Électricité » de Maison, page Consommation (avec la température dehors par jour et le mode de la maison : une semaine de vacances il y a 9 à 15 jours).",
   "energie-jeton-refuse": "Électricité : le jeton Conso API est refusé ; les relevés d'avant restent montrés.",
@@ -223,7 +224,7 @@ function seedFaces(now, scenario) {
   const hex = (n) => n.toString(16).padStart(16, "0");
   const sigs = (from, count) => Array.from({ length: count }, (_, i) => hex(from + i));
   return {
-    on: scenario === "visages",
+    on: scenario !== "visages-eteints",
     accounts: [
       { person: "u1", display_name: "Hamdi", consent: true },
       { person: "u2", display_name: "Anna", consent: true },
@@ -246,7 +247,7 @@ function seedEvents(now, scenario) {
     const start = parisClock(now * 1000, daysAgo, h, mi);
     return { id, camera_id: camId(cam), camera_name: name, classes, score: 0.9, start, end: start + 24, has_clip: false, clip_s: 0, in_progress: false, ...(niveau != null ? { niveau } : {}), ...(description ? { description } : {}) };
   };
-  const faces = scenario === "visages" ? { e1: [{ person: "u1", score: 0.71 }], e4: [{ person: null, score: 0.21 }], e5: [{ person: "u2", score: 0.58 }, { person: null, score: 0.12 }], e8: [{ person: "u1", score: 0.66 }, { person: null, score: 0.14 }] } : {};
+  const faces = scenario === "visages" || scenario === "membre" ? { e1: [{ person: "u1", score: 0.71 }], e4: [{ person: null, score: 0.21 }], e5: [{ person: "u2", score: 0.58 }, { person: null, score: 0.12 }], e8: [{ person: "u1", score: 0.66 }, { person: null, score: 0.14 }] } : {};
   const withFaces = (e) => (faces[e.id.slice(0, 2)] ? { ...e, faces: faces[e.id.slice(0, 2)] } : e);
   return [
     ev("e1-garage-personne", 2, "Garage", ["personne"], 0, 14, 5, 1, "Une personne s'approche de la porte du garage."),
@@ -363,7 +364,7 @@ function seedState(scenario, nowMs = Date.now()) {
     mode: "present",
     events,
     rules: seedRules(now, scenario),
-    faces: scenario === "visages" || scenario === "visages-eteints" ? seedFaces(now, scenario) : null,
+    faces: ["visages", "membre", "visages-eteints"].includes(scenario) ? seedFaces(now, scenario) : null,
     presence: [{ name: "Hamdi", me: true, state: "home" }, { name: "Léa", me: false, state: "away", since: parisClock(nowMs, 0, 17, 20) }],
     phones: { linked: true, box_link: "ok", mine: null, free: ["iPhone de Hamdi", "Pixel 8", "Téléphone inconnu"] },
     weather: scenario === "meteo"
@@ -892,6 +893,7 @@ export function start({ port = 0, scenario = "normal", quiet = true, web = WEB }
       if (method === "PUT") { sub.categories = { ...sub.categories, ...(body?.categories ?? {}) }; const { endpoint, ...vue } = sub; return sendJson(res, 200, vue); }
       if (method === "DELETE") { S.pushSubs = S.pushSubs.filter((p) => p.id !== sub.id); return sendJson(res, 204); }
     }
+    if (method === "GET" && pathname === "/api/me") return sendJson(res, 200, { name: "Hamdi", admin: S.scenario !== "membre" });
     if (method === "GET" && pathname === "/api/me/installations") return sendJson(res, 200, { connections: S.connections });
     if (method === "DELETE" && (m = /^\/api\/me\/installations\/([\w-]+)$/.exec(pathname))) {
       if (!S.connections.some((c) => c.id === m[1])) return apiError(res, 404, "not_found");

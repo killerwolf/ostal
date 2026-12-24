@@ -92,7 +92,7 @@ Caméras, Événements et Plan (lot 3).
   indicateur. Un changement de mode venu d'ailleurs est une notification brève (« Mode Absent · raccourci
   iPhone »).
 - **Membre ou administrateur** ([droits](comptes-droits.md)) : un membre ne voit ni la page Visages, ni « Effacer » sur un
-  événement, ni la correction d'un visage ; l'interrupteur commun des notifications est grisé, et Réglages le dit.
+  événement, ni la correction d'un visage (sauf « Ce n'est pas moi » sur un passage à son nom) ; l'interrupteur commun des notifications est grisé, et Réglages le dit.
 - **Réglages** (« ⋯ ») : une feuille en liste groupée, deux groupes sans titre : Notifications, Automatismes, Mon téléphone
   (absent sans box reliée), Raccourcis et widget, Extensions ; puis le compte (« Hamdi · 2 connexions ») et
   **Se déconnecter** (alerte de confirmation) ; une seule phrase en pied : « Agents IA et journal : dans Ostal Server,

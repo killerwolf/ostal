@@ -3,7 +3,7 @@
 //! - un administrateur n'est refusé sur aucune route de la table ; un membre l'est sur toutes celles
 //!   qui ne sont pas de tous les jours, et rien ne change dans la maison ;
 //! - quand on retire une capacité (le crochet de test `Rights::deny`), toutes les routes qui la
-//!   demandent répondent 403 `forbidden`, avant d'avoir lu le corps ou cherché l'équipement, et
+//!   demandent répondent 403 `forbidden`, avant d'avoir agi ou cherché l'équipement, et
 //!   aucune autre n'est refusée ;
 //! - un inventaire des `.route(` du code source oblige à classer toute nouvelle route : soit
 //!   elle est dans la table (donc testée), soit elle est déclarée sans effet sur la maison.
@@ -367,24 +367,25 @@ const ALSO_VIEW: &str = "/api/agents";
 /// Les chemins de la table, tels que le code source les écrit (les constantes du protocole y
 /// gardent leur nom).
 fn gated_routes_in_source_form() -> BTreeSet<String> {
-    gated()
-        .iter()
-        .map(|g| match g.route {
-            "/api/push" => "wire::PUSH_PATH".to_string(),
-            "/api/events/{id}" => "wire::EVENT_PATH".to_string(),
-            "/api/events/{id}/faces/{slot}/assign" => "wire::FACES_EVENT_ASSIGN_PATH".to_string(),
-            "/api/faces/contacts" => "wire::FACES_CONTACTS_PATH".to_string(),
-            "/api/faces/contacts/{id}" => "wire::FACES_CONTACT_PATH".to_string(),
-            "/api/faces/accounts/{id}" => "wire::FACES_ACCOUNT_PATH".to_string(),
-            other => other.to_string(),
-        })
-        .collect()
+    gated().iter().map(|g| source_form(g.route)).collect()
 }
 
-/// Tous les `.route(` du code de `src/net`, hors modules de test.
-fn routes_in_source() -> BTreeSet<String> {
+fn source_form(route: &str) -> String {
+    match route {
+        "/api/push" => "wire::PUSH_PATH".to_string(),
+        "/api/events/{id}" => "wire::EVENT_PATH".to_string(),
+        "/api/events/{id}/faces/{slot}/assign" => "wire::FACES_EVENT_ASSIGN_PATH".to_string(),
+        "/api/faces/contacts" => "wire::FACES_CONTACTS_PATH".to_string(),
+        "/api/faces/contacts/{id}" => "wire::FACES_CONTACT_PATH".to_string(),
+        "/api/faces/accounts/{id}" => "wire::FACES_ACCOUNT_PATH".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Tous les `.route(` du code de `src/net`, hors modules de test : le chemin, et le texte de l'appel.
+fn route_calls() -> Vec<(String, String)> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/net");
-    let mut found = BTreeSet::new();
+    let mut found = Vec::new();
     // Les sous-dossiers aussi (`net/mcp/`).
     let mut files = Vec::new();
     let mut folders = vec![dir];
@@ -402,14 +403,100 @@ fn routes_in_source() -> BTreeSet<String> {
         let code = text.split("#[cfg(test)]").next().unwrap();
         for part in code.split(".route(").skip(1) {
             let expr = part.split(',').next().unwrap().trim();
-            found.insert(expr.trim_matches('"').to_string());
+            found.push((expr.trim_matches('"').to_string(), part.to_string()));
         }
     }
+    found
+}
+
+fn routes_in_source() -> BTreeSet<String> {
+    let mut found: BTreeSet<String> = route_calls().into_iter().map(|(path, _)| path).collect();
     // Les routes de lecture seule d'un module qui expose aussi une écriture portent la même
     // expression : l'ensemble les confond, c'est voulu (la table teste chaque méthode).
     found.remove("wire::EVENTS_PATH");
     found.insert("wire::EVENTS_PATH".to_string());
     found
+}
+
+/// Les écritures permises à toute personne connectée (ou refusées à toutes), méthode par méthode : une
+/// écriture ajoutée sur un chemin déjà connu doit être rangée ici ou dans la table.
+const EXEMPT_WRITES: &[&str] = &[
+    "ANY /mcp",
+    "DELETE /api/agents/{id}",
+    "DELETE /api/me/faces",
+    "DELETE /api/me/installations/{id}",
+    "DELETE /api/tokens/mode",
+    "DELETE /api/tokens/read",
+    "DELETE /api/tokens/{id}",
+    "DELETE wire::PUSH_SUBSCRIPTION_PATH",
+    "POST /api/agent-requests/{id}/approve",
+    "POST /api/agent-requests/{id}/refuse",
+    "POST /api/extensions/somfy/refresh",
+    "POST /api/faces/settings",
+    "POST /api/login",
+    "POST /api/logout",
+    "POST /api/me/faces/consent",
+    "POST /api/tokens/mode/shortcuts",
+    "POST /api/tokens/read/widget",
+    "POST protocol::presence::PHONES_REFRESH_PATH",
+    "POST wire::PUSH_SUBSCRIPTIONS_PATH",
+    "POST wire::PUSH_TEST_PATH",
+    "PUT /api/extensions/{id}",
+    "PUT /api/faces/settings",
+    "PUT protocol::presence::PHONE_PATH",
+    "PUT wire::PUSH_SUBSCRIPTION_PATH",
+];
+
+/// Les méthodes d'écriture d'un appel `.route(…)`, lues dans son texte (jusqu'à sa parenthèse).
+fn writes_of(call: &str) -> Vec<&'static str> {
+    let mut depth = 1;
+    let end = call.char_indices().find(|(_, c)| {
+        depth += match c {
+            '(' => 1,
+            ')' => -1,
+            _ => 0,
+        };
+        depth == 0
+    });
+    let call = &call[..end.map_or(call.len(), |(i, _)| i)];
+    [
+        ("post(", "POST"),
+        ("put(", "PUT"),
+        ("delete(", "DELETE"),
+        ("patch(", "PATCH"),
+        ("any(", "ANY"),
+    ]
+    .into_iter()
+    .filter(|(word, _)| {
+        call.match_indices(word)
+            .any(|(i, _)| !call[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+    })
+    .map(|(_, method)| method)
+    .collect()
+}
+
+#[test]
+fn every_write_method_is_either_gated_or_declared_harmless() {
+    let known: BTreeSet<String> = gated()
+        .iter()
+        .filter(|g| g.method != "GET")
+        .map(|g| format!("{} {}", g.method, source_form(g.route)))
+        .chain(EXEMPT_WRITES.iter().map(|w| w.to_string()))
+        .collect();
+    let mut found = BTreeSet::new();
+    for (path, call) in route_calls() {
+        for method in writes_of(&call) {
+            found.insert(format!("{method} {path}"));
+        }
+    }
+    let (new, gone): (Vec<_>, Vec<_>) = (
+        found.difference(&known).collect(),
+        known.difference(&found).collect(),
+    );
+    assert!(
+        new.is_empty() && gone.is_empty(),
+        "écritures non rangées : {new:?} ; rangées mais absentes : {gone:?}"
+    );
 }
 
 #[test]

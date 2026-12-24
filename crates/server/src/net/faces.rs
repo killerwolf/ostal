@@ -6,21 +6,21 @@
 //! | `GET /api/faces/status` | `FacesStatusView` : moteur, interrupteur (**lecture seule**), seuils |
 //! | `PUT /api/faces/settings` | **refusé à tous** (403) : l'interrupteur se règle dans Ostal Server, sur le Mac |
 //! | `GET /api/faces/groups` | `FaceGroupsResponse` : groupes d'inconnus, personnes, comptes qui ont accepté |
-//! | `POST /api/faces/groups/{id}/assign {person}` | « C'est… » : tout le groupe passe à ce compte (droit « commandes ») |
-//! | `POST /api/faces/groups/{a}/merge {b}` | réunit deux groupes (droit « commandes ») |
-//! | `POST /api/faces/groups/{id}/ignore {ignored}` | « Ne pas me le proposer » (droit « commandes ») |
-//! | `POST /api/faces/{signature}/assign {person}` | corrige une vignette ; `person: null` la renvoie aux inconnus (droit « commandes ») |
-//! | `POST /api/events/{id}/faces/{rang}/assign {person}` | corrige le visage d'un événement (« C'est… », « Ce n'est pas lui ») : la signature d'où il vient change de fiche (droit « commandes ») |
+//! | `POST /api/faces/groups/{id}/assign {person}` | « C'est… » : tout le groupe passe à ce compte (administrateurs) |
+//! | `POST /api/faces/groups/{a}/merge {b}` | réunit deux groupes (administrateurs) |
+//! | `POST /api/faces/groups/{id}/ignore {ignored}` | « Ne pas me le proposer » (administrateurs) |
+//! | `POST /api/faces/{signature}/assign {person}` | corrige une vignette ; `person: null` la renvoie aux inconnus (administrateurs) |
+//! | `POST /api/events/{id}/faces/{rang}/assign {person}` | corrige le visage d'un événement (« C'est… », « Ce n'est pas lui ») : la signature d'où il vient change de fiche (administrateurs) |
 //! | `GET /api/faces/thumb/{id}` | la vignette, `image/jpeg` (même contrôle d'accès que les captures d'événement) |
-//! | `POST /api/faces/contacts {display_name, agreed, child, counts_as_house}` | ajoute un contact sans compte ; `agreed` doit être vrai (« La personne a donné son accord ») et le compte de la session l'atteste (droit « commandes ») |
-//! | `PUT /api/faces/contacts/{id} {display_name?, counts_as_house?}` | renomme, ou change la case « Compter comme gens de la maison » (droit « commandes ») |
-//! | `DELETE /api/faces/contacts/{id}` | oubli complet du contact : visage, fichiers, accord, fiche et nom des passages (droit « commandes ») |
-//! | `DELETE /api/faces/accounts/{id}` | oublie le visage d'un compte **désactivé ou disparu** (refusé pour un compte actif : il s'oublie seul) (droit « commandes ») |
+//! | `POST /api/faces/contacts {display_name, agreed, child, counts_as_house}` | ajoute un contact sans compte ; `agreed` doit être vrai (« La personne a donné son accord ») et le compte de la session l'atteste (administrateurs) |
+//! | `PUT /api/faces/contacts/{id} {display_name?, counts_as_house?}` | renomme, ou change la case « Compter comme gens de la maison » (administrateurs) |
+//! | `DELETE /api/faces/contacts/{id}` | oubli complet du contact : visage, fichiers, accord, fiche et nom des passages (administrateurs) |
+//! | `DELETE /api/faces/accounts/{id}` | oublie le visage d'un compte **désactivé ou disparu** (refusé pour un compte actif : il s'oublie seul) (administrateurs) |
 //! | `POST /api/me/faces/consent {consent}` | accepte (ou retire, ce qui efface aussi son visage) : **son** compte seulement |
 //! | `DELETE /api/me/faces` | « Oublier mon visage » : **son** compte seulement, toujours possible |
 //!
-//! Le droit demandé pour nommer et corriger est `ControlDevices`, qui couvre déjà « les événements
-//! des caméras » (il n'y a pas de droit « caméras » à part). Chacun peut toujours effacer **son**
+//! Le droit demandé pour nommer et corriger est `ManageFaces`, réservé aux administrateurs. Chacun peut
+//! toujours dire « Ce n'est pas moi » sur un événement à son nom, et effacer **son**
 //! visage, allumée ou non, avec ou sans moteur. Les identifiants sont vérifiés avant de toucher au
 //! disque. Aucune signature ne sort jamais : seulement des identifiants de vignette.
 
@@ -255,7 +255,19 @@ async fn assign_event_face(
     Path((id, slot)): Path<(String, usize)>,
     ApiJson(request): ApiJson<FaceAssignRequest>,
 ) -> Result<Response, ApiErr> {
-    require(&state, &session.user_id, Capability::ManageFaces)?;
+    // « Ce n'est pas moi » reste permis à chacun : retirer son propre nom, sans en mettre un autre.
+    let not_me = request.person.is_none()
+        && wire::is_event_id(&id)
+        && state
+            .hub
+            .detection()
+            .store()
+            .get(&id)
+            .and_then(|e| e.faces.get(slot).and_then(|f| f.person.clone()))
+            .is_some_and(|p| p == session.user_id);
+    if !not_me {
+        require(&state, &session.user_id, Capability::ManageFaces)?;
+    }
     if !wire::is_event_id(&id) {
         return Err(bad("identifiant d'événement invalide").into());
     }

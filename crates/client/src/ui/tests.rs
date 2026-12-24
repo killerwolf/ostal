@@ -3339,6 +3339,15 @@ fn a_member_sees_the_rules_and_the_plan_without_changing_them() {
     };
     assert!(f.app.admin, "tant qu'on ne sait pas");
     f.app.open_add();
+    // Une première lecture ratée : redemandée peu après.
+    let id = pending_of(&f, |p| matches!(p, Pending::Me)).unwrap();
+    f.send(Event::Reply {
+        id,
+        result: Err(NetError::Timeout),
+    });
+    f.app.pump_network();
+    f.app
+        .maintain_people(Instant::now() + Duration::from_secs(6));
     me(&mut f, r#"{"name":"Sam","admin":false}"#);
     assert!(!f.app.admin && !f.app.add_open && f.app.rules.locked && f.app.faces_view.locked);
     f.app.plan.start_editing();

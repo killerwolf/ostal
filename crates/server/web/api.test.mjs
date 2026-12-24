@@ -39,4 +39,6 @@ const fails = (status) => async () => { throw Object.assign(new Error("x"), { st
 assert.equal(await loadAdmin(true, async () => ({ name: "Sam", admin: false })), false);
 assert.equal(await loadAdmin(false, async () => ({ name: "Sam", admin: true })), true);
 assert.equal(await loadAdmin(false, fails(404)), true);
-for (const known of [true, false]) assert.equal(await loadAdmin(known, fails(0)), known);
+for (const known of [true, false]) assert.equal(await loadAdmin(known, fails(0), async () => {}), known);
+let asked = 0;
+assert.equal(await loadAdmin(true, async () => { if (!asked++) throw new Error("coupure"); return { admin: false }; }, async () => {}), false);

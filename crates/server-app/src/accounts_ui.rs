@@ -326,7 +326,12 @@ impl AccountsUi {
         if self.review {
             widgets::card(ui, |ui| {
                 ui.label(RichText::new("Qui est administrateur ?").strong());
-                ui.label("Chaque compte a maintenant un rôle. Pour n'enfermer personne dehors, tous les comptes sont restés administrateurs : chacun peut encore exporter les clés de la maison. Ouvrez un compte pour en faire un membre.");
+                let admins = self
+                    .users
+                    .iter()
+                    .filter(|u| u.active && u.role == Role::Admin)
+                    .count();
+                ui.label(format!("{admins} comptes sont administrateurs : chacun peut exporter les clés de la maison. La mise à jour n'a enlevé ce droit à personne. Ouvrez un compte pour en faire un membre."));
                 ui.add_space(6.0);
                 reviewed = ui
                     .add_enabled(!busy, egui::Button::new("J'ai choisi"))

@@ -48,7 +48,7 @@ n'a choisi, rien n'est restreint.**
 | `Pair` | non | appairer, retirer un appareil | retirer oblige à réappairer |
 | `ExportImport` | non | sauvegarde | elle contient les clés de la maison ; l'import remplace tout |
 | `EraseRecords` | non | effacer un historique, un événement de caméra | ce qui s'est passé ne doit pas pouvoir être caché |
-| `ManageFaces` | non | nommer, corriger, oublier les visages et les contacts | donnée biométrique d'autrui |
+| `ManageFaces` | non | nommer, corriger, oublier les visages et les contacts | donnée biométrique d'autrui ; chacun peut toujours dire « Ce n'est pas moi » sur un passage à son nom |
 | `UseAgents` | non | créer un agent d'IA ; ses jetons marchent | un jeton qui dure et lit toute la maison |
 | `ManageAccounts`, `ReadJournal`, `ManageExtensions` | non | comptes, journal d'audit, extensions | aucune route : tout se fait dans Ostal Server, sur le Mac |
 
@@ -73,4 +73,4 @@ n'a choisi, rien n'est restreint.**
 | `/api/version`, `/api/login`, `/app…` | sans compte |
 
 `crates/server/tests/rights.rs` tient cette table à jour : une route ajoutée sans y être rangée fait échouer
-les tests, et chacune est essayée avec un vrai compte membre et un vrai compte administrateur.
+les tests, et chaque route protégée est essayée avec un vrai compte membre et un vrai compte administrateur.
