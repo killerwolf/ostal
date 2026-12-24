@@ -94,6 +94,11 @@ fn free_bridged_id(taken: &mut HashSet<u64>) -> u64 {
     }
 }
 
+/// Le nom d'un nœud qui n'en a annoncé aucun à l'appairage.
+fn unnamed_node(node_id: u64) -> String {
+    format!("Nœud {node_id:016X}")
+}
+
 /// Le nom à garder après une relecture : celui qu'on avait, si l'appareil n'a donné cette fois que son
 /// produit (son nom peut n'avoir pas répondu).
 fn better_name(old: &str, new: String, product: Option<&str>, unnamed: &str) -> String {
@@ -914,7 +919,7 @@ async fn pair(
                         .name
                         .clone()
                         .filter(|n| !n.is_empty())
-                        .unwrap_or_else(|| format!("Nœud {node_id:016X}"));
+                        .unwrap_or_else(|| unnamed_node(node_id));
                     let stored = StoredNode {
                         node_id,
                         name: name.clone(),

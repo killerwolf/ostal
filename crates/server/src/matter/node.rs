@@ -1078,8 +1078,10 @@ async fn missing_names(src: &impl Attributes, node: &StoredNode) -> Vec<(u16, Na
 
 /// Complète un nœud avec les noms qu'il donne enfin ; rien de connu n'est effacé.
 fn fill_names(n: &mut StoredNode, names: Names) {
-    let first_product = names.product.clone().filter(|_| n.product.is_none());
-    if let Some(name) = names.label.or(first_product) {
+    // Le nom connu est peut-être celui que l'appareil a choisi (NodeLabel), muet cette fois : le produit ne
+    // remplace qu'un nom inventé par Ostal.
+    let nameless = n.name.is_empty() || n.name == super::unnamed_node(n.node_id);
+    if let Some(name) = names.label.or(names.product.clone().filter(|_| nameless)) {
         n.name = name;
     }
     n.product = names.product.or(n.product.take());
@@ -1827,15 +1829,24 @@ mod tests {
         assert_eq!(named[0].1.label.as_deref(), Some("Volet salon"));
         // Pour le nœud lui-même aussi, sans effacer ce qu'on savait.
         let mut stored = StoredNode {
-            name: "Nom d'annonce".into(),
+            node_id: 0x10,
+            name: super::super::unnamed_node(0x10),
             vendor: Some("Marque".into()),
             ..Default::default()
         };
-        let late = Names {
+        let late = || Names {
             product: Some("Capteur".into()),
             ..Default::default()
         };
-        fill_names(&mut stored, late);
+        // Un nom annoncé reste, même si le produit arrive après lui.
+        let mut labelled = StoredNode {
+            name: "Sonde du salon".into(),
+            ..stored.clone()
+        };
+        fill_names(&mut labelled, late());
+        assert_eq!(labelled.name, "Sonde du salon");
+        assert_eq!(labelled.product.as_deref(), Some("Capteur"));
+        fill_names(&mut stored, late());
         assert_eq!(stored.name, "Capteur");
         assert_eq!(stored.product.as_deref(), Some("Capteur"));
         assert_eq!(stored.vendor.as_deref(), Some("Marque"));
