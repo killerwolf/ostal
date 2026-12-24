@@ -15,17 +15,25 @@ adresses IP, identifiants de vos appareils et de votre fabric, chemins contenant
 
 ## Préparer l'environnement
 
-- macOS et [Rust](https://rustup.rs) (stable, 1.89 ou plus), outils en ligne de commande
+- macOS et [Rust](https://rustup.rs) (stable, 1.95 ou plus), outils en ligne de commande
   de Xcode (`xcode-select --install`) pour construire le `.app` et l'icône, et Python 3
   pour la mise en page du DMG.
 - Pas besoin d'appareil Matter pour la plupart des modifications : le **mode démo** simule
   thermomètres, porte, prise et automatisations.
 
-Le dépôt est un workspace Cargo de trois crates : `crates/protocol` (types partagés),
-`crates/server` (Matter, règles, historique ; binaire `ostal-server`, sans fenêtre) et
-`crates/client` (interface egui ; binaire `ostal`, branché sur le serveur).
-`scripts/bundle.sh --dmg` fabrique le DMG du client, `scripts/package-server.sh` l'archive du
-serveur (`scripts/server/` : `install.sh`, `uninstall.sh`, gabarit launchd) ; les scripts
+Le dépôt est un workspace Cargo de six crates :
+
+| Dossier | Rôle |
+|---|---|
+| `crates/server` | le serveur (Matter, caméras, règles, historique, API ; binaire `ostal-server`, sans fenêtre) et l'app web, dans `crates/server/web` |
+| `crates/server-app` | « Ostal Server », le même serveur en application de barre de menus |
+| `crates/client` | « Ostal », l'application de bureau (egui ; binaire `ostal`), branchée sur le serveur |
+| `crates/protocol` | les types partagés entre le serveur et ses clients |
+| `crates/theme` | les couleurs et petits composants egui, tirés de `design/tokens.json` |
+| `crates/video` | le décodage H.264 des caméras (VideoToolbox) |
+
+`scripts/bundle.sh --dmg` fabrique le DMG du client, `scripts/bundle-server-app.sh --dmg` celui
+d'Ostal Server, `scripts/package-server.sh` l'archive du serveur en ligne de commande (`scripts/server/` : `install.sh`, `uninstall.sh`, gabarit launchd) ; les scripts
 d'installation s'essaient avec `--a-blanc` ou `--prefixe` (voir `scripts/test-server-package.sh`).
 
 ```bash
@@ -41,18 +49,22 @@ l'interface ; `--plan`, `--rules` et `--device <nom>` ouvrent directement un ong
 
 ## Avant de proposer une modification
 
-Ces trois commandes doivent passer sans erreur ni avertissement :
+Ces quatre commandes doivent passer sans erreur ni avertissement :
+
+```bash
+cargo fmt --check
+```
+
+```bash
+cargo clippy --workspace --all-targets -- -D warnings
+```
 
 ```bash
 cargo test --workspace
 ```
 
 ```bash
-cargo clippy --workspace --all-targets
-```
-
-```bash
-cargo build --release
+node --test $(git ls-files | grep -E '\.test\.m?js$')   # l'app web ; Node suffit, rien à installer
 ```
 
 Puis vérifiez votre modification à l'écran en mode démo et, si elle touche au protocole,
@@ -67,13 +79,14 @@ avec de vrais appareils.
   le backend tokio, les écritures disque par des threads ou tâches dédiés, et chaque attente
   réseau est bornée par un délai.
 - **Tests** : toute logique pure (conversions, décodage, règles, plan, historique) a ses tests
-  unitaires ; un comportement visible en mode démo passe par le test de bout en bout de
-  `src/ui/mod.rs`.
+  unitaires, à côté du code. L'API du serveur s'essaie dans `crates/server/tests/`, la connexion du
+  client contre un vrai serveur de démonstration dans `crates/client/tests/`, l'écran du client sans
+  fenêtre dans `crates/client/src/ui/tests.rs`, l'app web dans les `*.test.mjs` à côté de ses modules.
 - **Données personnelles** : jamais de vraies données dans le dépôt, y compris dans les tests
   (identifiants d'appareils, adresses, codes) ; utilisez des valeurs inventées. Les données de
   l'application vivent dans le dossier de données local, ignoré par Git.
 - **`vendor/matc`** : modifiez-le le moins possible, repérez chaque changement par un
-  commentaire `[ostal]` et documentez-le dans
+  commentaire `[matter-home-desktop]` (l'ancien nom du projet, gardé comme repère) et documentez-le dans
   [docs/architecture.md](docs/architecture.md).
 - **Captures d'écran** : uniquement en mode démo, rangées dans `docs/screenshots/`.
 

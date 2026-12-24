@@ -31,8 +31,9 @@ Un compagnon Node.js (matter.js) était prévu en repli ; il n'a pas été néce
 
 ### Modifications de `vendor/matc`
 
-Branchée par `[patch.crates-io]` dans `Cargo.toml`, chaque modification est repérée par
-`[ostal]` dans le code :
+La copie est branchée par `[patch.crates-io]` dans `Cargo.toml`. Chaque modification est repérée dans le
+code par `[matter-home-desktop]`, l'ancien nom du projet : `grep -rn "\[matter-home-desktop\]" vendor/matc`
+les donne toutes. Le repère garde ce nom, pour ne pas toucher à la copie sans raison.
 
 | Fichier | Modification | Pourquoi |
 |---|---|---|
@@ -45,7 +46,7 @@ Branchée par `[patch.crates-io]` dans `Cargo.toml`, chaque modification est rep
 ```
 ┌──────────── client (egui) ────────────┐   HTTPS + WebSocket    ┌──────── serveur (tokio) ────────────┐
 │ thread UI   ui/*   affiche, commande  │  (protocole.md)        │ net/      API, WebSocket, jetons    │
-│ matter-ws   net/ws.rs  état + events  │ ◀────────────────────▶ │ hub.rs    état complet, diffusion   │
+│ matter-ws   net/ws.rs  état + events  │ ◀────────────────────▶ │ hub/      état complet, diffusion   │
 │ matter-http ×4  net/backend.rs  API   │                        │ matter/   1 tâche par nœud (CASE)   │
 └───────────────────────────────────────┘                        │ automation.rs  moteur de règles     │
                                                                  │ history_store.rs  historique        │
@@ -137,65 +138,53 @@ commandes (`Command::SetCover`, actions des règles) passent par la session du p
 
 ## Organisation du code
 
+Par dossier ; le rôle de chaque fichier est écrit en tête du fichier.
+
 ```
-crates/protocol/src/   types partagés (serde seul : ni egui ni matc)
+crates/protocol/src/   types partagés du serveur et des clients (serde seul : ni egui ni matc)
+  wire/                corps des requêtes et des messages, version du protocole
   events.rs            Command / Event entre le client et le serveur
-  home.rs              modèle du plan : étages, pièces, objets (+ tests)
+  home.rs              modèle du plan : étages, pièces, objets
   automation.rs        modèle des règles : déclencheurs, conditions, actions
   format.rs            formatage français des mesures
-crates/server/src/     serveur (Matter, règles, historique) : aucune dépendance egui
-  main.rs              binaire ostal-server : --demo, --discover, init, import, refus sans identité,
-                       --log-file, journaux, arrêt propre
-  logfile.rs           journal 0600 à rotation par taille (--log-file, service launchd)
-  events.rs            EventSink (émetteur d'événements, sans interface)
-  persistence.rs       fichiers JSON, dossier de données, garde-fou controller.json (+ tests)
-  history_store.rs     historique sur disque : ajout, relecture, rétention (+ tests)
-  automation.rs        moteur de règles, actions (+ tests)
-  automation/runs.rs   une exécution par règle, attentes (« Attendre … ») et leur reprise
-  automation/saved.rs  état des règles sur disque (regles-etat.json)
-  backup.rs            export / import des données
-  detection/           détection sur les caméras en Surveillance (ticket n° 18, docs/detection.md) :
-                       veille et superviseur, pré-enregistrement, mouvement, détecteur (trait +
-                       ONNX/CoreML), passages, MP4 sans réencodage, événements sur disque (+ tests)
-  demo.rs              backend simulé (--demo) (+ tests)
-  matter/mod.rs        démarrage du backend, appairage, commandes (+ tests)
-  matter/node.rs       supervision d'un nœud : CASE, description, souscription
-  matter/discovery.rs  cache mDNS (+ tests)
-  matter/certs.rs      identité du contrôleur (+ test)
-  matter/setup_code.rs codes d'appairage (+ tests)
-  matter/tlv.rs        décodeur TLV (+ tests)
-  matter/convert.rs    décodage des mesures (+ tests)
-crates/client/src/     client (egui) : aucune dépendance matc, tokio ni serveur
+crates/theme/src/      couleurs de design/tokens.json et petits composants egui, communs aux deux apps
+crates/video/src/      décodage H.264 (VideoToolbox) : direct, enregistrements, détection
+crates/server/src/     serveur, sans aucune dépendance egui (bibliothèque et binaire ostal-server)
+  main.rs              ligne de commande : options, init, import, comptes, agents, journaux, arrêt propre
+  app.rs               le serveur entier, partagé par ostal-server et Ostal Server
+  hub/                 état complet de la maison et diffusion aux clients ; relie tous les modules
+  matter/              appairage, une tâche par nœud (CASE, description, souscription), mDNS, identité
+  automation.rs, automation/   moteur de règles, exécutions en attente, leur reprise après un redémarrage
+  net/                 API HTTPS, WebSocket, app web, flux des caméras ; mcp/ : accès des agents d'IA
+  security/            comptes, sessions, jetons, limites d'essais, certificat TLS, proxys de confiance
+  cameras/             réglages, images et direct des caméras RTSP
+  detection/           détection sur les caméras en Surveillance (detection.md)
+  descriptions/, faces/   descriptions des événements par une IA, reconnaissance des visages
+  extensions/          Bbox, météo, volets Somfy, électricité (Linky), gaz (Gazpar)
+  presence.rs, wifi/   qui est là : raccourcis, téléphones vus sur le Wi-Fi de la box
+  home_mode.rs, mode_history.rs   mode de la maison et son historique
+  push/                notifications vers les iPhone et iPad abonnés
+  persistence.rs, history_store.rs, backup.rs   fichiers JSON, historique des mesures, export et import
+  audit.rs, agent_audit.rs   journaux « qui a fait quoi »
+  demo.rs              maison simulée (--demo)
+crates/server/web/     app web (JavaScript sans étape de construction), avec ses tests *.test.mjs
+crates/server/web-mock/   faux serveur pour essayer l'app web
+crates/server/tests/   API, caméras, agents… contre un vrai serveur de démonstration
+crates/server-app/src/ « Ostal Server » : barre de menus et fenêtre egui autour de la bibliothèque du
+                       serveur (ui/ : habillage et accueil ; *_ui.rs : pages ; veille, relais, démarrage)
+crates/client/src/     « Ostal », app de bureau : ne dépend pas de la crate du serveur
   lib.rs               cœur sans interface : net, model, series (testé contre le vrai serveur)
-  main.rs              options de lancement, eframe
-  model.rs             état affiché : appareils, dernières valeurs, exécutions de règles (+ tests)
-  series.rs            séries lues à la demande, fenêtres, statistiques (+ tests)
-  net/mod.rs           états de la liaison (Link) et événements (Event)
-  net/backend.rs       file de requêtes HTTPS (4 fils), connexion, déconnexion, jeton
-  net/ws.rs            WebSocket : état complet, numéros d'événements, reconnexion (+ tests)
-  net/tls.rs           TLS épinglé par empreinte SHA-256 (+ tests)
-  net/http.rs          client HTTP/1.1 minimal (+ tests)
-  net/store.rs         fichier de connexion en 0600 (+ tests)
-  net/error.rs         erreurs et phrases françaises par code (+ tests)
-  net/addr.rs          adresse du serveur saisie (+ tests)
-  ui/mod.rs            fenêtre, appairage, liste, fiche, journal, menu Fichier (+ tests)
-  ui/connect.rs        écran de connexion, confirmation de l'empreinte
-  ui/sync.rs          plan et règles : dernière modification gagnante (+ tests)
-  ui/thermometer.rs    vue thermomètre
-  ui/sensors.rs        vues ouverture, prise, volet (+ tests)
-  ui/plan.rs           plan de la maison (+ tests)
-  ui/rules.rs          onglet Automatisations (+ test)
-  ui/customize.rs      éditeur nom et icône
+  model.rs, series.rs  état affiché, séries des graphiques lues à la demande
+  net/                 HTTPS et WebSocket épinglés, sans tokio, fichier de connexion en 0600 ;
+                       discovery.rs cherche les serveurs en Bonjour (matc et un petit runtime tokio)
+  ui/                  les vues : shell.rs (barre et onglets), maison.rs, plan.rs, temperatures.rs,
+                       cameras.rs, rules.rs (automatisations), sync.rs (dernière modification gagnante)
 crates/client/tests/   couche connexion contre le vrai ostal-server --demo
 vendor/matc/           copie modifiée de matc 0.1.3
-scripts/bundle.sh      construction du .app et du DMG
-scripts/changelog-section.sh  notes de version tirées de CHANGELOG.md
-scripts/fetch-detection-assets.sh  modèles YOLOX et ONNX Runtime à embarquer, empreintes vérifiées
-                       (scripts/detection-assets.sha256)
-scripts/make-icon.*    génération de l'icône (assets/icon.png, assets/icon.icns)
-scripts/dmg-settings.py           mise en page de la fenêtre du DMG (dmgbuild)
-scripts/make-dmg-background.swift fond du DMG (assets/dmg/background*.png)
-.github/workflows/     CI : vérifications à chaque push, DMG publié sur un tag v*
+design/                couleurs et tailles (tokens.json, voir design-system.md)
+scripts/               DMG des deux apps (bundle.sh, bundle-server-app.sh), archive du serveur
+                       (package-server.sh, server/), modèles de détection, icône, notes de version
+.github/workflows/     vérifications, construction et publication
 docs/                  documentation et captures d'écran
 ```
 
