@@ -1812,3 +1812,30 @@ fn an_event_that_could_not_be_saved_still_alerts_when_the_passage_is_over() {
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(service.count(), 1);
 }
+
+/// La reconnaissance demande si un compte est actif en tenant la bibliothèque des visages : chercher le
+/// nom d'un contact (qui attend cette bibliothèque) ne doit pas l'en empêcher.
+#[test]
+fn looking_for_a_contact_name_never_holds_the_account_names() {
+    let f = fixture("verrous-contact");
+    let (asked, reached) = std::sync::mpsc::channel();
+    let asked = std::sync::Mutex::new(asked);
+    f.hub.set_account_names(Arc::new(move |id| {
+        if id == ANNA {
+            return Some("Anna".to_string());
+        }
+        let _ = asked.lock().unwrap().send(());
+        None
+    }));
+    let library = f.faces().library();
+    let hub = f.hub.clone();
+    let name = std::thread::spawn(move || hub.account_name("c-0123456789abcdef"));
+    reached.recv_timeout(Duration::from_secs(10)).unwrap();
+    let (done, active) = std::sync::mpsc::channel();
+    let hub = f.hub.clone();
+    std::thread::spawn(move || done.send(hub.account_active(ANNA)));
+    let answer = active.recv_timeout(Duration::from_secs(5));
+    drop(library);
+    assert_eq!(answer, Ok(true), "les deux fils s'attendent l'un l'autre");
+    assert_eq!(name.join().unwrap(), "Quelqu'un");
+}
