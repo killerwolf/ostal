@@ -304,7 +304,8 @@ pas de framework, pas de nouvelle dépendance Rust.
   place, un objet décoratif d'abord, effacé s'il gêne encore) et restent dans le cadre ; en zoomant, chacune revient à
   sa vraie place. Le nom d'une pièce prend le coin le moins encombré et les pastilles s'en écartent ; le nom d'un
   appareil est ramené dans le cadre (au-dessus de la pastille s'il sortait en bas) et s'efface s'il en toucherait un
-  autre. Plus de ligne météo, de légende
+  autre. Un nom est d'abord coupé à 14 caractères, puis s'allonge là où il reste de la place (`longerNames`), sans
+  chasser un autre nom ni passer sous une pastille voisine. Plus de ligne météo, de légende
   ni de boutons de zoom. Le **segment d'étages n'existe qu'à partir de deux étages**, en haut, en retrait de 16 px ;
   le premier étage garni d'abord. **Toucher une pastille ouvre la même fiche** que l'onglet Maison ; la caméra mène à l'onglet
   Caméras ; le plan ne commande rien. Le pictogramme choisi sur le plan (`symbol`) et le réglage porte ou fenêtre
