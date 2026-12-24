@@ -240,7 +240,8 @@ pas de framework, pas de nouvelle dépendance Rust.
     « Ne répond plus », « depuis 18:02 », « depuis hier 18:02 » ou « depuis le 3 nov. 18:02 » (d'après `last_seen`), la cause probable (le Mac, en cas de panne d'ensemble) et « Vérifier maintenant »
     (`POST /api/devices/{id}/retry` ; la cause reste pendant l'essai, puis la fiche dit « Vérifié à 18:40 : ne répond
     toujours pas » ; `nextCheck` suit les états reçus, et sans résultat au bout de 30 s, « À 18:40, toujours pas de
-    réponse. Le Mac continue d'essayer. »). Un volet
+    réponse. Le Mac continue d'essayer. »), sauf pour un appareil d'extension : la fiche renvoie à Extensions, dans
+    Ostal Server. Un volet
     qui n'a jamais dit sa position : « Position inconnue », et deux boutons dans sa rangée. « Informations techniques » : repliées, sous le contenu.
   - Garde-fous : retour visuel immédiat (la tuile montre l'effet attendu et un contour pendant
     l'envoi), pas de double envoi (un nouveau tap est ignoré tant que la commande n'est pas

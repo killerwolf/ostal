@@ -591,6 +591,8 @@ const CAUSES = {
   bridge: "Le pont n'envoie plus rien : il est peut-être éteint ou son réseau ne répond plus.",
   info: "L'appareil n'envoie plus rien : il est peut-être éteint ou trop loin du Mac.",
 };
+/** Un appareil d'extension (volet Somfy) : c'est son service qui se tait, et cela se règle sur le Mac. */
+export const SERVICE_CAUSE = "Le service de cet appareil ne répond plus : voyez Extensions dans Ostal Server, sur le Mac.";
 /** Panne d'ensemble (au moins 3 appareils dont 80 % ne répondent plus) : la cause est le Mac, pas l'appareil.
  *  Phrase propre à l'app web (sans « IPv6 » ni « injoignable »), à ne pas confondre avec la jumelle de
  *  `protocol::status` (`droppedTogetherPhrase`). */
@@ -627,8 +629,10 @@ export function sheetModel(d, { room = null, expect = null, bridge = null, whole
     m.head = { text: connecting ? "Connexion…" : NOT_RESPONDING, warn: !connecting, lit: false, icon: connecting ? null : "alert" };
     m.sub = sub(room, connecting ? null : unreachableSince(d, now));
     if (!connecting) {
-      m.cause = whole ? NETWORK_CAUSE : (CAUSES[kind] ?? CAUSES.info);
-      m.button = checkRunning(check) ? { label: "Vérification…", busy: true } : { label: "Vérifier maintenant", busy: false };
+      const service = isExtensionDevice(d);
+      m.cause = whole ? NETWORK_CAUSE : service ? SERVICE_CAUSE : (CAUSES[kind] ?? CAUSES.info);
+      // Le Mac ne joint pas lui-même un appareil d'extension : le serveur refuserait la vérification.
+      if (!service) m.button = checkRunning(check) ? { label: "Vérification…", busy: true } : { label: "Vérifier maintenant", busy: false };
     }
     return m;
   }

@@ -50,7 +50,7 @@ Une version de fiabilité : elle corrige un audit complet d'Ostal 2.1.0. Rien à
 
 - **L'état montré est le vrai** : un ordre non exécuté ou sans réponse est signalé et n'est jamais renvoyé tout seul. Un appareil en panne reste « Ne répond plus » jusqu'à son vrai retour, et une liaison figée est détectée.
 - **Page Automatismes**, en lecture seule : ce que fait chaque règle, sa dernière exécution, et ce qui l'empêche de partir.
-- **Appareil ou caméra en panne** : depuis quand et pourquoi, avec « Vérifier maintenant ».
+- **Appareil ou caméra en panne** : depuis quand et pourquoi. « Vérifier maintenant » relance un appareil sans attendre.
 - **Demandes d'un agent d'IA** dans toutes les vues ; un double toucher n'autorise plus la demande suivante.
 - **Chaque mode dit ce qu'il fait** avant d'être choisi. Le niveau et l'heure d'un événement ne sont plus coupés.
 - **L'app s'ouvre même si le réseau ne répond pas**, et ne mélange plus deux versions. À la première ouverture après cette mise à jour, l'ancienne version peut s'afficher un instant, puis l'app se recharge.

@@ -2,7 +2,7 @@
 // La phrase d'état : jumelle de protocol::status (crates/protocol/src/status.rs), mêmes cas, mêmes
 // textes, mot pour mot. L'unité de compte est la catégorie, jamais l'appareil.
 import assert from "node:assert/strict";
-import { ROOMS_KEY, applyRoomOrder, differsFromPlan, loadRoomOrder, moveItem, orderGroups, positionText, saveRoomOrder, ASSUMED_NOTE, NOT_RESPONDING, NETWORK_CAUSE, alertLine, bridgeRows, cutConfirmation, kindOf, needsCutConfirmation, roomModel, sheetModel, sparkline, wholeOutage, droppedTogether, allReachable, clockText, headline, isAssumedCover, isExtensionDevice, roomOf, tileOf, unreachableSince, checkVerdict, nextCheck, statusSummary, summarize, unreachablePhrase } from "./tiles.js";
+import { ROOMS_KEY, applyRoomOrder, differsFromPlan, loadRoomOrder, moveItem, orderGroups, positionText, saveRoomOrder, ASSUMED_NOTE, NOT_RESPONDING, NETWORK_CAUSE, SERVICE_CAUSE, alertLine, bridgeRows, cutConfirmation, kindOf, needsCutConfirmation, roomModel, sheetModel, sparkline, wholeOutage, droppedTogether, allReachable, clockText, headline, isAssumedCover, isExtensionDevice, roomOf, tileOf, unreachableSince, checkVerdict, nextCheck, statusSummary, summarize, unreachablePhrase } from "./tiles.js";
 
 const names = (...list) => list;
 const devices = (...p) => ({ kind: "devices", names: p });
@@ -366,6 +366,9 @@ const home = (...list) => new Map(list);
   const m = sheetModel(rts, { room: "Salon" });
   assert.deepEqual(m.buttons.map((b) => b.label), ["Ouvrir", "Fermer"]);
   assert.equal(m.note, `Position ${ASSUMED_NOTE}.`);
+  // Muet : c'est son service, et le serveur refuserait une vérification.
+  const mute = sheetModel({ ...rts, status: { state: "unreachable" } }, { room: "Salon" });
+  assert.deepEqual([mute.cause, mute.button], [SERVICE_CAUSE, null]);
 }
 
 // Ne répond plus : « depuis HH:MM », la cause, l'action ; la panne d'ensemble accuse le Mac.
