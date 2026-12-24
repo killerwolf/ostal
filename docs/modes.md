@@ -146,7 +146,7 @@ un départ ne quitte jamais Nuit ni Vacances, une arrivée pendant Nuit ne chang
 Les raccourcis installés depuis l'app web (« Je pars », « Je rentre », « Mode nuit », « Mode
 vacances ») font déjà le travail de l'étape 4 ci-dessous : une automatisation peut simplement
 **lancer l'un d'eux** (action « Exécuter le raccourci »). « Je pars » et « Je rentre » disent
-où l'on est (`PUT /api/presence`, qui change aussi le mode en attendant, voir plus haut) ; « Mode absent » et « Mode present », installés avant, marchent
+où l'on est (`PUT /api/presence`, qui change aussi le mode, voir plus haut) ; « Mode absent » et « Mode present », installés avant, marchent
 encore (`PUT /api/mode`). La recette à la main ne sert plus que pour un réglage que ces raccourcis ne
 couvrent pas.
 
