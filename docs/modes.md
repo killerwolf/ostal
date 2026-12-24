@@ -128,14 +128,18 @@ est. Le serveur garde la dernière déclaration de chacun dans `serveur/presence
 exportée). Réponse `200 {"state", "changed", "mode", "message"}` : `changed` est faux si elle l'avait
 déjà dit ; `mode` et `message` disent ce qu'est devenue la maison.
 
-Le mode ne change que par la **règle de présence** (voir [comptes-presence.md](comptes-presence.md)),
-la même pour les raccourcis et pour le téléphone vu sur le Wi-Fi de la box, et **seulement quand
-l'interrupteur « Changer le mode de la maison selon la présence » est allumé** (éteint par défaut,
-y compris après une mise à jour) et qu'au moins un téléphone est relié à un compte actif : Absent quand
-la dernière personne part (depuis Présent seulement), Présent quand quelqu'un arrive (depuis Absent ou
-Vacances). Nuit et Vacances se choisissent à la main : une absence ne les quitte jamais, une arrivée
-pendant Nuit ne change rien. Interrupteur éteint, « Je pars » est noté et le raccourci le dit. Une
-**session** (app) ne fait que déclarer.
+Un **raccourci** change aussi le mode de la maison (détails : [comptes-presence.md](comptes-presence.md)) :
+
+- interrupteur « Changer le mode de la maison selon la présence » **éteint** (par défaut, y compris après
+  une mise à jour) : « Je pars » met la maison en **Absent** et « Je rentre » en **Présent**, tout de
+  suite, **sans regarder qui d'autre est là** ;
+- interrupteur **allumé** : « Je pars » ne met la maison en Absent que si personne d'autre n'y est, et si
+  la box répond quand elle sert de source. Le téléphone vu sur le Wi-Fi de la box suit alors la même
+  règle ; interrupteur éteint, le Wi-Fi ne change jamais le mode.
+
+Dans les deux cas, on ne passe en Absent que depuis Présent, et en Présent que depuis Absent ou Vacances :
+un départ ne quitte jamais Nuit ni Vacances, une arrivée pendant Nuit ne change rien. Une **session**
+(app) ne fait que déclarer.
 
 ## Changer de mode automatiquement avec Raccourcis sur iPhone
 

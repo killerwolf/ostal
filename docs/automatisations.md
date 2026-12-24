@@ -132,8 +132,12 @@ service, chez tout le monde, et l'app dit que l'enregistrement a échoué. Il en
   s'applique en plus. Sans case cochée, n'importe quelle classe compte (une fois, à l'ouverture).
   Sur les téléphones, les messages « Notifier » de ces règles sont regroupés avec ceux de la caméra
   (voir [Notifications](notifications.md#ce-que-lon-reçoit)) ; les autres actions ne changent pas.
-- **Changements uniquement** : au démarrage ou à la reconnexion, la première valeur connue
-  d'un appareil ne déclenche rien, pas plus que les mesures relues de l'historique.
+- **Changements uniquement** (porte, prise, lampe) : une règle part quand l'état reçu est différent du
+  **dernier état connu**. La toute première valeur d'un appareil ne déclenche rien, pas plus que les
+  mesures relues de l'historique au démarrage. Mais un changement survenu pendant une coupure (appareil
+  injoignable, serveur arrêté) est vu **au retour** : une porte fermée avant la panne et trouvée ouverte
+  fait partir « Quand la porte s'ouvre » à ce moment-là, avec l'heure du retour. Ouverte puis refermée
+  pendant la coupure, elle ne déclenche rien.
 - **Commandes** : si une prise, une lampe ou un volet Matter n'est pas connecté ou ne répond pas,
   l'ordre est réessayé **une fois**, dès que l'appareil est revenu, dans les 3 minutes. Les autres
   actions n'attendent pas ; l'étape suivante (après « Attendre ») et la fin de la règle, si. En cas
