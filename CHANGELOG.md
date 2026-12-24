@@ -8,7 +8,7 @@ respecte le [versionnage sémantique](https://semver.org/lang/fr/).
 Les téléchargements de chaque version sont sur la
 [page des versions](https://github.com/killerwolf/ostal/releases).
 
-## [Unreleased]
+## [2.2.0] - 2026-12-24
 
 Une version de fiabilité : elle corrige un audit complet d'Ostal 2.1.0. Rien à refaire dans vos réglages ; vos appareils restent appairés.
 

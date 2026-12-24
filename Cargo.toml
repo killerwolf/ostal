@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/theme", "crates/protocol", "crates/video", "crates/server", "crates/client", "crates/server-app"]
 
 [workspace.package]
-version = "2.1.0"
+version = "2.2.0"
 edition = "2021"
 # Le plus élevé des `rust-version` des dépendances (eframe 0.37, egui, emath… : 1.95).
 rust-version = "1.95"
