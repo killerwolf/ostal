@@ -469,6 +469,8 @@ mod tests {
         while let Ok(json) = rx.try_recv() {
             assert!(!json.contains("command_result"), "{json}");
         }
+        // Le fil des ordres écrit encore son état après avoir répondu.
+        hub.extensions().shutdown();
         std::fs::remove_dir_all(dir).unwrap();
     }
 
