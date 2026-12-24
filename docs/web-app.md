@@ -87,8 +87,8 @@ Caméras, Événements et Plan (lot 3).
   fond devient inerte, le focus reste dans la feuille puis revient à ce qui l'a ouverte. Les pages de Réglages
   prennent presque tout l'écran (`#sheet.tall`).
 - **Mode** : la pastille ouvre une feuille avec la présence en une ligne (« Hamdi est là · Léa n'est pas là
-  depuis 17:20 », `presenceLine`) et quatre rangées de 44 pt (coche sur l'actif, l'effet sur les caméras sous
-  l'actif seulement). Elle **se ferme au choix** une fois le serveur confirmé ; la rangée choisie porte un
+  depuis 17:20 », `presenceLine`) et quatre rangées (coche sur l'actif ; sous chacun, quand il sert, `whenToUse`, puis
+  son effet sur les caméras, `effect`), et une ligne qui explique « en direct » et « en surveillance ». Elle **se ferme au choix** une fois le serveur confirmé ; la rangée choisie porte un
   indicateur. Un changement de mode venu d'ailleurs est une notification brève (« Mode Absent · raccourci
   iPhone »).
 - **Réglages** (« ⋯ ») : une feuille en liste groupée, deux groupes sans titre : Notifications, Automatismes, Mon téléphone
@@ -323,7 +323,7 @@ pas de framework, pas de nouvelle dépendance Rust.
   pastille de mode de la rangée de titre suit le `mode` du snapshot et l'événement `mode_changed` ;
   un tap ouvre une feuille de quatre choix (`PUT /api/mode` avec le jeton de session de la page, la
   pastille ne change qu'à la confirmation du serveur). Une caméra éteinte dans le mode actuel n'ouvre ni
-  flux ni image fixe (« Éteinte en mode Nuit »). Essai : `node crates/server/web/mode.test.mjs`. Le
+  flux ni image fixe (« Arrêtée en mode Nuit »). Essai : `node crates/server/web/mode.test.mjs`. Le
   cache du service worker passe en `v4`.
 - Barre d'onglets en bas (style iOS), `safe-area-inset` respecté, thème clair ou sombre selon le
   système. Installable (manifeste + service worker qui garde la coquille ; **jamais** `/api/`).

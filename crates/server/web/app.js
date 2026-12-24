@@ -20,7 +20,7 @@ import { mountPlan } from "./plan.js";
 import { arrange, floorTitle, isPlanHash, loadVue, mergeOrder, moveInFloor, movedText, orderToSave, saveVue } from "./affichage.js";
 import { VIDEO_UNSUPPORTED, cameraAlert, cameraFoot, createPlayer, createSnapshot, thumbState, webCodecsSupported } from "./cameras.js";
 import { classesText, createThumbCache, deleteEvent, descriptionText, loadEvents, niveauLabel, playClip, visibleLevel, whenText } from "./events.js";
-import { DEFAULT_MODE, LOST_MODE_NOTE, MODES, cameraOff, effect, isMode, modeChangeNotice, modeLabel, offText } from "./mode.js";
+import { CAMERA_WORDS_NOTE, DEFAULT_MODE, LOST_MODE_NOTE, MODES, cameraOff, effect, isMode, modeChangeNotice, modeLabel, offText, whenToUse } from "./mode.js";
 import * as push from "./push.js";
 import { countValue, lastSeenShort, sortConnections, viaShort } from "./connections.js";
 import * as presence from "./presence.js";
@@ -3724,15 +3724,15 @@ function renderModeSheet() {
     pic.innerHTML = modeIcon(m.id);
     const text = make("span", "row-text");
     text.appendChild(make("span", "", m.label));
-    // L'effet sur les caméras, sous le mode choisi seulement (phrase jumelle de `HomeMode::effect`, mode.js).
-    if (active) text.appendChild(make("span", "mode-effect", effect(m.id)));
+    // Sous chaque mode, avant de le choisir : quand il sert, puis son effet sur les caméras (jumelle de `HomeMode::effect`).
+    text.append(make("span", "mode-effect", whenToUse(m.id)), make("span", "mode-effect", effect(m.id)));
     row.append(pic, text);
     if (modeUi.pending === m.id) { const spin = make("span", "spin"); spin.setAttribute("aria-hidden", "true"); row.appendChild(spin); }
     else if (active) row.appendChild(icon("check", "ico check"));
     row.addEventListener("click", () => chooseMode(m.id));
     list.appendChild(row);
   }
-  stack.appendChild(list);
+  stack.append(list, make("p", "group-note", CAMERA_WORDS_NOTE));
   body.replaceChildren(stack);
 }
 

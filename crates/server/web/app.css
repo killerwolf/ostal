@@ -226,7 +226,7 @@ button.primary:disabled { background: var(--color-accent); border-color: var(--c
 .list { display: flex; flex-direction: column; background: var(--color-surface); }
 .list > * + * { border-top: var(--web-line) solid var(--color-line); }
 /* La première rangée fait 44 ; les suivantes 45 (trait haut de 1 + 44) : la rangée garde ses 44 de contenu. */
-.list > * + .row { min-height: calc(45px + (1rem - 17px) * 4 / 3); }
+.list > * + .row { min-height: calc(45px + (1rem - 17px) * 4 / 3); border-top: var(--web-line) solid var(--color-line); }
 .row {
   width: 100%; min-height: calc(var(--web-control-h) + (1rem - 17px) * 4 / 3); display: flex; align-items: center; gap: 8px; padding: 0 16px;
   background-color: transparent; border: 0; border-radius: 0; color: var(--color-text); text-align: left; text-decoration: none;
@@ -238,7 +238,7 @@ button.row:active, a.row:active { background-color: var(--color-state-hover); }
 .row .row-sub.warn { color: var(--color-warn); }
 .row .row-sub.error { color: var(--color-error); }
 .list.rules { list-style: none; padding: 0; }
-.list.rules > * + .row { border-top: var(--web-line) solid var(--color-line); }
+
 .row.rule { align-items: flex-start; }
 .row.rule .rule-name { font-weight: var(--font-weight-strong); }
 .row.rule .row-value { padding: 11px 0; }
@@ -307,7 +307,7 @@ button.row:active, a.row:active { background-color: var(--color-state-hover); }
 /* La feuille du mode : la présence en une ligne, puis quatre rangées ; elle se ferme au choix. */
 .mode-presence { margin: 0; padding: 8px 16px; background: var(--color-bg); font-size: var(--fs-sub); line-height: var(--lh-sub); color: var(--color-text-secondary); }
 .mode-list .row { gap: 16px; }
-.mode-list .row .row-text { padding: 4px 0; }
+.mode-list .row .row-text { padding: 8px 0; }
 .mode-list .row > .ico:first-child { flex: none; width: 24px; height: 24px; color: var(--color-text-secondary); }
 .mode-list .row[aria-pressed="true"] > .ico:first-child { color: var(--color-accent-text); }
 .mode-list .row .row-text > span:first-child { font-weight: var(--font-weight-normal); }

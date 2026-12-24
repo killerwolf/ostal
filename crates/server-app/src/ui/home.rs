@@ -234,10 +234,7 @@ impl App {
                     &format!(
                         "{} {}",
                         super::pages::mode_hint(current),
-                        current
-                            .effect()
-                            .replace("éteintes", "arrêtées")
-                            .replace("en diffusion", "en direct")
+                        current.effect()
                     ),
                 );
             });

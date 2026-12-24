@@ -40,10 +40,10 @@ Choisir l'emplacement **pré-remplit** le tableau, qui reste modifiable ligne pa
 | Intérieure | Éteinte | Surveillance | Éteinte | Surveillance |
 
 - **Une ligne par mode** (`HomeMode::effect()`) : les interfaces disent en une phrase ce que fait le
-  mode des caméras. Elle est **calculée** à partir de ce tableau (`CameraModes::for_placement`), donc
-  jamais en contradiction avec lui : Présent « Caméras intérieures éteintes, extérieures en
-  diffusion. » ; Absent et Vacances « Toutes les caméras en surveillance. » ; Nuit « Caméras
-  intérieures éteintes, extérieures en surveillance. ». C'est la ligne **par défaut** : une caméra
+  mode des caméras, avec les mots du lexique (« en direct » pour Diffusion, « arrêtée » pour Éteinte). Elle est **calculée** à partir de ce tableau (`CameraModes::for_placement`), donc
+  jamais en contradiction avec lui : Présent « Caméras intérieures arrêtées, extérieures en
+  direct. » ; Absent et Vacances « Toutes les caméras en surveillance. » ; Nuit « Caméras
+  intérieures arrêtées, extérieures en surveillance. ». C'est la ligne **par défaut** : une caméra
   dont le tableau a été modifié à la main s'en écarte.
 - **Le mode ne suit jamais la reconnaissance des visages** : un visage reconnu par une caméra ne change pas le
   mode (une photo montrée à la caméra éteindrait les caméras intérieures en passant en Présent). La personne

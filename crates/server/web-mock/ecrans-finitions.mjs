@@ -33,6 +33,9 @@ export default [
   ...partout("Piece", { scenario: "noms-longs", etapes: [...charge,
     { verifier: entiers(".room-name, .sensor-text"), message: "le nom de la pièce et ce que disent les capteurs sont entiers" },
     { verifier: "[...document.querySelectorAll('.sensor-text')].filter((n) => n.textContent === 'Ne répond plus').length === 2", message: "les deux capteurs muets sont dits" }, pasDeDebord] }),
+  // La feuille du mode dit ce que fait chacun des quatre modes avant de le choisir.
+  ...partout("Mode", { scenario: "noms-longs", etapes: [...charge, { clic: "#mode-chip" }, { attendre: { texte: "Vacances" } }, { pause: 400 },
+    { verifier: "document.querySelectorAll('.mode-list .mode-effect').length === 8", message: "deux lignes sous chaque mode" }, pasDeDebord] }),
   ...partout("Automatismes", { scenario: "noms-longs", etapes: [...charge, ...reglages, { clic: { texte: "Automatismes" } }, { attendre: { texte: "Entrée éclairée" } }, { pause: 300 },
     { verifier: "!document.getElementById('sheet-body').textContent.includes('secret-jamais-montre')", message: "l'adresse web n'est pas montrée" },
     { verifier: "document.querySelectorAll('#sheet-body .list button, #sheet-body .list input').length === 0", message: "lecture seule" }, pasDeDebord] }),

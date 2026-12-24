@@ -96,7 +96,7 @@ test("le texte venu du serveur est ramené à du texte court, jamais interprét�
   assert.deepEqual(c.details, ["ok", "<b>"]);
   assert.equal(c.rules.length, 8);
   assert.equal(c.rulesCount, 20);
-  assert.match(rulesText(c.rules, c.rulesCount), /partir 20 automatisations : .* et 12 autres\.$/);
+  assert.match(rulesText(c.rules, c.rulesCount), /partir 20 automatismes : .* et 12 autres\.$/);
   const [anonymous] = requestCards({ requests: [card({ agent: 5 })] }, 0);
   assert.equal(anonymous.agent, "Un agent d'IA");
   assert.equal(titleOf(anonymous), "Un agent d'IA demande");
@@ -105,8 +105,8 @@ test("le texte venu du serveur est ramené à du texte court, jamais interprét�
 
 test("les automatisations qui partiraient", () => {
   assert.equal(rulesText([]), "");
-  assert.equal(rulesText(["Nuit"]), "Elle ferait partir l'automatisation « Nuit ».");
-  assert.equal(rulesText(["A", "B"]), "Elle ferait partir 2 automatisations : « A », « B ».");
+  assert.equal(rulesText(["Nuit"]), "Elle ferait partir l'automatisme « Nuit ».");
+  assert.equal(rulesText(["A", "B"]), "Elle ferait partir 2 automatismes : « A », « B ».");
 });
 
 test("les erreurs de réponse", () => {

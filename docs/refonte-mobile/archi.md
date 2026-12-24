@@ -116,11 +116,12 @@ Pas d'URL par onglet aujourd'hui (§ 0) : à l'implémentation, un `#hash` par o
   pour grouper par pièce » (M-27).
 
 ### 4.5 Mode (`Mob-Mode`, feuille moyenne)
-- **But** : changer le mode et voir qui est là. **Contenu** : 4 rangées de 44 pt (Présent, Absent, Nuit,
-  Vacances) avec coche sur l'actif ; sous l'actif seulement, l'effet en une ligne (« Intérieures arrêtées,
-  extérieures en direct ») ; au-dessus, les personnes (« Hamdi est là · Léa est partie à 17:20 »). La feuille **se
+- **But** : changer le mode et voir qui est là. **Contenu** : 4 rangées (Présent, Absent, Nuit,
+  Vacances) avec coche sur l'actif ; **sous chacune**, quand elle sert (« La maison est vide pour plusieurs jours. ») et son effet
+  (« Caméras intérieures arrêtées, extérieures en direct. »), pour choisir en sachant (changé le 24/12/2026 : l'effet n'était dit
+  qu'après le choix, et rien ne distinguait Absent de Vacances) ; au-dessus, les personnes (« Hamdi est là · Léa est partie à 17:20 »). La feuille **se
   ferme au choix** (2 touchers, pas 3).
-- **Retiré** : 4 × 72 px d'explications (≈ 100 px), « Envoi… » qui grise tout (la rangée choisie porte un
+- **Retiré** : « Envoi… » qui grise tout (la rangée choisie porte un
   indicateur), « Mode : » devant le nom, la carte Présence (M-09, M-26).
 
 ### 4.6 Fiches d'appareil (feuille à la hauteur de son contenu)
