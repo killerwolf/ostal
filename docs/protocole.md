@@ -15,11 +15,12 @@ réutilise tel quel. Les types internes `Command` et `Event` ne sont jamais envo
   paramètre : 3, comme avant), la réponse du login et le `hello` du WebSocket (`?protocol=`). Les
   clients de version 3 (2.0.0, 2.1.0-beta.1) ne voient donc jamais un « 4 ». `tailnet_urls` (version 4
   seulement) : adresses Tailscale directes du serveur (`https://100.x.y.z:port`, même certificat).
-- **Version** : `protocol_version` (2 aujourd'hui). `GET /api/version` la donne sans jeton ;
-  la connexion et le WebSocket (`?protocol=2`) l'exigent identique, sinon l'erreur
+- **Version** : `protocol_version` (**4** aujourd'hui ; `PROTOCOL_VERSION` et `MIN_PROTOCOL_VERSION` dans
+  `crates/protocol/src/wire/mod.rs`). `GET /api/version` la donne sans jeton ; la connexion et le
+  WebSocket (`?protocol=4`) acceptent les versions 3 et 4, toute autre reçoit l'erreur
   `version_incompatible` (HTTP 426). Ajouter un champ optionnel ne change pas la version ;
   ajouter une **variante** d'énumération (un type d'événement, un code d'erreur) la change, car
-  `serde` refuse les variantes inconnues. Historique : **3** = mode de la maison (ticket n° 8 : `Trigger::Mode`,
+  `serde` refuse les variantes inconnues. Historique : **4** = connexions (ci-dessus) ; **3** = mode de la maison (ticket n° 8 : `Trigger::Mode`,
   `Condition::Mode`, `Action::SetMode` n'ont pas de variante de repli ; un client 1.1.0 est refusé en 426) ;
   **2** = caméras (ticket n° 4, événement `cameras_changed`) ; 1 = la v1.0.0.
 - **Identifiants en texte** : appareils, règles, étages, pièces, objets sont des chaînes
@@ -37,6 +38,9 @@ réutilise tel quel. Les types internes `Command` et `Event` ne sont jamais envo
   sur un upgrade WebSocket ; le serveur répond `ostal.v1`. Le client natif n'est pas touché.
 - **Concurrence** : plusieurs clients à la fois ; pour le plan et les règles, la dernière
   modification gagne et chaque changement est diffusé à tous (`plan_changed`, `rules_changed`).
+  Une app trop ancienne ne renvoie pas les champs qu'elle ne connaît pas : le plan garde alors ceux du
+  serveur, et `PUT /api/rules` répond 400, avec une phrase à montrer, si la règle perdait son filtre
+  « qui » (`faces`). Une app trop ancienne se reconnaît à sa connexion, ouverte sans `installation`.
 
 ## Sécurité de la connexion
 

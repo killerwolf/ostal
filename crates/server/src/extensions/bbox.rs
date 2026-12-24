@@ -138,7 +138,7 @@ impl CurlBox {
         self.run(&config)
     }
 
-    /// Ouvre une session : le cookie (`nom=valeur; …`) ou `Refused`.
+    /// Ouvre une session : le cookie (`nom=valeur; …`), ou pourquoi elle n'est pas ouverte.
     fn login(&self, url: &str, password: &str) -> Result<String, BoxError> {
         let form = format!(
             "password={}&remember=0",
@@ -149,9 +149,11 @@ impl CurlBox {
         let reply = self.run(&config)?;
         match reply.status {
             200..=299 if !reply.cookies.is_empty() => Ok(reply.cookies.join("; ")),
-            // Sans cookie, la box n'a rien ouvert : on ne devine pas.
-            200..=299 => Err(BoxError::Refused),
-            400 | 401 | 403 | 429 => Err(BoxError::Refused),
+            401 | 403 => Err(BoxError::Refused),
+            429 => Err(BoxError::Busy),
+            // Pas de cookie, demande refusée : la box ne dit pas que le mot de passe est faux, mais il
+            // peut l'être.
+            200..=299 | 400 => Err(BoxError::NoSession),
             _ => Err(BoxError::Unreachable),
         }
     }
@@ -172,15 +174,18 @@ impl BoxApi for CurlBox {
             let cookie = self.login(url, password)?;
             reply = self.get_hosts(url, Some(&cookie))?;
             if matches!(reply.status, 401 | 403) {
-                return Err(BoxError::Refused);
+                // Le mot de passe vient d'être accepté : c'est la session qui ne vaut rien.
+                return Err(BoxError::NoSession);
             }
             if reply.status == 200 {
                 *self.session.lock().unwrap_or_else(|e| e.into_inner()) =
                     Some((url.to_string(), cookie));
             }
         }
-        if reply.status != 200 {
-            return Err(BoxError::Unreachable);
+        match reply.status {
+            200 => {}
+            429 => return Err(BoxError::Busy),
+            _ => return Err(BoxError::Unreachable),
         }
         parse_hosts(&reply.body).ok_or(BoxError::Unreachable)
     }
@@ -253,7 +258,8 @@ box change leur nom), jamais leur adresse IP, et rien ne sort vers Internet. Dé
         label: "Mot de passe d'administration de la Bbox",
         help: "Celui de la page d'administration de la box (mabbox.bytel.fr), pas celui du Wi-Fi. \
 Il est gardé par Ostal Server et n'est jamais réaffiché. S'il est refusé, Ostal n'essaie plus tant \
-qu'il n'est pas changé (la box pourrait bloquer l'accès).",
+qu'il n'est pas changé (la box pourrait bloquer l'accès). Si la box limite les essais, Ostal attend \
+40 minutes puis réessaie ; si elle n'ouvre pas de session, il s'arrête après trois essais.",
     }],
     private_config: &["url"],
     normalize,
@@ -312,18 +318,34 @@ struct State {
     generation: u64,
     /// La génération pour laquelle la box a refusé le mot de passe : on ne le rejoue pas.
     refused_at: Option<u64>,
-    /// Date du dernier refus du mot de passe par la box (n'importe quelle origine).
-    last_refused: Option<f64>,
-    /// Les essais faits par l'API depuis ce refus (dates), pour les limiter.
+    /// La box demande d'attendre : la génération concernée et l'heure du prochain essai.
+    busy_until: Option<(u64, f64)>,
+    /// La génération concernée, et ses échecs de suite sans session ouverte (`BoxError::NoSession`).
+    no_session: Option<(u64, u32)>,
+    /// Le dernier échec d'ouverture de session (n'importe quelle origine) : sa date, et s'il disait que
+    /// le mot de passe est faux.
+    last_failure: Option<(f64, bool)>,
+    /// Les essais faits par l'API depuis cet échec (dates), pour les limiter.
     attempts: std::collections::VecDeque<f64>,
     health: Health,
 }
 
+/// La box limite les essais : on la laisse tranquille ce temps-là (entre 30 et 60 minutes).
+const BUSY_WAIT_S: f64 = 40.0 * 60.0;
+/// Autant d'échecs de suite sans session ouverte, et on n'appelle plus avant un changement de réglage :
+/// le mot de passe est peut-être faux.
+const NO_SESSION_MAX: u32 = 3;
 /// Après un refus : un essai par minute au plus, et ce nombre d'essais par heure.
 const ATTEMPT_GAP_S: f64 = 60.0;
 const ATTEMPTS_PER_HOUR: usize = 5;
 
 impl State {
+    /// La box n'ouvre pas de session, trop de fois de suite.
+    fn gave_up(&self) -> bool {
+        self.no_session
+            .is_some_and(|(g, n)| g == self.generation && n >= NO_SESSION_MAX)
+    }
+
     /// L'adresse et le mot de passe à utiliser, s'il y en a.
     fn current(&self) -> Option<(String, String)> {
         if self.enabled {
@@ -356,7 +378,9 @@ impl Bbox {
                 legacy: None,
                 generation: 1,
                 refused_at: None,
-                last_refused: None,
+                busy_until: None,
+                no_session: None,
+                last_failure: None,
                 attempts: std::collections::VecDeque::new(),
                 health: Health::Unknown,
             }),
@@ -388,6 +412,20 @@ impl Bbox {
         }
         st.generation += 1;
         st.refused_at = None;
+        st.busy_until = None;
+        st.no_session = None;
+        st.health = Health::Unknown;
+    }
+
+    /// Le mot de passe vient d'être essayé avec succès (`Hub::wifi_link`). S'il est le même qu'avant, aucun
+    /// réglage ne change et `on_change` n'est pas appelé : les anciens échecs sont oubliés ici, et la
+    /// nouvelle génération relance les relevés.
+    pub fn proved(&self) {
+        let mut st = self.lock();
+        st.generation += 1;
+        st.refused_at = None;
+        st.busy_until = None;
+        st.no_session = None;
         st.health = Health::Unknown;
     }
 
@@ -406,16 +444,17 @@ impl Bbox {
     }
 
     /// Un nouvel essai de mot de passe par l'API est-il permis ? Chaque modification d'adresse, de
-    /// mot de passe ou d'activation fait un login chez la box : **après un refus** (dans l'heure), un
+    /// mot de passe ou d'activation fait un login chez la box : **après un échec** (dans l'heure), un
     /// essai par minute au plus et `ATTEMPTS_PER_HOUR` par heure, pour ne pas faire bloquer l'accès à
-    /// la box (le premier essai qui suit un refus est libre : c'est le nouveau mot de passe). Sans refus
-    /// récent, aucune limite. Un essai permis après un refus est compté.
+    /// la box (le premier essai qui suit un échec est libre : c'est le nouveau mot de passe). Sans échec
+    /// récent, aucune limite. Un essai permis après un échec est compté. La phrase ne dit « refusé » que si
+    /// la box l'a dit.
     pub fn allow_attempt(&self, now: f64) -> Result<(), &'static str> {
         let mut st = self.lock();
-        if !st.last_refused.is_some_and(|at| now - at < 3600.0) {
+        let Some((_, refused)) = st.last_failure.filter(|(at, _)| now - at < 3600.0) else {
             st.attempts.clear();
             return Ok(());
-        }
+        };
         while st.attempts.front().is_some_and(|at| now - at >= 3600.0) {
             st.attempts.pop_front();
         }
@@ -424,10 +463,18 @@ impl Bbox {
             .back()
             .is_some_and(|at| now - at < ATTEMPT_GAP_S)
         {
-            return Err("La box a refusé le mot de passe : attendez une minute avant un nouvel essai (trop d'essais risquent de bloquer l'accès à la box).");
+            return Err(if refused {
+                "La box a refusé le mot de passe : attendez une minute avant un nouvel essai (trop d'essais risquent de bloquer l'accès à la box)."
+            } else {
+                "La box n'accepte pas de connexion pour l'instant : attendez une minute avant un nouvel essai (trop d'essais risquent de bloquer l'accès à la box)."
+            });
         }
         if st.attempts.len() >= ATTEMPTS_PER_HOUR {
-            return Err("La box a refusé le mot de passe et trop d'essais ont été faits : réessayez dans une heure (trop d'essais risquent de bloquer l'accès à la box).");
+            return Err(if refused {
+                "La box a refusé le mot de passe et trop d'essais ont été faits : réessayez dans une heure (trop d'essais risquent de bloquer l'accès à la box)."
+            } else {
+                "La box n'accepte pas de connexion et trop d'essais ont été faits : réessayez dans une heure (trop d'essais risquent de bloquer l'accès à la box)."
+            });
         }
         st.attempts.push_back(now);
         Ok(())
@@ -439,8 +486,8 @@ impl Bbox {
         let _one = self.call.lock().unwrap_or_else(|e| e.into_inner());
         self.api.reset();
         let result = self.api.hosts(url, password);
-        if result == Err(BoxError::Refused) {
-            self.lock().last_refused = Some(crate::security::now());
+        if let Err(e @ (BoxError::Refused | BoxError::Busy | BoxError::NoSession)) = result {
+            self.lock().last_failure = Some((crate::security::now(), e == BoxError::Refused));
         }
         result
     }
@@ -465,6 +512,10 @@ impl Extension for Bbox {
             ("unconfigured", None, None)
         } else if st.refused_at == Some(st.generation) {
             ("refused", None, None)
+        } else if st.gave_up() {
+            ("no_session", None, None)
+        } else if st.busy_until.is_some_and(|(g, _)| g == st.generation) {
+            ("busy", None, None)
         } else {
             match st.health {
                 Health::Unknown => ("waiting", None, None),
@@ -504,6 +555,12 @@ impl BoxConnector for Bbox {
     }
 
     fn hosts(&self) -> Result<Vec<Host>, BoxError> {
+        self.hosts_at(crate::security::now())
+    }
+}
+
+impl Bbox {
+    pub(crate) fn hosts_at(&self, now: f64) -> Result<Vec<Host>, BoxError> {
         let (url, password, generation) = {
             let st = self.lock();
             let Some((url, password)) = st.current() else {
@@ -513,6 +570,16 @@ impl BoxConnector for Bbox {
             if st.refused_at == Some(st.generation) {
                 return Err(BoxError::Refused);
             }
+            if st.gave_up() {
+                return Err(BoxError::NoSession);
+            }
+            // La box a demandé d'attendre : aucun appel d'ici là (une horloge reculée ne bloque rien).
+            if st
+                .busy_until
+                .is_some_and(|(g, at)| g == st.generation && now < at && now >= at - BUSY_WAIT_S)
+            {
+                return Err(BoxError::Busy);
+            }
             (url, password, st.generation)
         };
         let _one = self.call.lock().unwrap_or_else(|e| e.into_inner());
@@ -520,19 +587,50 @@ impl BoxConnector for Bbox {
         let mut st = self.lock();
         // Les réglages ont changé pendant l'appel : ce relevé ne dit rien de la nouvelle box.
         if st.generation == generation {
+            st.busy_until = None;
             match &result {
                 Ok(hosts) => {
+                    st.no_session = None;
                     let active = hosts.iter().filter(|h| h.active).count();
-                    st.health = Health::Ok(active, crate::security::now());
+                    st.health = Health::Ok(active, now);
+                }
+                Err(BoxError::Busy) => {
+                    st.busy_until = Some((generation, now + BUSY_WAIT_S));
+                    st.last_failure = Some((now, false));
+                    log::warn!(
+                        "bbox : la box refuse les essais pour l'instant, prochain essai dans {} min",
+                        (BUSY_WAIT_S / 60.0) as u64
+                    );
+                }
+                Err(BoxError::NoSession) => {
+                    let before = st.no_session.filter(|(g, _)| *g == generation);
+                    let failures = before.map_or(0, |(_, n)| n) + 1;
+                    st.no_session = Some((generation, failures));
+                    st.busy_until = Some((generation, now + BUSY_WAIT_S));
+                    st.last_failure = Some((now, false));
+                    if failures >= NO_SESSION_MAX {
+                        log::warn!(
+                            "bbox : la box n'ouvre pas de session, plus de nouvel essai avant un changement de réglage"
+                        );
+                    } else {
+                        log::warn!(
+                            "bbox : la box n'ouvre pas de session ({failures}/{NO_SESSION_MAX}), prochain essai dans {} min",
+                            (BUSY_WAIT_S / 60.0) as u64
+                        );
+                    }
                 }
                 Err(BoxError::Refused) => {
                     st.refused_at = Some(generation);
-                    st.last_refused = Some(crate::security::now());
+                    st.last_failure = Some((now, true));
                     log::warn!(
                         "bbox : mot de passe refusé, plus de nouvel essai avant d'en donner un autre"
                     );
                 }
                 Err(BoxError::Unreachable) => st.health = Health::Unreachable,
+            }
+            // Tant qu'on réessaie, c'est une attente ; `NoSession` dit qu'il faut un geste.
+            if result == Err(BoxError::NoSession) && !st.gave_up() {
+                return Err(BoxError::Busy);
             }
         }
         result
@@ -576,6 +674,8 @@ mod tests {
         resets: AtomicUsize,
         refuse: std::sync::atomic::AtomicBool,
         down: std::sync::atomic::AtomicBool,
+        busy: std::sync::atomic::AtomicBool,
+        no_session: std::sync::atomic::AtomicBool,
     }
 
     impl BoxApi for Counting {
@@ -583,6 +683,12 @@ mod tests {
             self.calls.fetch_add(1, Ordering::SeqCst);
             if self.refuse.load(Ordering::SeqCst) {
                 return Err(BoxError::Refused);
+            }
+            if self.busy.load(Ordering::SeqCst) {
+                return Err(BoxError::Busy);
+            }
+            if self.no_session.load(Ordering::SeqCst) {
+                return Err(BoxError::NoSession);
             }
             if self.down.load(Ordering::SeqCst) {
                 return Err(BoxError::Unreachable);
@@ -704,6 +810,155 @@ mod tests {
         assert_eq!(state_of(&bbox, true), "unreachable");
         api.down.store(false, Ordering::SeqCst);
         assert!(bbox.hosts().is_ok());
+    }
+
+    /// Une box d'essai sur 127.0.0.1 : la liste demande une session (401), l'ouverture de session répond
+    /// `login`. Rend son adresse.
+    fn box_answering(login: &'static str) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().take(3) {
+                let mut stream = stream.unwrap();
+                let mut head = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = stream.read(&mut buf).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    head.extend_from_slice(&buf[..n]);
+                }
+                let status = if head.starts_with(b"POST") {
+                    login
+                } else {
+                    "401 Unauthorized"
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+            }
+        });
+        url
+    }
+
+    #[test]
+    fn only_401_and_403_mean_that_the_password_is_wrong() {
+        for (login, expected) in [
+            ("401 Unauthorized", BoxError::Refused),
+            ("403 Forbidden", BoxError::Refused),
+            ("429 Too Many Requests", BoxError::Busy),
+            ("200 OK", BoxError::NoSession), // sans cookie
+            ("400 Bad Request", BoxError::NoSession),
+            // Session acceptée, puis liste refusée : le mot de passe est bon.
+            ("200 OK\r\nSet-Cookie: BBOX_ID=essai", BoxError::NoSession),
+            ("503 Service Unavailable", BoxError::Unreachable),
+        ] {
+            let url = box_answering(login);
+            assert_eq!(
+                CurlBox::default().hosts(&url, "mdp"),
+                Err(expected),
+                "{login}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_box_that_limits_attempts_is_left_alone_then_tried_again() {
+        let api = Arc::new(Counting::default());
+        api.busy.store(true, Ordering::SeqCst);
+        let bbox = Bbox::new(api.clone());
+        let config = json!({"url": "https://mabbox.bytel.fr"});
+        bbox.start(&settings_of(true, &config, &secrets("mdp")));
+        let t = 1_000_000.0;
+        assert_eq!(bbox.hosts_at(t), Err(BoxError::Busy));
+        assert_eq!(state_of(&bbox, true), "busy");
+        // Un relevé toutes les 2 minutes : rien ne part avant 30 minutes au moins.
+        for k in 1..=15 {
+            assert_eq!(bbox.hosts_at(t + 120.0 * f64::from(k)), Err(BoxError::Busy));
+        }
+        assert_eq!(api.calls.load(Ordering::SeqCst), 1);
+        // Dans l'heure, un nouvel essai part tout seul ; la box va mieux.
+        api.busy.store(false, Ordering::SeqCst);
+        assert!(bbox.hosts_at(t + 3_600.0).is_ok());
+        assert_eq!(state_of(&bbox, true), "ok");
+        // Un autre mot de passe n'attend pas.
+        api.busy.store(true, Ordering::SeqCst);
+        assert_eq!(bbox.hosts_at(t + 4_000.0), Err(BoxError::Busy));
+        api.busy.store(false, Ordering::SeqCst);
+        bbox.on_change(
+            &settings_of(true, &config, &secrets("autre")),
+            &Changes::default(),
+        );
+        assert!(bbox.hosts_at(t + 4_001.0).is_ok());
+    }
+
+    #[test]
+    fn a_box_that_never_opens_a_session_is_no_longer_called() {
+        let api = Arc::new(Counting::default());
+        api.no_session.store(true, Ordering::SeqCst);
+        let bbox = Bbox::new(api.clone());
+        let config = json!({"url": "https://mabbox.bytel.fr"});
+        bbox.start(&settings_of(true, &config, &secrets("mdp")));
+        let t = 1_000_000.0;
+        let every_two_minutes = |from: f64| {
+            for k in 0..360 {
+                let _ = bbox.hosts_at(from + 120.0 * f64::from(k));
+            }
+        };
+        // Douze heures de relevés : trois essais, pas un de plus.
+        every_two_minutes(t);
+        assert_eq!(api.calls.load(Ordering::SeqCst), 3);
+        assert_eq!(state_of(&bbox, true), "no_session");
+        assert_eq!(bbox.hosts_at(t + 45_000.0), Err(BoxError::NoSession));
+        // Un nouveau réglage repart de zéro ; un succès aussi.
+        bbox.on_change(
+            &settings_of(true, &config, &secrets("autre")),
+            &Changes::default(),
+        );
+        let t = t + 50_000.0;
+        assert_eq!(bbox.hosts_at(t), Err(BoxError::Busy));
+        assert_eq!(state_of(&bbox, true), "busy");
+        api.no_session.store(false, Ordering::SeqCst);
+        assert!(bbox.hosts_at(t + 3_600.0).is_ok());
+        api.no_session.store(true, Ordering::SeqCst);
+        every_two_minutes(t + 4_000.0);
+        assert_eq!(api.calls.load(Ordering::SeqCst), 3 + 2 + 3);
+        // « Trop d'essais » (429) : on continue de réessayer.
+        api.no_session.store(false, Ordering::SeqCst);
+        api.busy.store(true, Ordering::SeqCst);
+        bbox.on_change(
+            &settings_of(true, &config, &secrets("autre")),
+            &Changes::default(),
+        );
+        every_two_minutes(t + 100_000.0);
+        assert_eq!(api.calls.load(Ordering::SeqCst), 8 + 18);
+        assert_eq!(state_of(&bbox, true), "busy");
+    }
+
+    #[test]
+    fn a_box_that_limits_attempts_is_never_said_to_refuse_the_password() {
+        for (refuse, no_session) in [(false, false), (false, true), (true, false)] {
+            let api = Arc::new(Counting::default());
+            api.refuse.store(refuse, Ordering::SeqCst);
+            api.no_session.store(no_session, Ordering::SeqCst);
+            api.busy.store(!refuse && !no_session, Ordering::SeqCst);
+            let bbox = Bbox::new(api);
+            assert!(bbox.probe("https://mabbox.bytel.fr", "mdp").is_err());
+            let now = crate::security::now();
+            assert!(bbox.allow_attempt(now).is_ok());
+            let minute = bbox.allow_attempt(now + 1.0).unwrap_err();
+            for k in 1..5 {
+                assert!(bbox.allow_attempt(now + 61.0 * f64::from(k)).is_ok());
+            }
+            let hour = bbox.allow_attempt(now + 400.0).unwrap_err();
+            assert!(minute.contains("une minute") && hour.contains("une heure"));
+            for text in [minute, hour] {
+                assert_eq!(text.contains("refusé le mot de passe"), refuse, "{text}");
+            }
+        }
     }
 
     #[test]

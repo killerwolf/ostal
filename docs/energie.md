@@ -30,8 +30,9 @@ L'API ne règle rien : `PUT /api/extensions/linky` répond 403 pour tous les com
 - **À l'activation**, l'historique est repris par morceaux (180 jours de relevés journaliers par appel,
   jusqu'à 3 ans ; 7 jours de courbe), au plus un appel par minute.
 - **Erreurs** : 401 ou 403 → le jeton est refusé, plus aucun appel tant que le jeton ou le PRM ne
-  change pas ; 429 ou 5xx → nouvel essai espacé (1 à 15 min) ; 400 pendant la reprise → fin de
-  l'historique disponible ; un refus de la courbe ne bloque jamais les jours.
+  change pas ; 429 ou 5xx → nouvel essai espacé (1 à 15 min) ; 400 pendant la reprise → on
+  passe au morceau d'avant ; réponse illisible → même morceau redemandé une heure puis un jour après,
+  puis sauté ; deux morceaux sautés de suite → fin de l'historique disponible ; un refus de la courbe ne bloque jamais les jours.
 
 ## Données gardées
 

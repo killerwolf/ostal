@@ -226,22 +226,27 @@ capteur sur pile, appuyez sur son bouton juste avant pour le réveiller.
 
 ## Utilisation
 
-Trois onglets en haut de la fenêtre :
+L'application de bureau a trois onglets, les mêmes que l'app web :
 
-- **Appareils** : la liste à gauche, la fiche de l'appareil sélectionné à droite.
-- **Plan de la maison** : « ✏ Modifier le plan » pour dessiner les pièces et y glisser vos
-  appareils, puis « ✔ Terminer » pour suivre leur état en direct.
-- **Automatismes** : « + Nouvelle règle », puis choisissez Quand, Si et Alors. Le bouton
-  « Essayer maintenant » exécute la règle tout de suite.
+- **Maison** : vos appareils par pièce, en **Liste** ou sur le **Plan**. Sur le plan, « ✏ Modifier le
+  plan » sert à dessiner les pièces et à y glisser vos appareils, puis « ✔ Terminer ».
+- **Températures** : les courbes de tous les thermomètres.
+- **Caméras** : la mosaïque, le direct et les événements détectés.
 
-Les règles sont exécutées par **le serveur**, en continu, même quand aucun client n'est ouvert :
-les notifications sont envoyées aux clients connectés (un client fermé n'en reçoit pas).
+Les **automatismes** sont dans le menu **Présentation › Automatismes** (⌥⌘A) de l'application de
+bureau : « + Nouvelle règle », puis Quand, Seulement si et Alors ; « Essayer maintenant » exécute la
+règle tout de suite. Détails : [docs/utilisation.md](docs/utilisation.md) et, pour l'iPhone et l'iPad,
+[docs/web-app.md](docs/web-app.md).
+
+Les règles sont exécutées par **le serveur**, en continu, même quand aucun client n'est ouvert. Leurs
+notifications vont aux applications de bureau ouvertes, et aux iPhone et iPad abonnés, même app fermée
+([docs/notifications.md](docs/notifications.md)).
 
 ## Vos données
 
 Tout reste sur le Mac du **serveur**, dans
 `~/Library/Application Support/dev.ostal.OstalServer/` : identité du
-contrôleur, appareils, plan, règles, 7 jours d'historique des mesures, compte et certificat du
+contrôleur, appareils, plan, règles, 7 jours d'historique des mesures, comptes et certificat du
 serveur. Le client ne garde que l'adresse du serveur, l'empreinte du certificat et un jeton de
 session. Rien n'est envoyé ailleurs que dans les cas de la liste ci-dessous. Détails :
 [docs/donnees.md](docs/donnees.md).
@@ -269,8 +274,8 @@ des mesures y est gardé **7 jours**.
 
 - Projet personnel, en cours d'évolution, testé uniquement sur macOS.
 - L'application ne vérifie pas que les appareils sont certifiés Matter.
-- Pas encore de déclencheur « appui sur un bouton ». Pas de serveur Linux ni
-  de comptes multiples (hors version 1). L'accès à distance passe par Tailscale (voir plus haut).
+- Pas encore de déclencheur « appui sur un bouton ». Pas de serveur Linux. Les automatismes se
+  modifient dans l'application de bureau, pas dans l'app web. L'accès à distance passe par Tailscale (voir plus haut).
 - Le serveur n'est pas signé avec un certificat Apple payant (signature « ad hoc ») : le pare-feu
   macOS demande une autorisation manuelle, voir le guide d'installation.
 - Certains capteurs sur pile s'appairent difficilement : voir

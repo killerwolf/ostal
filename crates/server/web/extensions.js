@@ -139,6 +139,8 @@ export function bboxStatusText(view) {
     case "unconfigured": return "Le mot de passe de la box manque : Ostal n'interroge pas la box tant qu'il n'est pas saisi dans Ostal Server.";
     case "waiting": return "Premier relevé en cours…";
     case "unreachable": return "La box ne répond pas pour l'instant : la présence est figée, le mode de la maison ne change pas.";
+    case "busy": return "La box n'accepte pas de connexion pour l'instant : la présence est figée, nouvel essai dans moins d'une heure.";
+    case "no_session": return "La box n'ouvre pas de session : la présence est figée. Ostal n'essaiera plus tant que la box n'est pas reliée de nouveau dans Ostal Server ; vérifiez son mot de passe.";
     case "refused": return "La box refuse le mot de passe. Ostal n'essaiera plus tant qu'il ne change pas (la box pourrait bloquer l'accès).";
     case "ok": return Number.isFinite(status.last_ok) ? `Box reliée : ${seen} sur le Wi-Fi (relevé à ${clock(status.last_ok)}).` : `Box reliée : ${seen} sur le Wi-Fi.`;
     default: return "";

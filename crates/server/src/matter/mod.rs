@@ -73,6 +73,8 @@ pub(crate) struct Interview {
     pub endpoints: TrackedEndpoints,
     /// `device_id` à 0 : attribué ici, ou repris de l'ancienne lecture (même endpoint).
     pub bridged: Vec<StoredBridgedDevice>,
+    /// Endpoints restés sans réponse derrière un pont.
+    pub silent: HashSet<u16>,
 }
 
 /// Un appareil résolu : le nœud qui le porte et ses endpoints suivis.
@@ -80,6 +82,78 @@ pub(crate) struct Resolved {
     pub node_id: u64,
     pub name: String,
     pub endpoints: TrackedEndpoints,
+}
+
+/// Un identifiant d'appareil ponté encore libre, ajouté à `taken`.
+fn free_bridged_id(taken: &mut HashSet<u64>) -> u64 {
+    let mut rng = rand::thread_rng();
+    loop {
+        let id = rng.gen_range(BRIDGED_ID_MIN..=BRIDGED_ID_MAX);
+        if taken.insert(id) {
+            return id;
+        }
+    }
+}
+
+/// Le nom d'un nœud qui n'en a annoncé aucun à l'appairage.
+fn unnamed_node(node_id: u64) -> String {
+    format!("Nœud {node_id:016X}")
+}
+
+/// Le nom à garder après une relecture : celui qu'on avait, si l'appareil n'a donné cette fois que son
+/// produit (son nom peut n'avoir pas répondu).
+fn better_name(old: &str, new: String, product: Option<&str>, unnamed: &str) -> String {
+    let fallback = new == unnamed || product == Some(new.as_str());
+    if fallback && !old.is_empty() && old != unnamed {
+        old.to_string()
+    } else {
+        new
+    }
+}
+
+/// Une lecture de structure ajoute et met à jour ; elle ne retire **jamais** un appareil ponté, dont
+/// l'identifiant, le nom et l'icône choisis seraient perdus : une liste courte vient peut-être d'un pont
+/// qui démarre.
+fn apply_interview(n: &mut StoredNode, taken: &mut HashSet<u64>, iv: Interview) {
+    let mut missed = false;
+    for mut b in std::mem::take(&mut n.bridged) {
+        // Muet cette fois : sa description date, tout est à relire à la prochaine session.
+        missed |= iv.silent.contains(&b.endpoint);
+        if let Some(new) = iv.bridged.iter().find(|i| i.endpoint == b.endpoint) {
+            let unnamed = node::unnamed(b.endpoint);
+            b.name = better_name(&b.name, new.name.clone(), new.product.as_deref(), &unnamed);
+            b.vendor = new.vendor.clone().or(b.vendor);
+            b.product = new.product.clone().or(b.product);
+            b.device_types = new.device_types.clone();
+            b.endpoints = new.endpoints.clone();
+        }
+        n.bridged.push(b);
+    }
+    add_bridged(n, taken, iv.bridged);
+    if let Some(name) = iv.name {
+        n.name = if n.interviewed {
+            better_name(&n.name, name, iv.product.as_deref(), "")
+        } else {
+            name
+        };
+    }
+    n.vendor = iv.vendor.or(n.vendor.take());
+    n.product = iv.product.or(n.product.take());
+    n.device_types = iv.device_types;
+    n.endpoints = iv.endpoints;
+    n.interviewed = true;
+    if !missed {
+        n.interview_version = INTERVIEW_VERSION;
+    }
+}
+
+fn add_bridged(n: &mut StoredNode, taken: &mut HashSet<u64>, found: Vec<StoredBridgedDevice>) {
+    for mut b in found {
+        if !n.bridged.iter().any(|o| o.endpoint == b.endpoint) {
+            b.device_id = free_bridged_id(taken);
+            n.bridged.push(b);
+        }
+    }
 }
 
 impl Ctx {
@@ -143,52 +217,29 @@ impl Ctx {
         None
     }
 
-    /// Applique une lecture de structure. Les appareils pontés gardent leur identifiant,
-    /// leur nom et leur icône choisis d'une lecture à l'autre (même endpoint) ; ceux qui
-    /// ont disparu sont retirés et leurs identifiants retournés.
-    pub fn set_interview(&self, node_id: u64, iv: Interview) -> Vec<u64> {
+    /// Applique une lecture de structure (voir `apply_interview`).
+    pub fn set_interview(&self, node_id: u64, iv: Interview) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let mut taken: HashSet<u64> = state.device_ids().into_iter().collect();
         let Some(n) = state.nodes.iter_mut().find(|n| n.node_id == node_id) else {
-            return Vec::new();
+            return;
         };
-        let mut bridged = iv.bridged;
-        for b in &mut bridged {
-            if let Some(old) = n.bridged.iter().find(|o| o.endpoint == b.endpoint) {
-                b.device_id = old.device_id;
-                b.custom_name = old.custom_name.clone();
-                b.icon = old.icon;
-            } else {
-                let mut rng = rand::thread_rng();
-                loop {
-                    let id = rng.gen_range(BRIDGED_ID_MIN..=BRIDGED_ID_MAX);
-                    if taken.insert(id) {
-                        b.device_id = id;
-                        break;
-                    }
-                }
-            }
-        }
-        let removed: Vec<u64> = n
-            .bridged
-            .iter()
-            .filter(|o| !bridged.iter().any(|b| b.endpoint == o.endpoint))
-            .map(|o| o.device_id)
-            .collect();
-        if let Some(name) = iv.name {
-            n.name = name;
-        }
-        n.vendor = iv.vendor;
-        n.product = iv.product;
-        n.device_types = iv.device_types;
-        n.endpoints = iv.endpoints;
-        n.bridged = bridged;
-        n.interviewed = true;
-        n.interview_version = INTERVIEW_VERSION;
+        apply_interview(n, &mut taken, iv);
         if let Err(e) = persistence::save(&self.state_path, &state) {
             log::error!("sauvegarde impossible : {e:#}");
         }
-        removed
+    }
+
+    /// Ajoute des appareils que le pont expose depuis sa description. Aucun autre n'est touché.
+    pub fn add_bridged(&self, node_id: u64, found: Vec<StoredBridgedDevice>) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut taken: HashSet<u64> = state.device_ids().into_iter().collect();
+        if let Some(n) = state.nodes.iter_mut().find(|n| n.node_id == node_id) {
+            add_bridged(n, &mut taken, found);
+        }
+        if let Err(e) = persistence::save(&self.state_path, &state) {
+            log::error!("sauvegarde impossible : {e:#}");
+        }
     }
 
     /// Nom et icône choisis pour un appareil (nœud ou ponté) ; retourne sa fiche à jour.
@@ -873,7 +924,7 @@ async fn pair(
                         .name
                         .clone()
                         .filter(|n| !n.is_empty())
-                        .unwrap_or_else(|| format!("Nœud {node_id:016X}"));
+                        .unwrap_or_else(|| unnamed_node(node_id));
                     let stored = StoredNode {
                         node_id,
                         name: name.clone(),
@@ -1023,6 +1074,70 @@ fn explain_commission_error(err: &str) -> String {
 mod tests {
     use super::*;
     use crate::home::Symbol;
+
+    #[test]
+    fn new_bridged_devices_are_added_without_touching_the_others() {
+        let device = |endpoint, device_id| StoredBridgedDevice {
+            endpoint,
+            device_id,
+            custom_name: (device_id != 0).then(|| "Volet du salon".to_string()),
+            ..Default::default()
+        };
+        let mut node = StoredNode {
+            node_id: 0x10,
+            bridged: vec![device(3, BRIDGED_ID_MIN)],
+            ..Default::default()
+        };
+        let mut taken = HashSet::from([0x10, BRIDGED_ID_MIN]);
+        add_bridged(&mut node, &mut taken, vec![device(3, 0), device(4, 0)]);
+        let bridged = &node.bridged;
+        assert_eq!(bridged.len(), 2);
+        assert_eq!(bridged[0], device(3, BRIDGED_ID_MIN));
+        assert_eq!(bridged[1].endpoint, 4);
+        assert!((BRIDGED_ID_MIN + 1..=BRIDGED_ID_MAX).contains(&bridged[1].device_id));
+    }
+
+    #[test]
+    fn a_new_reading_never_removes_a_bridged_device_nor_its_names() {
+        let device = |endpoint, name: &str| StoredBridgedDevice {
+            endpoint,
+            name: name.into(),
+            ..Default::default()
+        };
+        let known = |endpoint, id| StoredBridgedDevice {
+            device_id: id,
+            custom_name: Some("Volet choisi".into()),
+            vendor: Some("Marque".into()),
+            ..device(endpoint, "Volet du pont")
+        };
+        let mut node = StoredNode {
+            node_id: 0x10,
+            interviewed: true,
+            bridged: vec![known(3, BRIDGED_ID_MIN), known(4, BRIDGED_ID_MIN + 1)],
+            ..Default::default()
+        };
+        let mut taken = HashSet::from([0x10, BRIDGED_ID_MIN, BRIDGED_ID_MIN + 1]);
+        // Le pont ne montre plus le 4 ; le 3 n'a pas donné son nom ; le 5 est nouveau.
+        let reading = |silent: &[u16]| Interview {
+            name: None,
+            vendor: None,
+            product: None,
+            device_types: Vec::new(),
+            endpoints: Default::default(),
+            bridged: vec![device(3, "Appareil 3"), device(5, "Prise")],
+            silent: silent.iter().copied().collect(),
+        };
+        apply_interview(&mut node, &mut taken, reading(&[4]));
+        assert_eq!(node.bridged.len(), 3);
+        assert_eq!(node.bridged[0], known(3, BRIDGED_ID_MIN));
+        assert_eq!(node.bridged[1], known(4, BRIDGED_ID_MIN + 1));
+        assert_eq!(node.bridged[2].name, "Prise");
+        // Le 4 s'est tu : tout sera relu à la prochaine session. Puis la lecture est complète.
+        assert_eq!(node.interview_version, 0);
+        apply_interview(&mut node, &mut taken, reading(&[]));
+        assert_eq!(node.bridged.len(), 3);
+        assert_eq!(node.interview_version, INTERVIEW_VERSION);
+    }
 
     #[test]
     fn network_backoff_grows_then_caps() {

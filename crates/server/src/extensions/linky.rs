@@ -12,7 +12,8 @@
 //!   second essai entre 9 h 30 et 10 h si la veille manque, rien après 10 h. Voir `conso.rs`.
 //! - **Erreurs** : jeton refusé (401 ou 403 sur le quotidien) ⇒ plus aucun appel tant que le PRM
 //!   ou le jeton ne change pas, même après un redémarrage ; 400 ⇒ jamais rejoué (la tranche est
-//!   sautée) ; 429, 5xx ou pas de réponse ⇒ nouvel essai après 1, 2, 4… minutes (15 au plus), sans
+//!   sautée) ; réponse illisible pendant la reprise ⇒ la même tranche est redemandée après une heure,
+//!   puis après un jour, puis sautée ; deux tranches sautées de suite finissent la reprise ; 429, 5xx ou pas de réponse ⇒ nouvel essai après 1, 2, 4… minutes (15 au plus), sans
 //!   sortir de la fenêtre pour le relevé du jour. La courbe est à part : un refus sur la courbe (non
 //!   activée chez Enedis) ne bloque jamais le quotidien.
 //! - Les séries restent quand on l'éteint (masquées) ; « Délier » ou un autre PRM les efface.
@@ -44,6 +45,11 @@ const DAILY_CHUNK_DAYS: i64 = 180;
 const CURVE_DAYS: i64 = 7;
 /// Le relevé du jour redemande la dernière semaine (corrections d'Enedis, jours manqués).
 const REFRESH_DAYS: i64 = 7;
+/// Une réponse illisible pendant la reprise : la même tranche est redemandée après ces attentes, puis
+/// sautée.
+const BACKFILL_RETRY_S: [f64; 2] = [3600.0, 86_400.0];
+/// Autant de tranches sautées de suite finissent la reprise.
+const BACKFILL_MAX_SKIPPED: u8 = 2;
 const TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_BYTES: usize = 1024 * 1024;
 
@@ -356,6 +362,11 @@ struct Inner {
     daily_retry_at: f64,
     curve_failures: u32,
     curve_retry_at: f64,
+    /// La reprise de l'historique : réponses illisibles pour la tranche en cours, prochain essai de
+    /// cette tranche, tranches sautées de suite. En mémoire seulement.
+    backfill_tries: usize,
+    backfill_retry_at: f64,
+    backfill_skipped: u8,
     /// Le jour du relevé quotidien et le nombre d'essais aboutis ce jour-là (réponse ou 400).
     refresh_day: Option<NaiveDate>,
     refresh_tries: u8,
@@ -363,6 +374,26 @@ struct Inner {
     curve_day: Option<NaiveDate>,
     /// La dernière demande de courbe a été refusée (courbe non activée chez Enedis ?).
     curve_unavailable: bool,
+}
+
+impl Inner {
+    fn restart_backfill_tries(&mut self) {
+        self.backfill_tries = 0;
+        self.backfill_retry_at = 0.0;
+        self.backfill_skipped = 0;
+    }
+
+    /// Renonce à une tranche de l'historique et passe à celle d'avant ; après deux de suite, il n'y a
+    /// sans doute plus rien : la reprise est finie.
+    fn skip_backfill_chunk(&mut self, job: &Job) {
+        self.backfill_tries = 0;
+        self.backfill_retry_at = 0.0;
+        self.backfill_skipped += 1;
+        self.saved.backfill_until = Some(job.from.format("%Y-%m-%d").to_string());
+        if self.backfill_skipped >= BACKFILL_MAX_SKIPPED {
+            self.saved.backfill_done = true;
+        }
+    }
 }
 
 /// Le relevé de la veille, pour la tuile « Hier ».
@@ -420,6 +451,9 @@ impl Linky {
                 daily_retry_at: 0.0,
                 curve_failures: 0,
                 curve_retry_at: 0.0,
+                backfill_tries: 0,
+                backfill_retry_at: 0.0,
+                backfill_skipped: 0,
                 refresh_day: None,
                 refresh_tries: 0,
                 curve_day: None,
@@ -482,6 +516,7 @@ impl Linky {
             inner.daily_retry_at = 0.0;
             inner.curve_failures = 0;
             inner.curve_retry_at = 0.0;
+            inner.restart_backfill_tries();
             inner.last_call = None;
         }
         let rejected = account
@@ -510,6 +545,7 @@ impl Linky {
         inner.refresh_day = None;
         inner.curve_day = None;
         inner.curve_unavailable = false;
+        inner.restart_backfill_tries();
         self.save(&inner);
     }
 
@@ -537,6 +573,9 @@ impl Linky {
             now >= inner.daily_retry_at || now < inner.daily_retry_at - conso::RETRY_MAX_S;
         let curve_ready =
             now >= inner.curve_retry_at || now < inner.curve_retry_at - conso::RETRY_MAX_S;
+        let [.., longest] = BACKFILL_RETRY_S;
+        let backfill_ready = daily_ready
+            && (now >= inner.backfill_retry_at || now < inner.backfill_retry_at - longest);
         let oldest = today - Days::days(conso::DAILY_KEEP_DAYS);
         let s = &mut inner.saved;
         let daily_chunk = |until: NaiveDate| -> Option<Job> {
@@ -549,7 +588,7 @@ impl Linky {
             })
         };
         // 1. À l'activation, quelle que soit l'heure : les six derniers mois d'abord…
-        if !s.backfill_done && s.backfill_until.is_none() && daily_ready {
+        if !s.backfill_done && s.backfill_until.is_none() && backfill_ready {
             return daily_chunk(today);
         }
         // … puis la courbe des 7 derniers jours…
@@ -562,7 +601,7 @@ impl Linky {
             });
         }
         // … puis le reste de l'historique, en remontant.
-        if !s.backfill_done && daily_ready {
+        if !s.backfill_done && backfill_ready {
             let until = s
                 .backfill_until
                 .as_deref()
@@ -689,6 +728,7 @@ impl Linky {
                 inner.health = Health::Ok;
                 inner.daily_failures = 0;
                 if job.purpose == Purpose::Backfill {
+                    inner.restart_backfill_tries();
                     // Plus rien avant : l'historique d'Enedis s'arrête là.
                     if days.is_empty() {
                         inner.saved.backfill_done = true;
@@ -710,11 +750,18 @@ impl Linky {
                 }
             }
             (kind, Ok(_)) => {
-                // Pas la forme attendue : rejouer ne changerait rien.
+                // Pas la forme attendue : jamais rejoué tout de suite.
                 inner.health = Health::BadReply;
                 match kind {
+                    // Souvent une page de maintenance : la tranche a encore deux chances.
                     Kind::Daily if job.purpose == Purpose::Backfill => {
-                        inner.saved.backfill_done = true
+                        match BACKFILL_RETRY_S.get(inner.backfill_tries) {
+                            Some(wait) => {
+                                inner.backfill_tries += 1;
+                                inner.backfill_retry_at = now + wait;
+                            }
+                            None => inner.skip_backfill_chunk(&job),
+                        }
                     }
                     Kind::Daily => count_try(&mut inner),
                     Kind::Curve => {
@@ -729,7 +776,7 @@ impl Linky {
             }
             (Kind::Daily, Err(FetchError::BadRequest)) => {
                 if job.purpose == Purpose::Backfill {
-                    inner.saved.backfill_done = true;
+                    inner.skip_backfill_chunk(&job);
                 } else {
                     count_try(&mut inner);
                 }
@@ -1245,7 +1292,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bad_request_during_backfill_ends_it_without_replay() {
+    fn two_bad_requests_in_a_row_during_backfill_end_it_without_replay() {
         let fake = Arc::new(Fake::default());
         let l = linky(&fake, None);
         l.apply(&Setup::on().settings(), true);
@@ -1257,7 +1304,10 @@ mod tests {
             .fetch(Kind::Curve, PRM, "", day("2026-11-30"), day("2026-12-07"))
             .unwrap()));
         fake.then(Err(FetchError::BadRequest)); // « antérieure à la mise en service du compteur »
-        assert_eq!(run(&l, t, t + Days::minutes(20)), 3);
+        fake.then(Err(FetchError::BadRequest));
+        assert_eq!(run(&l, t, t + Days::minutes(20)), 4);
+        let calls = fake.calls();
+        assert_eq!(calls[3].2, calls[2].1, "la tranche d'avant, pas la même");
         assert!(!l.energy_at(true, day("2026-12-07")).backfilling);
         // Une réponse vide (rien avant) finit aussi la reprise.
         let fake = Arc::new(Fake::default());
@@ -1269,7 +1319,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unexpected_reply_is_said_and_skipped() {
+    fn an_unreadable_reply_during_backfill_is_said_then_asked_again_later() {
         let fake = Arc::new(Fake::default());
         let l = linky(&fake, None);
         l.apply(&Setup::on().settings(), true);
@@ -1278,7 +1328,41 @@ mod tests {
         assert!(l.poll(secs(t), t));
         let e = l.energy_at(true, day("2026-12-07"));
         assert_eq!(e.state, "unexpected");
-        assert!(!e.backfilling, "pas rejoué en boucle");
+        assert!(e.backfilling, "la reprise n'est pas finie");
+        let daily = || -> Vec<_> {
+            let mut calls = fake.calls();
+            calls.retain(|c| c.0 == Kind::Daily);
+            calls
+        };
+        // Pas en boucle : rien d'autre que la courbe pendant une heure…
+        run(&l, t + Days::minutes(1), t + Days::minutes(59));
+        assert_eq!(daily().len(), 1);
+        // … puis la même tranche, et tout l'historique suit.
+        run(&l, t + Days::minutes(60), t + Days::minutes(90));
+        let calls = daily();
+        assert_eq!(calls[1], calls[0]);
+        assert!(!l.energy_at(true, day("2026-12-07")).backfilling);
+        let oldest = day("2026-12-07") - Days::days(conso::DAILY_KEEP_DAYS);
+        assert_eq!(calls.last().unwrap().1, oldest);
+    }
+
+    #[test]
+    fn replies_that_stay_unreadable_cost_six_calls_then_the_backfill_stops() {
+        let fake = Arc::new(Fake::default());
+        let l = linky(&fake, None);
+        l.apply(&Setup::on().settings(), true);
+        // La courbe est à part : seulement le quotidien ici.
+        l.lock().saved.curve_backfill_done = true;
+        for _ in 0..30 {
+            fake.then(Ok(b"<html>maintenance</html>".to_vec()));
+        }
+        // De midi à minuit seulement, trois jours de suite : hors de la fenêtre du relevé du jour.
+        for date in ["2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10"] {
+            run(&l, at(date, 12, 0), at(date, 23, 59));
+        }
+        let calls = fake.calls();
+        assert_eq!(calls.len(), 6, "{calls:?}");
+        assert!(l.lock().saved.backfill_done);
     }
 
     #[test]

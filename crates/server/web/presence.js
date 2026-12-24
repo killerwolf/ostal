@@ -31,18 +31,26 @@ const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 /** L'initiale d'une pastille. */
 export const initial = (name) => ([...String(name).trim()][0] ?? "?").toUpperCase();
 
+/** Ce qui empêche de lire la box : une panne passe toute seule, un mot de passe refusé ou à vérifier demande un geste. */
+function boxNote(link) {
+  if (link === "refused") return "La box refuse le mot de passe : la présence n'est plus à jour. Donnez le bon dans Ostal Server, sur le Mac.";
+  if (link === "no_session") return "La box n'ouvre pas de session : la présence n'est plus à jour. Vérifiez son mot de passe dans Ostal Server, sur le Mac.";
+  if (link === "unreachable") return "La box ne répond pas : la présence peut ne pas être à jour.";
+  return "";
+}
+
 /** La carte « Présence » de l'accueil, ou `null` quand il n'y a rien à dire (pas de box, personne
  *  de connu) : l'app web se comporte alors comme avant.
  *  - `lead` : « À la maison : vous et Sam » ;
  *  - `away` : « Léa n'est pas là depuis 17:20 » (neutre : aucun genre n'est supposé) ;
  *  - `mode` : « Mode Présent, automatique » ;
- *  - `note` : la box ne répond pas, la présence affichée peut être dépassée ;
+ *  - `note` : la box ne répond pas, refuse le mot de passe ou n'ouvre pas de session, la présence affichée peut être dépassée ;
  *  - `people` : les pastilles, ceux qui sont là d'abord. */
 export function presenceCard(view, mode) {
   if (!view) return null;
   const people = Array.isArray(view.people) ? view.people.filter((p) => p.state === "home" || p.state === "away") : [];
-  const boxDown = view.box_link === "unreachable" || view.box_link === "refused";
-  if (!people.length && !view.auto_mode && !boxDown) return null;
+  const note = boxNote(view.box_link);
+  if (!people.length && !view.auto_mode && !note) return null;
   const home = people.filter((p) => p.state === "home").sort((a, b) => Number(b.me) - Number(a.me));
   const away = people.filter((p) => p.state === "away").sort((a, b) => Number(b.me) - Number(a.me));
   const lead = home.length ? `À la maison : ${joinNames(home.map(label))}` : "Personne n'est à la maison";
@@ -57,7 +65,7 @@ export function presenceCard(view, mode) {
     lead,
     away: awayText,
     mode: `Mode ${modeLabel(mode)}${view.auto_mode ? ", automatique" : ""}`,
-    note: boxDown ? "La box ne répond pas : la présence peut ne pas être à jour." : "",
+    note,
     people: [...home, ...away].map((p) => ({
       name: p.me ? "Vous" : p.name,
       initial: initial(p.name),

@@ -2025,6 +2025,27 @@ mod tests {
             .is_empty());
     }
 
+    /// Écrit dans docs/automatisations.md : l'état trouvé au retour est comparé au dernier connu.
+    #[test]
+    fn a_door_opened_while_the_server_was_stopped_fires_at_its_return() {
+        let door = Trigger::Contact {
+            node_id: 7,
+            open: true,
+        };
+        let mut e = Engine::new(vec![rule(1, door)]);
+        e.replay(&open(7, false, 100.0));
+        assert!(e
+            .on_event(&open(7, false, 5_000.0), &clock(5_000.0, 0))
+            .is_empty());
+        let mut e = Engine::new(e.rules.clone());
+        e.replay(&open(7, false, 100.0));
+        assert_eq!(
+            e.on_event(&open(7, true, 5_000.0), &clock(5_000.0, 0))
+                .len(),
+            1
+        );
+    }
+
     #[test]
     fn stale_events_do_not_fire() {
         let mut e = Engine::new(vec![rule(

@@ -195,8 +195,16 @@ pub fn list(i: &Input<'_>) -> Vec<Todo> {
             }
             "Accès à distance" => remote(i, &check.text, &mut out),
             "Présence" => {
-                let refused = i.presence.is_some_and(|w| w.link == Link::Refused);
-                out.push(if refused {
+                let link = i.presence.map(|w| w.link);
+                out.push(if link == Some(Link::NoSession) {
+                    open(
+                        Kind::Settle(false),
+                        "La box n'ouvre pas de session".into(),
+                        "La présence est figée : le mode de la maison ne change pas.",
+                        Dest::sheet(Sheet::LinkBox),
+                        "Vérifier le mot de passe…",
+                    )
+                } else if link == Some(Link::Refused) {
                     open(
                         Kind::Settle(false),
                         "La box refuse le mot de passe".into(),

@@ -62,6 +62,9 @@ pub enum Link {
     Unreachable,
     /// La box a refusé le mot de passe.
     Refused,
+    /// La box n'ouvre pas de session : on ne l'appelle plus, le mot de passe est à vérifier.
+    #[serde(rename = "no_session")]
+    NoSession,
 }
 
 /// Les réglages de la présence (`box.json`). `Debug` n'en montre jamais le mot de passe.
@@ -120,6 +123,10 @@ pub enum LinkError {
     /// Trop d'essais après un refus : la box n'a pas été appelée.
     TooSoon(&'static str),
     Refused,
+    /// La box limite les essais : elle n'a pas dit si le mot de passe est bon.
+    Busy,
+    /// La box n'ouvre pas de session, sans dire que le mot de passe est faux.
+    NoSession,
     Unreachable,
     Storage,
 }
@@ -134,6 +141,12 @@ impl LinkError {
             }
             LinkError::TooSoon(why) => why,
             LinkError::Refused => "La box a refusé ce mot de passe.",
+            LinkError::Busy => {
+                "La box n'accepte pas de connexion pour l'instant (trop d'essais ?). Réessayez dans une heure."
+            }
+            LinkError::NoSession => {
+                "La box n'ouvre pas de session. Vérifiez le mot de passe, puis réessayez."
+            }
             LinkError::Unreachable => {
                 "La box ne répond pas. Vérifiez que ce Mac est sur le Wi-Fi de la maison."
             }
@@ -579,6 +592,10 @@ impl Wifi {
                 );
                 Link::Refused
             }
+            // Le connecteur attend, ou s'arrête, de lui-même (et l'a dit au journal) : on redemande au
+            // prochain tour.
+            Err(BoxError::Busy) => Link::Unreachable,
+            Err(BoxError::NoSession) => Link::NoSession,
             Err(BoxError::Unreachable) => {
                 log::warn!("box : pas de réponse exploitable");
                 Link::Unreachable

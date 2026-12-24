@@ -627,6 +627,22 @@ fn the_api_refuses_face_rules_that_open_or_change_the_mode_and_active_accounts_a
             )
             .await;
         assert_ne!(unknown.status, 400, "{}", unknown.text());
+        // Cette connexion ne s'est pas nommée (`installation`), comme une app 2.0.0 : elle ne peut pas
+        // effacer le filtre « qui » qu'elle ne connaît pas.
+        let mut blind = Rule::new(1);
+        blind.trigger = Trigger::Detection {
+            camera_id: None,
+            classes: Vec::new(),
+            faces: None,
+        };
+        let body = serde_json::to_value(protocol::wire::TextIds(RuleSet {
+            version: 1,
+            rules: vec![blind],
+        }))
+        .unwrap();
+        let r = client.send_json("PUT", "/api/rules", &token, &body).await;
+        assert_eq!(r.status, 400, "{}", r.text());
+        assert!(r.text().contains("trop ancienne"), "{}", r.text());
         // Oublier le visage d'un compte ACTIF par un autre : refusé (il s'oublie lui-même).
         let me = rig.user_id.clone();
         let r = client

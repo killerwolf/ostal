@@ -1041,6 +1041,7 @@ fn box_link(link: crate::wifi::Link) -> protocol::presence::BoxLink {
         Link::Ok => BoxLink::Ok,
         Link::Unreachable => BoxLink::Unreachable,
         Link::Refused => BoxLink::Refused,
+        Link::NoSession => BoxLink::NoSession,
     }
 }
 
@@ -1350,7 +1351,11 @@ async fn put_rules(
 ) -> ApiResult<Json<TextIds<RuleSet>>> {
     require(&state, &session.user_id, Capability::EditAutomations)?;
     let hub = state.hub.clone();
-    let result = blocking(move || hub.set_rules(rules)).await;
+    let result = blocking({
+        let who = who.clone();
+        move || hub.set_rules_by(rules, &who)
+    })
+    .await;
     audit(
         &state,
         Entry::new(Action::AutomationChanged, &who).outcome(&result),

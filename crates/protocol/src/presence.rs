@@ -33,6 +33,9 @@ pub enum BoxLink {
     Ok,
     Unreachable,
     Refused,
+    /// La box n'ouvre pas de session : le mot de passe est à vérifier.
+    #[serde(rename = "no_session")]
+    NoSession,
     #[serde(other)]
     Other,
 }
@@ -129,7 +132,10 @@ fn join(names: &[&str]) -> String {
 /// Le résumé d'une réponse de `GET /api/presence/people`, ou `None` quand il n'y a rien à dire (pas de
 /// box, personne de connu). `clock` écrit une heure locale « HH:MM » (secondes Unix).
 pub fn summary(view: &PeopleView, clock: impl Fn(f64) -> String) -> Option<Summary> {
-    let stale = matches!(view.box_link, BoxLink::Unreachable | BoxLink::Refused);
+    let stale = matches!(
+        view.box_link,
+        BoxLink::Unreachable | BoxLink::Refused | BoxLink::NoSession
+    );
     let known: Vec<&PersonPresence> = view
         .people
         .iter()

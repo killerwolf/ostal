@@ -142,6 +142,7 @@ fn presence(f: &Facts<'_>, wifi: &WifiStatus) -> Line {
         (false, _) | (_, Link::None) => "box pas reliée".to_string(),
         (true, Link::Unreachable) => "la box ne répond pas".to_string(),
         (true, Link::Refused) => "mot de passe refusé".to_string(),
+        (true, Link::NoSession) => "mot de passe à vérifier".to_string(),
         (true, Link::Ok) => match f.at_home {
             0 => "personne à l'intérieur".to_string(),
             1 => "1 personne à l'intérieur".to_string(),

@@ -465,6 +465,8 @@ impl Hub {
                         .record(Entry::new(Action::BoxSetting, who).detail("refused"));
                     LinkError::Refused
                 }
+                BoxError::Busy => LinkError::Busy,
+                BoxError::NoSession => LinkError::NoSession,
                 BoxError::Unreachable => LinkError::Unreachable,
             })?;
         let mut update = Update {
@@ -479,6 +481,7 @@ impl Hub {
             log::error!("réglages de la box non enregistrés : {e:?}");
             LinkError::Storage
         })?;
+        self.extensions.bbox().proved();
         // Premier relevé tout de suite : la liste des appareils est là sans attendre 2 minutes.
         self.wifi.observe(crate::security::now(), true);
         self.audit
@@ -841,6 +844,19 @@ mod tests {
         r.fake.set(&[(SAM, true), (LEA, true)]);
         r.fake.bump();
         assert_eq!(r.poll(4_000.0).link, Link::Ok);
+    }
+
+    #[test]
+    fn a_box_that_limits_attempts_freezes_the_house_and_comes_back_by_itself() {
+        let r = rig("wifi-busy");
+        r.auto(true);
+        r.both_home();
+        r.fake.fail(BoxError::Busy);
+        assert_eq!(r.poll(500.0).link, Link::Unreachable);
+        assert_eq!(r.mode(), HomeMode::Present);
+        // Sans changer les réglages.
+        r.fake.set(&[(SAM, true), (LEA, true)]);
+        assert_eq!(r.poll(1_000.0).link, Link::Ok);
     }
 
     #[test]
@@ -1768,6 +1784,56 @@ mod tests {
             use crate::wifi::connector::BoxConnector;
             self.0.hosts()
         }
+    }
+
+    #[test]
+    fn linking_again_with_the_same_password_restarts_a_box_without_a_session() {
+        relink("wifi-relink-session", BoxError::NoSession, Link::NoSession);
+    }
+
+    #[test]
+    fn linking_again_with_the_same_password_restarts_a_refused_box() {
+        relink("wifi-relink-refused", BoxError::Refused, Link::Refused);
+    }
+
+    fn relink(name: &str, error: BoxError, stopped: Link) {
+        use crate::extensions::{Apis, Extensions};
+        let dir = temp(name);
+        let (mut hub, _rx) = hub_with(&dir, 16);
+        let fake = FakeBox::default();
+        let sdir = crate::security::server_dir(&dir).unwrap();
+        hub.extensions = Extensions::open(
+            &sdir,
+            Apis {
+                bbox: Arc::new(Api(fake.clone())),
+                ..Apis::demo()
+            },
+        );
+        hub.wifi = Wifi::open(&sdir, hub.extensions.box_connectors());
+        let who = Who::server_app();
+        fake.set(&[(SAM, true)]);
+        hub.wifi_link("http://box.test", "mdp", &who).unwrap();
+        // La box ne veut plus : au bout de quelques essais, on ne l'appelle plus.
+        fake.fail(error);
+        let now = crate::security::now();
+        for k in 0..3 {
+            let _ = hub
+                .extensions()
+                .bbox()
+                .hosts_at(now + 3_600.0 * f64::from(k));
+        }
+        let calls = fake.calls();
+        hub.wifi.observe(now + 20_000.0, true);
+        assert_eq!(hub.wifi().status().link, stopped);
+        assert_eq!(fake.calls(), calls);
+        // Elle va mieux, et on la relie avec le même mot de passe : les relevés repartent.
+        fake.set(&[(SAM, true)]);
+        hub.wifi_link("http://box.test", "mdp", &who).unwrap();
+        assert_eq!(hub.wifi().status().link, Link::Ok);
+        let calls = fake.calls();
+        hub.wifi.observe(now + 30_000.0, true);
+        assert_eq!(fake.calls(), calls + 1);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -57,7 +57,8 @@ test("sans box ni personne, aucune carte ; box muette, une note", () => {
   assert.equal(presenceCard({ people: [], auto_mode: false, box_link: "none" }, "present"), null);
   const down = presenceCard({ ...PEOPLE, box_link: "unreachable" }, "present");
   assert.match(down.note, /La box ne répond pas/);
-  assert.match(presenceCard({ people: [], box_link: "refused" }, "present").note, /La box ne répond pas/);
+  assert.match(presenceCard({ people: [], box_link: "refused" }, "present").note, /refuse le mot de passe.*Ostal Server/);
+  assert.match(presenceCard({ people: [], box_link: "no_session" }, "present").note, /n'ouvre pas de session.*Vérifiez son mot de passe dans Ostal Server/);
   // Un état inconnu d'un serveur plus récent est ignoré.
   assert.equal(presenceCard({ box_link: "ok", people: [{ name: "X", state: "dormant" }] }, "present"), null);
 });

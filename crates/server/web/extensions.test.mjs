@@ -85,6 +85,8 @@ console.log("extensions.test.mjs : ok");
   assert.match(bboxStatusText(view("waiting")), /Premier relevé/);
   assert.match(bboxStatusText(view("unreachable")), /figée/);
   assert.match(bboxStatusText(view("refused")), /refuse le mot de passe/);
+  assert.match(bboxStatusText(view("busy")), /nouvel essai dans moins d'une heure/);
+  assert.match(bboxStatusText(view("no_session")), /n'ouvre pas de session/);
   assert.match(bboxStatusText(view("legacy")), /Ancien réglage/);
   assert.match(bboxStatusText(view("ok", { devices: 0 })), /aucun appareil actif/);
   assert.match(bboxStatusText(view("ok", { devices: 1 })), /1 appareil actif sur/);

@@ -2,8 +2,7 @@
 name = "ostal-server-app"
 version.workspace = true
 edition.workspace = true
-# Le plus élevé des `rust-version` de l'arbre de dépendances (eframe 0.37, egui, emath… : 1.95).
-rust-version = "1.95"
+rust-version.workspace = true
 description = "Ostal Server : le serveur Ostal en application de barre de menus (macOS)"
 license.workspace = true
 
