@@ -190,6 +190,8 @@ les mêmes besoins.
 - **Ce qui alerte n'est jamais coupé.** Quand la place manque, c'est le nom (d'un capteur, d'une
   caméra) qui se termine par « … » ; « Ne répond plus », « Critique », « Pile faible » restent entiers.
   Le niveau d'un événement s'écrit donc avant sa date.
+  Exception : sur le plan, un texte qui n'a de place nulle part laisse l'anneau de couleur alerter seul ;
+  la fiche de l'appareil le dit en entier.
 - **On ne devine pas.** Un volet qui n'a jamais dit sa position se lit « Position inconnue », avec
   deux boutons (ouvrir, fermer) ; une caméra n'est « En direct » qu'avec une image à l'écran.
 - La courbe d'un thermomètre a la couleur de ce capteur sur la page Températures.

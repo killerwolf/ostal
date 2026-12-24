@@ -68,7 +68,7 @@ Vous venez de la v0.2.1 ? [Reprenez vos données](docs/migration.md) sans réapp
 ## Ce que fait l'application
 
 - **Appairage** avec le code de l'app Maison (11 chiffres ou QR `MT:…`), sans Bluetooth.
-- **Appareils** : état en ligne / injoignable, reconnexion automatique, nom et icône au choix.
+- **Appareils** : état en direct, « ne répond plus » quand un appareil est muet, reconnexion automatique, nom et icône au choix.
 - **Thermomètres** : température et humidité en direct, graphique, min / max / moyenne, export CSV.
 - **Détecteurs d'ouverture** : ouvert / fermé, depuis quand, chronologie.
 - **Prises** : puissance en watts, énergie consommée, état allumée / éteinte.
