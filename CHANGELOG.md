@@ -8,6 +8,76 @@ respecte le [versionnage sémantique](https://semver.org/lang/fr/).
 Les téléchargements de chaque version sont sur la
 [page des versions](https://github.com/killerwolf/ostal/releases).
 
+## [Unreleased]
+
+Une version de fiabilité : elle corrige un audit complet d'Ostal 2.1.0. Rien à refaire dans vos réglages ; vos appareils restent appairés.
+
+> **À faire une fois.** Ouvrez Ostal sur chaque iPhone, iPad ou ordinateur qui reçoit les alertes. Ceux qui ne l'ont pas fait sont prévenus une fois, puis ne reçoivent plus rien au bout de 30 jours.
+
+### Sécurité
+
+- **Changer un mot de passe coupe tout ce que le compte avait ouvert** : raccourcis, widget, agents d'IA et notifications, en plus des connexions. Il faut ensuite les réinstaller ou les reconnecter.
+- **Couper un appareil arrête aussi ses notifications**, et révoque les agents d'IA créés depuis lui. Un accès aux notifications retiré ne revient plus tout seul.
+- **Le widget ne reçoit plus que les appareils et le mode**, sans aucun événement de caméra.
+- **Journal d'activité** : effacer un événement ou un historique, et changer le plan, y sont notés.
+- **Webhooks** : leur adresse n'apparaît plus dans la liste des processus du Mac.
+- **Publication** : la construction n'a plus le droit d'écrire sur le dépôt, et chaque DMG est accompagné de son empreinte `.sha256`.
+
+### Alertes ([doc](docs/notifications.md))
+
+- **Une alerte n'est plus perdue si Internet manque un moment** : elle attend, puis part avec l'heure de l'événement, ou pas du tout si elle n'est plus vraie. Une pile faible que personne n'a reçue est annoncée de nouveau.
+- **Une caméra en Surveillance qui ne répond plus depuis 10 minutes vous prévient.** Quand plusieurs appareils tombent ensemble, un seul message les regroupe.
+
+### Automatismes ([doc](docs/automatisations.md))
+
+- **Une lampe s'éteint X minutes après le dernier passage**, et non après le premier.
+- **Un redémarrage du serveur ne fait plus oublier où en sont les règles** ([#43](https://github.com/killerwolf/ostal/issues/43)) : une attente en cours reprend. Un horaire manqué de peu est rattrapé, une seule fois par jour ([#41](https://github.com/killerwolf/ostal/issues/41)).
+- **« Pendant X minutes » ne part plus sur une vieille mesure** ([#42](https://github.com/killerwolf/ostal/issues/42)).
+- **Un ordre raté est réessayé une fois, puis signalé.** L'ordre d'une personne annule toujours ce second essai.
+- **Une règle impossible est refusée.** Disque plein : le plan et les règles d'avant restent, et l'app le montre ([#45](https://github.com/killerwolf/ostal/issues/45)).
+- **Le journal d'une règle nomme le volet Somfy**, au lieu d'un numéro ([#46](https://github.com/killerwolf/ostal/issues/46)).
+- **Une app trop ancienne ne peut plus effacer sans le dire** le filtre « qui » d'une règle.
+- **Un nom d'appareil avec un espace** ne fait plus échouer un webhook ([#44](https://github.com/killerwolf/ostal/issues/44)).
+
+### Volets Somfy, Bbox, électricité et ponts Matter
+
+- **Volets Somfy : une courte coupure Internet ne bloque plus tous les volets** jusqu'à 15 minutes ; l'attente est de 30 secondes à une minute. Un volet refusé ne bloque plus les autres, un ordre resté trop longtemps en attente ne part plus en retard, et une réponse passagère n'est plus prise pour un mot de passe refusé.
+- **Bbox** : quand la box limite les essais, Ostal attend 40 minutes et réessaie seul. Si elle n'ouvre pas de session trois fois de suite, il s'arrête et l'accueil demande de vérifier le mot de passe. La relier, même avec le même mot de passe, relance les relevés.
+- **Électricité** : une réponse illisible n'arrête plus la reprise de l'historique.
+- **Ponts Matter** : un appareil ajouté au pont après l'appairage apparaît à la prochaine connexion ou au redémarrage du serveur, et un appareil muet ne bloque plus les autres. L'historique d'un appareil disparu est mis de côté au lieu d'être effacé.
+
+### App web
+
+- **L'état montré est le vrai** : un ordre non exécuté ou sans réponse est signalé et n'est jamais renvoyé tout seul. Un appareil en panne reste « Ne répond plus » jusqu'à son vrai retour, et une liaison figée est détectée.
+- **Page Automatismes**, en lecture seule : ce que fait chaque règle, sa dernière exécution, et ce qui l'empêche de partir.
+- **Appareil ou caméra en panne** : depuis quand et pourquoi, avec « Vérifier maintenant ».
+- **Demandes d'un agent d'IA** dans toutes les vues ; un double toucher n'autorise plus la demande suivante.
+- **Chaque mode dit ce qu'il fait** avant d'être choisi. Le niveau et l'heure d'un événement ne sont plus coupés.
+- **L'app s'ouvre même si le réseau ne répond pas**, et ne mélange plus deux versions. À la première ouverture après cette mise à jour, l'ancienne version peut s'afficher un instant, puis l'app se recharge.
+
+### App de bureau
+
+- **Les demandes d'un agent d'IA se valident sur place**, sous les onglets ; Entrée n'y autorise jamais rien.
+- **Échap et Entrée marchent dans les fenêtres** ; Entrée ne valide jamais une action qui efface.
+- **Première connexion plus claire**, vignettes nommées pour VoiceOver, et un appareil en panne n'est plus montré normal pendant les nouveaux essais.
+
+### Ostal Server
+
+- **⌘Q demande confirmation** avant d'arrêter la maison.
+- **S'il ne démarre pas, il dit pourquoi** et quoi faire, et réessaie seul quand son port est pris.
+
+### Modifié
+
+- **Les mêmes mots partout** : « ne répond plus » (et non « injoignable »), « automatisme », caméra « arrêtée ». La [charte](docs/design-system.md) et la documentation suivent.
+- **À vérifier si vous avez un webhook** : dans une règle, `{valeur}` vaut maintenant « ne répond plus » au lieu de « injoignable », et `{source}` donne « automatisme « … » ».
+- **Construction** : Rust 1.95 au minimum ; les tests de l'app web tournent aussi dans la CI.
+
+### Limites connues
+
+- Un ordre Matter sans réponse peut encore arriver jusqu'à 45 secondes plus tard.
+- Un appareil enlevé d'un pont ne disparaît d'Ostal qu'en oubliant le pont.
+- Les automatismes ne se mettent pas en pause depuis l'app web.
+
 ## [2.1.0] - 2026-12-18
 
 - **Automatisations : un volet Somfy n'est plus noté « réussi » si l'ordre échoue** ([#40](https://github.com/killerwolf/ostal/issues/40) ; [doc](docs/automatisations.md)) : « fermer les volets à 21 h 30 » avec Internet coupé ou Somfy en panne était noté réussi (« demandé »), sans nouvel essai, et le volet restait ouvert. La règle attend maintenant la vraie réponse de Somfy (une minute au plus). Somfy ne répond pas : un seul nouvel essai, environ une minute plus tard, si la règle est toujours voulue ; puis échec dans le journal de la règle et notification « Volet non commandé ». Mot de passe refusé : jamais réessayé.
