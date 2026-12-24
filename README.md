@@ -38,32 +38,32 @@ Vous venez de la v0.2.1 ? [Reprenez vos données](docs/migration.md) sans réapp
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/thermometre.png" alt="Fiche d'un thermomètre : température et humidité en direct, statistiques, graphique"></td>
-    <td width="50%"><img src="docs/screenshots/plan.png" alt="Plan de la maison avec l'état des appareils en direct"></td>
+    <td width="50%" align="center"><img src="docs/screenshots/maison.png" alt="La maison pièce par pièce, avec la fiche d'une lampe à droite"></td>
+    <td width="50%" align="center"><img src="docs/screenshots/plan.png" alt="Plan du rez-de-chaussée avec l'état des appareils"></td>
   </tr>
   <tr>
-    <td align="center"><b>Thermomètre</b> — valeur en direct, statistiques, historique</td>
-    <td align="center"><b>Plan de la maison</b> — pièces, appareils, porte ouverte en orange</td>
+    <td align="center"><b>Maison</b> — une carte par pièce, la fiche d'un appareil à côté</td>
+    <td align="center"><b>Plan</b> — pièces, appareils, caméra, un onglet par étage</td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/screenshots/prise.png" alt="Consommation électrique d'une prise connectée"></td>
-    <td width="50%"><img src="docs/screenshots/porte.png" alt="Détecteur d'ouverture : état et chronologie"></td>
+    <td width="50%" align="center"><img src="docs/screenshots/temperatures.png" alt="Courbes de température sur 24 heures, dehors et par pièce"></td>
+    <td width="50%" align="center"><img src="docs/screenshots/automatismes.png" alt="Liste des automatismes avec leur dernière exécution"></td>
   </tr>
   <tr>
-    <td align="center"><b>Prise connectée</b> — puissance, énergie consommée</td>
-    <td align="center"><b>Détecteur d'ouverture</b> — état, ouvertures, chronologie</td>
+    <td align="center"><b>Températures</b> — une courbe par pièce, et dehors</td>
+    <td align="center"><b>Automatismes</b> — ce qu'ils font, leur dernière exécution</td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/screenshots/automatisations.png" alt="Éditeur d'automatisations Quand / Si / Alors"></td>
-    <td width="50%"><img src="docs/screenshots/capteur-endormi.png" alt="Capteur sur pile, pile faible"></td>
+    <td width="50%" align="center"><img src="docs/screenshots/alerte.png" width="300" alt="Sur un téléphone, un volet qui ne répond plus et le bouton Vérifier maintenant"></td>
+    <td width="50%" align="center"><img src="docs/screenshots/consommation.png" width="300" alt="Sur un téléphone, électricité et gaz jour par jour"></td>
   </tr>
   <tr>
-    <td align="center"><b>Automatisations</b> — « Quand… Si… Alors… »</td>
-    <td align="center"><b>Capteur sur pile</b> — niveau et alerte de pile faible</td>
+    <td align="center"><b>Sur le téléphone</b> — un volet ne répond plus</td>
+    <td align="center"><b>Consommation</b> — électricité et gaz, jour par jour</td>
   </tr>
 </table>
 
-<sub>Captures prises en mode démo : appareils et mesures simulés.</sub>
+<sub>L'app web, sur son serveur de test : maison, appareils et mesures sont inventés.</sub>
 
 ## Ce que fait l'application
 

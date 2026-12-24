@@ -75,7 +75,8 @@ avec de vrais appareils.
 - **`vendor/matc`** : modifiez-le le moins possible, repérez chaque changement par un
   commentaire `[ostal]` et documentez-le dans
   [docs/architecture.md](docs/architecture.md).
-- **Captures d'écran** : uniquement en mode démo, rangées dans `docs/screenshots/`.
+- **Captures d'écran** : jamais une vraie maison. Celles du README se refont avec le serveur de test
+  (`crates/server/web-mock/ecrans-readme.mjs`) et sont rangées dans `docs/screenshots/`.
 
 ## Construire l'application et le DMG
 
