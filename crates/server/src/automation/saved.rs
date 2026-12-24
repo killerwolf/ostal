@@ -54,8 +54,19 @@ pub struct StateFile {
     unreachable: Vec<(u64, f64)>,
 }
 
+/// Un fichier illisible mis de côté (un seul est gardé) est effacé après ce temps : il peut contenir des
+/// noms et des descriptions.
+const ASIDE_KEPT: Duration = Duration::from_secs(30 * 86_400);
+
 /// Lit le fichier. Illisible : mis de côté, avec une phrase pour le journal.
 pub fn load(path: &Path) -> (Option<StateFile>, Option<String>) {
+    let aside = path.with_extension("json.illisible");
+    let old = std::fs::metadata(&aside)
+        .and_then(|m| m.modified())
+        .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > ASIDE_KEPT));
+    if old {
+        let _ = std::fs::remove_file(&aside);
+    }
     let found = crate::persistence::load_json::<StateFile>(path).and_then(|file| match file {
         Some(f) if f.version != VERSION => bail!("version {} inconnue", f.version),
         other => Ok(other),
@@ -63,8 +74,12 @@ pub fn load(path: &Path) -> (Option<StateFile>, Option<String>) {
     match found {
         Ok(file) => (file, None),
         Err(e) => {
-            let aside = path.with_extension("json.illisible");
+            // Un renommage garde la date du fichier : on repart d'aujourd'hui pour l'effacement.
             let _ = std::fs::rename(path, &aside);
+            let _ = std::fs::File::options()
+                .append(true)
+                .open(&aside)
+                .and_then(|f| f.set_modified(std::time::SystemTime::now()));
             (
                 None,
                 Some(format!(

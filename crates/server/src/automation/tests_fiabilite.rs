@@ -145,6 +145,7 @@ impl Drop for Dir {
 struct Devices {
     sent: Mutex<Vec<(u64, Order)>>,
     errors: Mutex<Vec<anyhow::Error>>,
+    orders: Orders,
 }
 
 impl Devices {
@@ -155,6 +156,10 @@ impl Devices {
 }
 
 impl Actuator for Devices {
+    fn orders(&self) -> &Orders {
+        &self.orders
+    }
+
     fn set_on_off(&self, node_id: u64, command: OnOffCommand) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move { self.receive(node_id, Order::Switch(command)) })
     }
@@ -207,23 +212,36 @@ impl House {
         step.launch
     }
 
+    /// Les actions d'une exécution, jusqu'à sa prochaine attente.
+    fn segment(&self, job: Job) -> impl Future<Output = Option<(Job, u64)>> + Send + 'static {
+        let watch = Watch {
+            engine: Some(self.engine.clone()),
+            trial: job.trial,
+        };
+        let names = HashMap::from([(LAMP, "Lampe".to_string())]);
+        run(
+            job,
+            self.devices.clone(),
+            self.ui.clone(),
+            names,
+            HashSet::new(),
+            watch,
+        )
+    }
+
+    /// Dans `secs` secondes (temps simulé), pendant que les actions se font.
+    fn later(&self, secs: u64, act: impl FnOnce(&mut Engine, &Devices) + Send + 'static) {
+        let (engine, devices) = (self.engine.clone(), self.devices.clone());
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(secs)).await;
+            act(&mut engine.lock().unwrap(), &devices);
+        });
+    }
+
     async fn finish(&mut self, now: f64, mut jobs: Vec<Job>) {
         while let Some(job) = jobs.pop() {
             let id = job.firing.rule.id;
-            let watch = Watch {
-                engine: Some(self.engine.clone()),
-                trial: job.trial,
-            };
-            let names = HashMap::from([(LAMP, "Lampe".to_string())]);
-            let end = run(
-                job,
-                self.devices.clone(),
-                self.ui.clone(),
-                names,
-                HashSet::new(),
-                watch,
-            )
-            .await;
+            let end = self.segment(job).await;
             jobs.extend(self.begin(now, |e, step| e.segment_done(id, end, &at(now), step)));
         }
     }
@@ -243,7 +261,7 @@ impl House {
             for firing in e.on_tick(&at(now)) {
                 e.submit(firing, false, &at(now), step);
             }
-            step.events.append(&mut e.notices);
+            e.flush_alerts(&at(now), step);
         });
         self.finish(now, jobs).await;
     }
@@ -860,7 +878,7 @@ async fn an_overdue_unreachable_waits_for_the_network_to_come_back() {
 
 // --- Ordres Matter ratés (automatisations-2) et mode (automatisations-8) ---
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failed_order_is_retried_once_then_reported() {
     let away = || anyhow::Error::from(Undelivered::NotConnected);
     let silent = || anyhow::Error::from(Undelivered::NoAnswer("pas de réponse".into()));
@@ -908,8 +926,8 @@ async fn a_failed_order_is_retried_once_then_reported() {
     }
 }
 
-#[tokio::test]
-async fn an_absent_device_is_tried_again_at_the_end_and_does_not_block_the_others() {
+#[tokio::test(start_paused = true)]
+async fn an_absent_device_does_not_block_the_other_actions_and_is_reported() {
     let mut rule = daily(21, 30);
     rule.actions = vec![
         switch(OnOffCommand::Off),
@@ -920,11 +938,10 @@ async fn an_absent_device_is_tried_again_at_the_end_and_does_not_block_the_other
     ];
     let due = paris_time(11, 2, 21, 30);
     let mut house = House::start(vec![rule], None, due - 60.0);
-    // Toujours pas revenu : un dernier essai à la fin du délai, puis l'échec est dit.
-    let away = || anyhow::Error::from(Undelivered::NotConnected);
-    *house.devices.errors.lock().unwrap() = vec![away(), away()];
+    // Jamais revenu : rien d'autre ne part, et l'échec est dit.
+    *house.devices.errors.lock().unwrap() = vec![Undelivered::NotConnected.into()];
     house.tick(due).await;
-    assert_eq!(house.sent().len(), 2);
+    assert_eq!(house.sent().len(), 1);
     let (runs, notes) = house.said();
     assert!(!runs[0].0);
     assert!(notes[0].starts_with("Suite"), "{notes:?}");
@@ -977,16 +994,16 @@ async fn a_mode_that_is_not_saved_is_not_reported_as_done() {
 
 // --- La vraie boucle ---
 
-/// Démarrage avec un historique tout frais (automatisations-7), une attente d'une seconde, un arrêt
-/// au milieu, puis la reprise.
-#[tokio::test(start_paused = true)]
+/// Démarrage avec un historique tout frais (automatisations-7), un arrêt pendant l'attente, puis la
+/// reprise. En temps réel : l'attente dure une heure, et l'essai avance l'échéance dans le fichier
+/// pendant l'arrêt. Rien ne dépend donc de la vitesse du Mac.
+#[tokio::test]
 async fn the_loop_ignores_replayed_history_and_resumes_after_a_restart() {
     let dir = Dir::new("boucle");
     let mut rule = passage_light();
     rule.cooldown_s = 0;
-    rule.actions[1] = Action::Delay { seconds: 1 };
+    rule.actions[1] = Action::Delay { seconds: 3600 };
     let devices = Arc::<Devices>::default();
-    let sent = |devices: &Devices| devices.sent.lock().unwrap().len();
     let boot = || {
         let (events, tap) = mpsc::unbounded_channel();
         let (commands, engine_rx) = mpsc::unbounded_channel();
@@ -1006,45 +1023,403 @@ async fn the_loop_ignores_replayed_history_and_resumes_after_a_restart() {
         );
         (events, commands, engine, rx)
     };
-    // Laisse la boucle avancer (temps simulé) jusqu'à voir `n` ordres.
-    let until = |n: usize| {
-        let devices = devices.clone();
-        async move {
-            let start = std::time::Instant::now();
-            while sent(&devices) < n && start.elapsed() < Duration::from_secs(20) {
-                std::thread::sleep(Duration::from_millis(2));
-                tokio::time::sleep(Duration::from_millis(100)).await;
+    async fn until(what: &str, mut done: impl FnMut() -> bool) {
+        for _ in 0..3000 {
+            if done() {
+                return;
             }
-            assert_eq!(sent(&devices), n);
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        panic!("jamais vu : {what}");
+    }
+    let saved = || -> serde_json::Value {
+        let text = std::fs::read_to_string(dir.file()).unwrap_or_default();
+        serde_json::from_str(&text).unwrap_or_default()
     };
 
     let (events, commands, engine, _rx) = boot();
-    tokio::time::sleep(Duration::from_secs(12)).await;
-    assert_eq!(sent(&devices), 0, "l'historique ne déclenche rien");
+    tokio::time::sleep(TICK * 6).await;
+    let sent = || devices.sent.lock().unwrap().clone();
+    assert_eq!(sent(), [], "l'historique ne déclenche rien");
     events
         .send(state(DOOR, StateKind::Open, true, now_unix()))
         .unwrap();
-    until(1).await;
-    // L'arrêt laisse l'étape en cours se ranger.
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    std::thread::sleep(Duration::from_millis(100));
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    until("l'attente sur le disque", || {
+        saved()["waiting"][0]["seconds"] == 3600
+    })
+    .await;
     drop(commands);
     engine.await.unwrap();
-    assert_eq!(sent(&devices), 1);
+    assert_eq!(sent(), [(LAMP, ON)]);
 
+    let mut file = saved();
+    file["waiting"][0]["due"] = (now_unix() - 1.0).into();
+    std::fs::write(dir.file(), file.to_string()).unwrap();
     let (_events, commands, engine, rx) = boot();
-    until(2).await;
+    until("le compte rendu", || {
+        rx.try_iter()
+            .any(|e| matches!(e, Event::RuleRun { ok: true, .. }))
+    })
+    .await;
     drop(commands);
     engine.await.unwrap();
-    let ok = rx
-        .iter()
-        .any(|e| matches!(e, Event::RuleRun { ok: true, .. }));
-    assert!(ok);
-    assert_eq!(
-        *devices.sent.lock().unwrap(),
-        [(LAMP, ON), (LAMP, OFF)],
-        "chaque ordre une seule fois"
-    );
+    assert_eq!(sent(), [(LAMP, ON), (LAMP, OFF)], "chaque ordre une fois");
+}
+
+// --- Le second essai ne défait rien (audit) ---
+
+fn away() -> anyhow::Error {
+    Undelivered::NotConnected.into()
+}
+
+fn online(engine: &mut Engine, online: bool) {
+    let status = if online {
+        NodeStatus::Online
+    } else {
+        NodeStatus::Connecting
+    };
+    let event = Event::Status {
+        node_id: LAMP,
+        status,
+    };
+    engine.on_event(&event, &at(evening()));
+}
+
+fn lamp(engine: &mut Engine, on: bool) {
+    let t = evening();
+    engine.on_event(&state(LAMP, StateKind::OnOff, on, t), &at(t));
+}
+
+fn position(engine: &mut Engine, value: f64) {
+    let t = evening();
+    let event = Event::Measurement {
+        node_id: LAMP,
+        kind: MeasureKind::Position,
+        value,
+        at: t,
+    };
+    engine.on_event(&event, &at(t));
+}
+
+/// « Quand le mode devient Absent : éteindre » ; la personne revient avant la prise.
+#[tokio::test(start_paused = true)]
+async fn a_failed_order_of_a_mode_rule_is_dropped_when_the_mode_changes_back() {
+    for (back_home, sent) in [(true, 1), (false, 2)] {
+        let mut rule = daily(0, 0);
+        rule.trigger = Trigger::Mode {
+            to: HomeMode::Absent,
+        };
+        let t = evening();
+        let mut house = House::start(vec![rule], None, t);
+        lamp(&mut house.engine.lock().unwrap(), true);
+        *house.devices.errors.lock().unwrap() = vec![away()];
+        house.later(10, move |e, _| {
+            if back_home {
+                e.on_mode(HomeMode::Present, &ModeSource::Web, &at(t));
+            }
+        });
+        house.later(20, |e, _| {
+            online(e, true);
+            lamp(e, true);
+        });
+        let jobs = house.begin(t, |e, step| {
+            for f in e.on_mode(HomeMode::Absent, &ModeSource::Web, &at(t)) {
+                e.submit(f, false, &at(t), step);
+            }
+        });
+        house.finish(t, jobs).await;
+        assert_eq!(house.sent().len(), sent);
+        let (runs, _) = house.said();
+        assert_eq!(runs[0].1.contains("changé de mode"), back_home, "{runs:?}");
+    }
+}
+
+/// #39 ne change pas : après « Attendre », le mode du déclencheur n'est pas revu.
+#[tokio::test]
+async fn a_mode_rule_still_finishes_after_its_wait_whatever_the_mode() {
+    let mut rule = passage_light();
+    rule.trigger = Trigger::Mode {
+        to: HomeMode::Absent,
+    };
+    let t = evening();
+    let mut house = House::start(vec![rule], None, t);
+    let jobs = house.begin(t, |e, step| {
+        for f in e.on_mode(HomeMode::Absent, &ModeSource::Web, &at(t)) {
+            e.submit(f, false, &at(t), step);
+        }
+    });
+    house.finish(t, jobs).await;
+    house
+        .engine
+        .lock()
+        .unwrap()
+        .on_mode(HomeMode::Present, &ModeSource::Web, &at(t));
+    house.tick(t + 301.0).await;
+    assert_eq!(house.sent(), [ON, OFF]);
+}
+
+/// Deux règles ratent le même appareil : seul le dernier ordre demandé est refait.
+#[tokio::test(start_paused = true)]
+async fn the_last_failed_order_wins_across_rules() {
+    let t = evening();
+    let mut on = daily(0, 0);
+    on.id = 2;
+    on.actions = vec![switch(OnOffCommand::On)];
+    let rules = vec![daily(0, 0), on];
+    let house = House::start(rules.clone(), None, t);
+    lamp(&mut house.engine.lock().unwrap(), false);
+    *house.devices.errors.lock().unwrap() = vec![away(), away()];
+    house.later(20, |e, _| {
+        online(e, true);
+        lamp(e, false);
+    });
+    let mut tasks = Vec::new();
+    for rule in rules {
+        let firing = house
+            .engine
+            .lock()
+            .unwrap()
+            .try_fire(&rule, &at(t), String::new(), String::new())
+            .unwrap();
+        tasks.push(tokio::spawn(house.segment(Job::new(firing, false))));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    for task in tasks {
+        task.await.unwrap();
+    }
+    assert_eq!(house.sent(), [OFF, ON, ON]);
+    let (runs, _) = house.said();
+    assert_eq!(runs.iter().filter(|r| r.0).count(), 1, "{runs:?}");
+}
+
+/// L'appareil a été commandé ou changé pendant la panne : l'ordre raté n'est pas refait.
+#[tokio::test(start_paused = true)]
+async fn a_failed_order_never_undoes_what_someone_did_since() {
+    type Act = fn(&mut Engine, &Devices);
+    let cover = Action::SetCover {
+        node_id: LAMP,
+        command: CoverCommand::Close,
+    };
+    let off = || switch(OnOffCommand::Off);
+    let manual: Act = |e, d| {
+        d.orders.next(LAMP);
+        lamp(e, true);
+    };
+    // (action, avant, au retour, ordres envoyés, réussie, notifiée)
+    let cases: Vec<(&str, Action, Act, Act, usize, bool, bool)> = vec![
+        (
+            "même état",
+            off(),
+            |e, _| lamp(e, true),
+            |e, _| lamp(e, true),
+            2,
+            true,
+            false,
+        ),
+        ("app", off(), |e, _| lamp(e, true), manual, 1, false, false),
+        (
+            "éteinte au mur",
+            off(),
+            |e, _| lamp(e, true),
+            |e, _| lamp(e, false),
+            1,
+            true,
+            false,
+        ),
+        (
+            "allumée au mur",
+            off(),
+            |e, _| lamp(e, false),
+            |e, _| lamp(e, true),
+            1,
+            false,
+            false,
+        ),
+        (
+            "inverser, changée",
+            switch(OnOffCommand::Toggle),
+            |e, _| lamp(e, false),
+            |e, _| lamp(e, true),
+            1,
+            false,
+            false,
+        ),
+        (
+            "volet immobile",
+            cover.clone(),
+            |e, _| position(e, 80.0),
+            |e, _| position(e, 80.0),
+            2,
+            true,
+            false,
+        ),
+        (
+            "volet bougé",
+            cover.clone(),
+            |e, _| position(e, 80.0),
+            |e, _| position(e, 40.0),
+            1,
+            false,
+            true,
+        ),
+        (
+            "volet fermé",
+            cover.clone(),
+            |e, _| position(e, 80.0),
+            |e, _| position(e, 0.0),
+            1,
+            true,
+            false,
+        ),
+        (
+            "volet muet",
+            cover.clone(),
+            |e, _| position(e, 80.0),
+            |_, _| {},
+            1,
+            false,
+            true,
+        ),
+        (
+            "volet inconnu",
+            cover,
+            |_, _| {},
+            |e, _| position(e, 80.0),
+            1,
+            false,
+            true,
+        ),
+    ];
+    for (name, action, before, back, sent, ok, notified) in cases {
+        let mut rule = daily(21, 30);
+        rule.actions = vec![action];
+        let due = paris_time(11, 2, 21, 30);
+        let mut house = House::start(vec![rule], None, due - 60.0);
+        online(&mut house.engine.lock().unwrap(), true);
+        before(&mut house.engine.lock().unwrap(), &house.devices);
+        online(&mut house.engine.lock().unwrap(), false);
+        *house.devices.errors.lock().unwrap() = vec![away()];
+        // En ligne d'abord, son état trois secondes après : il faut l'attendre.
+        house.later(20, |e, _| online(e, true));
+        house.later(25, back);
+        house.tick(due).await;
+        let (runs, notes) = house.said();
+        assert_eq!(house.sent().len(), sent, "{name} : {runs:?}");
+        assert_eq!(runs[0].0, ok, "{name} : {runs:?}");
+        assert_eq!(!notes.is_empty(), notified, "{name} : {notes:?}");
+    }
+}
+
+/// Un volet Somfy commandé à la main entre l'échec et le second essai : pas de second essai.
+#[tokio::test]
+async fn a_failed_somfy_order_is_dropped_after_a_newer_one() {
+    let shutter = protocol::events::EXTENSION_ID_MIN + 77;
+    let mut rule = daily(21, 30);
+    rule.actions = vec![Action::SetCover {
+        node_id: shutter,
+        command: CoverCommand::Close,
+    }];
+    let firing = Engine::new(vec![rule.clone()])
+        .try_fire(&rule, &Clock::local(), String::new(), String::new())
+        .unwrap();
+    let devices = Arc::<Devices>::default();
+    let (tx, rx) = channel();
+    let hand = devices.clone();
+    let pump = std::thread::spawn(move || {
+        let mut asked = 0;
+        for event in rx.iter() {
+            if let Event::CoverRequested { request, .. } = event {
+                asked += 1;
+                hand.orders.next(shutter);
+                crate::cover_reply::answer(
+                    crate::cover_reply::take(request),
+                    Err(crate::cover_reply::Failure {
+                        why: "Somfy ne répond pas".into(),
+                        retry: true,
+                    }),
+                );
+            }
+        }
+        asked
+    });
+    run_to_end(
+        firing,
+        devices,
+        EventSink::new(tx),
+        HashMap::new(),
+        HashSet::new(),
+        Watch::default(),
+    )
+    .await;
+    assert_eq!(pump.join().unwrap(), 1);
+}
+
+/// Pendant une action, une règle avec « Attendre » ne garde que le dernier déclenchement.
+#[tokio::test]
+async fn a_waiting_rule_keeps_only_the_last_queued_firing() {
+    let mut toggle = passage_light();
+    toggle.actions = vec![switch(OnOffCommand::Toggle)];
+    for (mut rule, orders, reports) in [(passage_light(), 2, 4), (toggle, 5, 5)] {
+        rule.cooldown_s = 0;
+        let t = evening();
+        let mut house = House::start(vec![rule.clone()], None, t);
+        let mut jobs = Vec::new();
+        for _ in 0..5 {
+            jobs.extend(house.begin(t, |e, step| {
+                let firing = e
+                    .try_fire(&rule, &at(t), String::new(), String::new())
+                    .unwrap();
+                e.submit(firing, false, &at(t), step);
+            }));
+        }
+        assert_eq!(jobs.len(), 1);
+        house.finish(t, jobs).await;
+        assert_eq!(house.sent().len(), orders);
+        assert_eq!(house.said().0.len(), reports);
+    }
+}
+
+/// Après un long arrêt : une seule notification, une ligne de journal par règle.
+#[tokio::test]
+async fn a_long_stop_gives_one_notification_for_all_the_rules() {
+    let dir = Dir::new("groupe");
+    let due = paris_time(11, 2, 21, 30);
+    let mut rules: Vec<Rule> = (2..7)
+        .map(|id| Rule {
+            id,
+            name: format!("Horaire {id}"),
+            ..daily(21, 30)
+        })
+        .collect();
+    rules.push(passage_light());
+    let mut house = House::start(rules.clone(), Some(&dir.file()), due - 60.0);
+    house.pass(due - 30.0).await;
+    let mut house = House::start(rules, Some(&dir.file()), due + 7200.0);
+    house.tick(due + 7200.0).await;
+    let (runs, notes) = house.said();
+    assert_eq!(runs.len(), 6, "{runs:?}");
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("« Entrée »"), "{notes:?}");
+    assert!(notes[0].contains("« Horaire 4 » et 2 autres"), "{notes:?}");
+    house.tick(due + 7205.0).await;
+    assert_eq!(house.said(), (vec![], vec![]));
+}
+
+#[test]
+fn an_old_unreadable_state_is_erased() {
+    let dir = Dir::new("purge");
+    let aside = dir.file().with_extension("json.illisible");
+    std::fs::write(dir.file(), "abîmé").unwrap();
+    saved::load(&dir.file());
+    saved::load(&dir.file());
+    assert!(aside.exists(), "récent : gardé");
+    let old = std::time::SystemTime::now() - Duration::from_secs(31 * 86_400);
+    std::fs::File::options()
+        .append(true)
+        .open(&aside)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    saved::load(&dir.file());
+    assert!(!aside.exists());
 }

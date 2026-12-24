@@ -447,26 +447,37 @@ mod tests {
             .collect();
         assert_eq!(ids.len(), 2);
         // Le moteur des règles les connaît aussi, avec leur état (#46).
-        let mut heard = |wanted: fn(&Event) -> Option<u64>| -> Vec<u64> {
+        let mut heard = |wanted: fn(&Command) -> Option<u64>| -> Vec<u64> {
             std::iter::from_fn(|| commands.try_recv().ok())
-                .filter_map(|c| match c {
-                    Command::ExtensionDevice(event) => wanted(&event),
-                    _ => None,
-                })
+                .filter_map(|c| wanted(&c))
                 .collect()
         };
-        let known = heard(|e| match e {
-            Event::Status { node_id, .. } => Some(*node_id),
+        let known = heard(|c| match c {
+            Command::ExtensionDevice(e) => match **e {
+                Event::Status { node_id, .. } => Some(node_id),
+                _ => None,
+            },
             _ => None,
         });
         assert!(ids.iter().all(|id| known.contains(id)), "{known:?}");
+        // Un ordre donné à la main annule le second essai d'une règle.
+        hub.set_cover(ids[0], protocol::automation::CoverCommand::Open)
+            .unwrap();
+        let ordered = heard(|c| match c {
+            Command::ExtensionOrder(id) => Some(*id),
+            _ => None,
+        });
+        assert_eq!(ordered, ids[..1]);
         // « Actualiser » trop tôt après la première lecture : refusé, sans appel.
         assert_eq!(hub.somfy_refresh(), Err(RefreshError::TooSoon));
 
         hub.somfy_unlink(&who).unwrap();
         assert!(!hub.extensions().is_enabled(somfy::ID));
-        let gone = heard(|e| match e {
-            Event::NodeRemoved(id) => Some(*id),
+        let gone = heard(|c| match c {
+            Command::ExtensionDevice(e) => match **e {
+                Event::NodeRemoved(id) => Some(id),
+                _ => None,
+            },
             _ => None,
         });
         assert_eq!(gone, ids);

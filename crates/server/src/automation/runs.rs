@@ -24,6 +24,16 @@ pub const LATE_MAX_S: f64 = 15.0 * 60.0;
 /// Déclenchements d'une même règle qui attendent leur tour, au plus.
 const QUEUE_MAX: usize = 5;
 
+/// Une règle manquée ou inachevée, à dire dans une notification.
+pub(super) struct Alert {
+    /// Le titre et le message si elle est seule.
+    pub title: &'static str,
+    pub message: String,
+    pub rule: String,
+}
+/// Noms cités au plus dans une notification qui en regroupe plusieurs.
+const ALERT_NAMES: usize = 4;
+
 /// Une exécution, où elle en est.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Job {
@@ -139,6 +149,17 @@ impl Engine {
         let slot = self.runs.entry(firing.rule.id).or_default();
         let mut job = Job::new(firing, trial);
         if slot.active {
+            // Avec « Attendre », chaque départ relance le même minuteur : seul le dernier compte. Sans,
+            // chacun compte (une notification par passage, « Inverser »).
+            let mut actions = job.firing.rule.actions.iter();
+            if actions.any(|a| matches!(a, Action::Delay { .. })) {
+                for mut older in slot.queue.drain(..) {
+                    older
+                        .lines
+                        .push("remplacée par un déclenchement plus récent".into());
+                    step.events.push(older.report(clock.now));
+                }
+            }
             if slot.queue.len() < QUEUE_MAX {
                 slot.queue.push_back(job);
             } else {
@@ -294,7 +315,13 @@ impl Engine {
     }
 
     /// La suite d'une règle ne sera pas faite : le journal et une notification le disent.
-    pub(super) fn abandon(&self, mut job: Job, why: &str, clock: &Clock, events: &mut Vec<Event>) {
+    pub(super) fn abandon(
+        &mut self,
+        mut job: Job,
+        why: &str,
+        clock: &Clock,
+        events: &mut Vec<Event>,
+    ) {
         job.ok = false;
         job.lines.push(format!("suite abandonnée : {why}"));
         events.push(job.report(clock.now));
@@ -303,15 +330,50 @@ impl Engine {
         if left.is_empty() {
             return;
         }
-        events.push(notice(
-            "Règle non terminée",
-            format!(
+        self.alerts.push(Alert {
+            title: "Règle non terminée",
+            message: format!(
                 "Règle « {} » : {why}. À vérifier : {}.",
                 job.firing.rule.name,
                 left.join(", ")
             ),
-            clock.now,
-        ));
+            rule: job.firing.rule.name,
+        });
+    }
+
+    /// À chaque battement : les horaires manqués vont au journal, une ligne par règle, et **une seule**
+    /// notification dit ce qui n'a pas été fait pendant un arrêt.
+    pub(super) fn flush_alerts(&mut self, clock: &Clock, step: &mut Step) {
+        step.events.append(&mut self.missed);
+        let mut alerts = std::mem::take(&mut self.alerts);
+        let (title, message) = match alerts.len() {
+            0 => return,
+            1 => {
+                let alert = alerts.remove(0);
+                (alert.title, alert.message)
+            }
+            n => {
+                let mut names: Vec<String> = alerts
+                    .iter()
+                    .take(ALERT_NAMES)
+                    .map(|a| format!("« {} »", a.rule))
+                    .collect();
+                match n.saturating_sub(ALERT_NAMES) {
+                    0 => {}
+                    1 => names.push("et 1 autre".into()),
+                    more => names.push(format!("et {more} autres")),
+                }
+                (
+                    "Règles non exécutées",
+                    format!(
+                        "Le Mac ou Ostal Server était arrêté. Règles manquées ou inachevées : {}. Le \
+                         journal des règles dit lesquelles et pourquoi.",
+                        names.join(", ").replace(", et ", " et ")
+                    ),
+                )
+            }
+        };
+        step.events.push(notice(title, message, clock.now));
     }
 
     /// Ce que la règle devait encore faire dans la maison.

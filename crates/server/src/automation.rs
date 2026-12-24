@@ -27,7 +27,7 @@ mod saved;
 #[cfg(test)]
 mod tests_fiabilite;
 
-use runs::{notice, Job, Slot, Step};
+use runs::{notice, Alert, Job, Slot, Step};
 pub use saved::STATE_FILE;
 use saved::{Dirty, Keeper};
 
@@ -35,7 +35,11 @@ pub const FILE_NAME: &str = "regles.json";
 pub const DEMO_FILE_NAME: &str = "regles-demo.json";
 /// Un événement plus vieux que ça (relecture de l'historique) met à jour l'état sans déclencher.
 const STALE_AFTER_S: f64 = 30.0;
-const TICK: Duration = Duration::from_secs(5);
+const TICK: Duration = if cfg!(test) {
+    Duration::from_millis(50)
+} else {
+    Duration::from_secs(5)
+};
 /// Une règle à heure fixe manquée (serveur en redémarrage, Mac en veille) part encore si elle a moins
 /// de retard que ça ; au-delà, une notification le dit.
 const CATCH_UP_S: f64 = 10.0 * 60.0;
@@ -144,6 +148,14 @@ struct NodeState {
     unreachable_seen: Option<f64>,
     /// En ligne, d'après le dernier état reçu.
     online: bool,
+    /// Il a dit son état (marche/arrêt, position) depuis qu'il est en ligne : ce n'est plus celui
+    /// d'avant une panne.
+    fresh: bool,
+    /// Un volet bouge en ce moment.
+    moving: bool,
+    /// Combien de fois il a changé d'état (allumé, éteint, volet qui se met à bouger). Le premier état
+    /// reçu à son retour ne compte que s'il diffère de celui d'avant la panne.
+    changes: u64,
     /// Dernière communication réussie.
     last_heard: Option<f64>,
 }
@@ -193,7 +205,7 @@ pub struct Firing {
     pub note: String,
 }
 
-/// Ce que [`run`] relit après chaque attente (« Attendre … ») : la règle telle qu'elle est
+/// Ce que [`run`] relit avant de refaire un ordre raté : la règle et l'appareil tels qu'ils sont
 /// **maintenant** dans le moteur. Sans moteur (essais de `run`), rien n'est relu.
 #[derive(Clone, Default)]
 pub struct Watch {
@@ -204,28 +216,57 @@ pub struct Watch {
 }
 
 impl Watch {
-    /// Pourquoi ne pas continuer, ou `None` : la règle est toujours voulue.
-    fn stop_reason(&self, rule: &Rule) -> Option<&'static str> {
+    /// Ce que l'on sait de l'appareil (`None` : pas de moteur).
+    fn known(&self, node_id: u64) -> Option<Known> {
         let engine = self.engine.as_ref()?;
         let engine = engine.lock().unwrap_or_else(|e| e.into_inner());
+        Some(
+            engine
+                .nodes
+                .get(&node_id)
+                .map_or_else(Known::default, |n| Known {
+                    online: n.online,
+                    fresh: n.fresh,
+                    moving: n.moving,
+                    changes: n.changes,
+                    on: n.on,
+                    position: n.values.get(&MeasureKind::Position).copied(),
+                }),
+        )
+    }
+
+    /// Pourquoi ne pas refaire un ordre raté, ou `None`. Plus strict que [`Engine::still_wanted`] : pour
+    /// « Quand le mode devient X », la maison doit encore être en X (ou dans le mode que la règle a
+    /// elle-même choisi). La suite d'un « Attendre » ne regarde pas cela (#39).
+    fn no_retry_reason(&self, rule: &Rule) -> Option<&'static str> {
+        let engine = self.engine.as_ref()?;
+        let engine = engine.lock().unwrap_or_else(|e| e.into_inner());
+        if engine.is_superseded(rule.id) {
+            return Some("la règle repart");
+        }
+        if let (Trigger::Mode { to }, false) = (&rule.trigger, self.trial) {
+            let chosen = rule
+                .actions
+                .iter()
+                .any(|a| matches!(a, Action::SetMode { mode } if *mode == engine.mode));
+            if engine.mode != *to && !chosen {
+                return Some("la maison a changé de mode");
+            }
+        }
         engine.still_wanted(rule, &Clock::local(), self.trial).err()
     }
+}
 
-    /// L'appareil est en ligne (sans moteur : on le suppose).
-    fn online(&self, node_id: u64) -> bool {
-        self.engine.as_ref().is_none_or(|e| {
-            let engine = e.lock().unwrap_or_else(|e| e.into_inner());
-            engine.nodes.get(&node_id).is_some_and(|n| n.online)
-        })
-    }
-
-    /// La règle s'est déclenchée de nouveau et attend son tour.
-    fn superseded(&self, rule: &Rule) -> bool {
-        self.engine.as_ref().is_some_and(|e| {
-            let engine = e.lock().unwrap_or_else(|e| e.into_inner());
-            engine.is_superseded(rule.id)
-        })
-    }
+/// L'état d'un appareil à un moment donné, pour savoir s'il a changé entre un ordre raté et son second
+/// essai.
+#[derive(Debug, Default, Clone, Copy)]
+struct Known {
+    online: bool,
+    fresh: bool,
+    moving: bool,
+    changes: u64,
+    on: Option<bool>,
+    position: Option<f64>,
 }
 
 #[derive(Default)]
@@ -241,8 +282,11 @@ pub struct Engine {
     unreachable_before: HashMap<u64, f64>,
     /// L'état a changé depuis la dernière écriture sur disque.
     dirty: Dirty,
-    /// Horaires manqués à dire.
-    notices: Vec<Event>,
+    /// Comptes rendus des horaires manqués.
+    missed: Vec<Event>,
+    /// Règles manquées ou inachevées après un arrêt, à dire en **une** notification
+    /// ([`Engine::flush_alerts`]).
+    alerts: Vec<Alert>,
     /// Passages dont des règles attendent la description ou les visages (voir
     /// [`Engine::on_detection_with`]).
     pending: HashMap<String, Pending>,
@@ -733,6 +777,7 @@ impl Engine {
                 let before = self.unreachable_before.get(node_id).copied();
                 let n = self.nodes.entry(*node_id).or_default();
                 n.online = *status == NodeStatus::Online;
+                n.fresh &= n.online;
                 let known = n.unreachable_since;
                 match status {
                     NodeStatus::Unreachable { .. } => {
@@ -760,6 +805,12 @@ impl Engine {
                     self.dirty = self.dirty.max(Dirty::Soon);
                 }
             }
+            Event::CoverMotion { node_id, motion } => {
+                let n = self.nodes.entry(*node_id).or_default();
+                let moving = *motion != protocol::events::CoverMotion::Stopped;
+                n.changes += u64::from(moving && !n.moving);
+                n.moving = moving;
+            }
             Event::State {
                 node_id,
                 kind,
@@ -774,6 +825,10 @@ impl Engine {
                     StateKind::BatteryLow => return out,
                 };
                 let previous = slot.replace(*value);
+                if *kind == StateKind::OnOff {
+                    n.fresh = true;
+                    n.changes += u64::from(previous.is_some_and(|p| p != *value));
+                }
                 // Front uniquement : la première valeur connue n'est pas un changement.
                 if !fresh || previous.is_none() || previous == Some(*value) {
                     return out;
@@ -807,6 +862,7 @@ impl Engine {
             } => {
                 let n = self.nodes.entry(*node_id).or_default();
                 n.values.insert(*kind, *value);
+                n.fresh |= *kind == MeasureKind::Position;
                 if clock.now - at > STALE_AFTER_S {
                     return out; // vieille mesure : pas de déclenchement
                 }
@@ -969,18 +1025,18 @@ impl Engine {
                 "pas exécutée à {} : le Mac ou Ostal Server était arrêté",
                 hhmm(minute)
             );
-            self.notices.push(Event::RuleRun {
+            self.missed.push(Event::RuleRun {
                 rule_id: rule.id,
                 name: rule.name.clone(),
                 at: clock.now,
                 ok: false,
                 detail: why.clone(),
             });
-            self.notices.push(notice(
-                "Règle non exécutée",
-                format!("Règle « {} » : {why}.", rule.name),
-                clock.now,
-            ));
+            self.alerts.push(Alert {
+                title: "Règle non exécutée",
+                rule: rule.name.clone(),
+                message: format!("Règle « {} » : {why}.", rule.name),
+            });
         }
         None
     }
@@ -994,8 +1050,30 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Ce qui pilote réellement les appareils : Matter, ou la simulation du mode démo.
 pub trait Actuator: Send + Sync + 'static {
+    /// Le compte des ordres, commun aux règles et aux commandes faites à la main.
+    fn orders(&self) -> &Orders;
     fn set_on_off(&self, node_id: u64, command: OnOffCommand) -> BoxFuture<'_, Result<()>>;
     fn set_cover(&self, node_id: u64, command: CoverCommand) -> BoxFuture<'_, Result<()>>;
+}
+
+/// Le numéro du dernier ordre donné à chaque appareil, d'où qu'il vienne (règle, app) : un ordre raté
+/// n'est refait que s'il est toujours le dernier.
+#[derive(Default)]
+pub struct Orders(std::sync::Mutex<HashMap<u64, u64>>);
+
+impl Orders {
+    /// Un nouvel ordre : son numéro.
+    pub fn next(&self, node_id: u64) -> u64 {
+        let mut last = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let n = last.entry(node_id).or_default();
+        *n += 1;
+        *n
+    }
+
+    fn is_last(&self, node_id: u64, ticket: u64) -> bool {
+        let last = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        last.get(&node_id) == Some(&ticket)
+    }
 }
 
 /// Un ordre qui n'a pas abouti, quand le refaire a un sens. Les autres erreurs (l'appareil refuse,
@@ -1050,6 +1128,66 @@ impl Order {
             (Some(Undelivered::NoAnswer(_)), order) => order != Order::Switch(OnOffCommand::Toggle),
         }
     }
+
+    /// Que faire d'un ordre raté, d'après l'appareil juste avant l'ordre et maintenant ? `settled` : il
+    /// est revenu depuis assez longtemps pour avoir tout dit.
+    fn verdict(self, before: &Known, now: &Known, settled: bool) -> Verdict {
+        if !now.online {
+            return Verdict::Wait;
+        }
+        let changed = now.changes != before.changes;
+        match self {
+            // Une prise dit toujours son état en revenant ; sinon (pont), l'état connu vaut encore.
+            Order::Switch(command) => {
+                let target = match command {
+                    OnOffCommand::On => Some(true),
+                    OnOffCommand::Off => Some(false),
+                    OnOffCommand::Toggle => None,
+                };
+                match changed {
+                    true if target.is_some() && now.on == target => Verdict::Done,
+                    true => Verdict::Changed,
+                    false if now.fresh || settled => Verdict::Send,
+                    false => Verdict::Wait,
+                }
+            }
+            // Un volet n'est renvoyé que si l'on est sûr que personne n'y a touché.
+            Order::Cover(command) => {
+                let target = match command {
+                    CoverCommand::Open => 100.0,
+                    CoverCommand::Close => 0.0,
+                    CoverCommand::Position(p) => f64::from(p),
+                    CoverCommand::Stop => return Verdict::Changed,
+                };
+                let near = |a: Option<f64>, b: f64| a.is_some_and(|a| (a - b).abs() <= 2.0);
+                let still = !changed && now.position.is_some_and(|p| near(before.position, p));
+                if now.fresh && !now.moving {
+                    if still {
+                        return Verdict::Send;
+                    }
+                    if near(now.position, target) {
+                        return Verdict::Done;
+                    }
+                }
+                if settled && !now.moving {
+                    Verdict::Changed
+                } else {
+                    Verdict::Wait
+                }
+            }
+        }
+    }
+}
+
+enum Verdict {
+    /// Pas encore revenu, ou son état n'est pas encore sûr.
+    Wait,
+    /// Rien n'a changé : le refaire.
+    Send,
+    /// L'appareil est déjà dans l'état voulu.
+    Done,
+    /// Il a changé depuis (ou, pour un volet, on n'en est pas sûr) : ne pas y toucher.
+    Changed,
 }
 
 /// `{description}` et `{niveau}` des règles qui partent : ceux de l'événement s'il en a (vides sinon).
@@ -1204,9 +1342,11 @@ async fn extension_cover(
     ui: &EventSink,
     node_id: u64,
     command: protocol::automation::CoverCommand,
+    orders: &Orders,
     watch: &Watch,
     rule: &Rule,
 ) -> Result<(), String> {
+    let ticket = orders.next(node_id);
     let mut retried = false;
     loop {
         let (request, answer) = crate::cover_reply::register();
@@ -1230,13 +1370,8 @@ async fn extension_cover(
             Err(failure) if failure.retry && !retried => {
                 retried = true;
                 tokio::time::sleep(cover_retry_after()).await;
-                if watch.superseded(rule) {
-                    return Err(format!(
-                        "{}, pas de nouvel essai : la règle repart",
-                        failure.why
-                    ));
-                }
-                if let Some(why) = watch.stop_reason(rule) {
+                let newer = (!orders.is_last(node_id, ticket)).then_some(NEWER_ORDER);
+                if let Some(why) = newer.or_else(|| watch.no_retry_reason(rule)) {
                     return Err(format!("{}, pas de nouvel essai : {why}", failure.why));
                 }
             }
@@ -1249,19 +1384,25 @@ async fn extension_cover(
 }
 
 /// Combien de temps un ordre Matter raté attend le retour de l'appareil (une reconnexion prend
-/// jusqu'à deux ou trois minutes), et l'écart entre deux regards.
-fn retry_window() -> (Duration, Duration) {
-    if cfg!(test) {
-        (Duration::from_millis(100), Duration::from_millis(5))
-    } else {
-        (Duration::from_secs(180), Duration::from_secs(2))
-    }
-}
+/// jusqu'à deux ou trois minutes)…
+const RETRY_WINDOW: Duration = Duration::from_secs(180);
+/// … l'écart entre deux regards…
+const RETRY_STEP: Duration = Duration::from_secs(2);
+/// … et le temps laissé à l'appareil revenu pour dire son état.
+const RETRY_SETTLE: Duration = Duration::from_secs(30);
+
+const NEWER_ORDER: &str = "un ordre plus récent a été donné";
 
 /// Un ordre Matter raté, à refaire une fois.
 struct Retry {
     node_id: u64,
     order: Order,
+    /// Son numéro ([`Orders`]).
+    ticket: u64,
+    /// L'appareil juste avant l'ordre.
+    before: Option<Known>,
+    /// Depuis quand on le voit revenu.
+    back: Option<tokio::time::Instant>,
     what: String,
     why: String,
 }
@@ -1283,39 +1424,67 @@ fn orders_failed(ui: &EventSink, rule: &Rule, failures: &[(Order, String)]) {
 }
 
 /// Refait, une seule fois chacun et dès que leur appareil est revenu, les ordres Matter ratés
-/// (#40 le fait déjà pour Somfy). Rend ceux qui ont échoué pour de bon.
+/// (#40 le fait déjà pour Somfy). Un ordre n'est refait que s'il est encore le dernier donné à
+/// l'appareil, si rien n'a changé celui-ci ([`Order::verdict`]) et si la règle est toujours voulue.
+/// Rend ceux qui ont échoué pour de bon, à notifier.
 async fn retry_orders(
     mut retries: Vec<Retry>,
     actuator: &dyn Actuator,
     watch: &Watch,
     job: &mut Job,
 ) -> Vec<(Order, String)> {
-    let (window, step) = retry_window();
-    let deadline = tokio::time::Instant::now() + window;
+    let deadline = tokio::time::Instant::now() + RETRY_WINDOW;
     let mut failures = Vec::new();
     while !retries.is_empty() {
-        tokio::time::sleep(step).await;
-        let stop = if watch.superseded(&job.firing.rule) {
-            Some("la règle repart")
-        } else {
-            watch.stop_reason(&job.firing.rule)
-        };
-        if let Some(stop) = stop {
-            for r in retries {
-                job.ok = false;
-                job.lines.push(format!(
-                    "échec : {} : {}, pas de nouvel essai : {stop}",
-                    r.what, r.why
-                ));
-            }
-            return failures;
-        }
-        let last = tokio::time::Instant::now() >= deadline;
+        tokio::time::sleep(RETRY_STEP).await;
+        let now = tokio::time::Instant::now();
+        let last = now >= deadline;
         let mut left = Vec::new();
-        for r in retries {
-            if !last && !watch.online(r.node_id) {
-                left.push(r);
+        for mut r in retries {
+            // Relu avant chaque ordre : le précédent a pu prendre du temps.
+            let stop = (!actuator.orders().is_last(r.node_id, r.ticket))
+                .then_some(NEWER_ORDER)
+                .or_else(|| watch.no_retry_reason(&job.firing.rule));
+            if let Some(stop) = stop {
+                job.give_up(&r, stop);
                 continue;
+            }
+            let known = watch.known(r.node_id);
+            let verdict = match (&r.before, &known) {
+                (Some(before), Some(known)) => {
+                    r.back = known.online.then(|| r.back.unwrap_or(now));
+                    let settled = r.back.is_some_and(|t| now - t >= RETRY_SETTLE);
+                    r.order.verdict(before, known, settled)
+                }
+                _ => Verdict::Send,
+            };
+            match verdict {
+                Verdict::Send => {}
+                Verdict::Wait if !last => {
+                    left.push(r);
+                    continue;
+                }
+                Verdict::Done => {
+                    job.lines.push(format!("{} (déjà dans cet état)", r.what));
+                    continue;
+                }
+                Verdict::Wait => {
+                    let why = if known.is_some_and(|k| k.online) {
+                        "son état n'est pas sûr"
+                    } else {
+                        "il n'est pas revenu à temps"
+                    };
+                    failures.push((r.order, job.give_up(&r, why)));
+                    continue;
+                }
+                Verdict::Changed => {
+                    let text = job.give_up(&r, "l'appareil a peut-être été commandé depuis");
+                    // Une prise changée exprès : le journal suffit. Un volet : dans le doute, on le dit.
+                    if matches!(r.order, Order::Cover(_)) {
+                        failures.push((r.order, text));
+                    }
+                    continue;
+                }
             }
             match r.order.send(actuator, r.node_id).await {
                 Ok(()) => {
@@ -1343,6 +1512,14 @@ async fn retry_orders(
 }
 
 impl Job {
+    /// Un ordre raté ne sera pas refait : le journal dit pourquoi. Rend le texte pour la notification.
+    fn give_up(&mut self, r: &Retry, stop: &str) -> String {
+        self.ok = false;
+        let text = format!("{} ({}, pas de nouvel essai : {stop})", r.what, r.why);
+        self.lines.push(format!("échec : {text}"));
+        text
+    }
+
     /// Retient qu'un appareil est inversé par rapport au départ (deux fois : comme avant).
     fn note_toggle(&mut self, node_id: u64, order: Order) {
         if order == Order::Switch(OnOffCommand::Toggle) && !self.toggled.remove(&node_id) {
@@ -1409,7 +1586,9 @@ async fn run(
                 if protocol::events::is_extension_id(*node_id) =>
             {
                 let what = format!("{} : {}", name_of(node_id), command.label().to_lowercase());
-                match extension_cover(&ui, *node_id, *command, &watch, &rule).await {
+                match extension_cover(&ui, *node_id, *command, actuator.orders(), &watch, &rule)
+                    .await
+                {
                     Ok(()) => Ok(what),
                     Err(why) => {
                         orders_failed(
@@ -1428,21 +1607,14 @@ async fn run(
                     _ => continue,
                 };
                 let what = format!("{} : {}", name_of(node_id), order.label());
-                // Un ordre plus récent pour le même appareil remplace celui qui attendait.
-                retries.retain(|r| {
-                    if r.node_id == *node_id {
-                        job.ok = false;
-                        job.lines
-                            .push(format!("échec : {} : {} (remplacé)", r.what, r.why));
-                    }
-                    r.node_id != *node_id
-                });
                 // La règle repart pendant son attente : ce qui est déjà inversé le reste.
                 if order == Order::Switch(OnOffCommand::Toggle) && job.carried.remove(node_id) {
                     job.toggled.insert(*node_id);
                     job.lines.push(format!("{what} (déjà fait)"));
                     continue;
                 }
+                let ticket = actuator.orders().next(*node_id);
+                let before = watch.known(*node_id);
                 match order.send(actuator.as_ref(), *node_id).await {
                     Ok(()) => {
                         job.note_toggle(*node_id, order);
@@ -1453,6 +1625,9 @@ async fn run(
                         retries.push(Retry {
                             node_id: *node_id,
                             order,
+                            ticket,
+                            before,
+                            back: None,
                             what,
                             why: format!("{e:#}"),
                         });
@@ -1637,7 +1812,7 @@ pub fn spawn(
                     } else {
                         tick_at = tokio::time::Instant::now() + TICK;
                         let firings = engine.on_tick(&Clock::local());
-                        step.events.append(&mut engine.notices);
+                        engine.flush_alerts(&Clock::local(), &mut step);
                         firings
                     }
                 }
@@ -2351,6 +2526,10 @@ mod tests {
     struct NoActuator;
 
     impl Actuator for NoActuator {
+        fn orders(&self) -> &Orders {
+            static NONE: std::sync::LazyLock<Orders> = std::sync::LazyLock::new(Orders::default);
+            &NONE
+        }
         fn set_on_off(&self, _: u64, _: OnOffCommand) -> BoxFuture<'_, Result<()>> {
             Box::pin(async { Ok(()) })
         }

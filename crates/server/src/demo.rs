@@ -238,6 +238,7 @@ async fn run(mut commands: mpsc::UnboundedReceiver<Command>, ui: EventSink) {
         plug_on: plug_on.clone(),
         lamps: lamps.clone(),
         shutters: shutters.clone(),
+        orders: automation::Orders::default(),
     });
     automation::spawn(
         rules.rules,
@@ -604,6 +605,9 @@ async fn run(mut commands: mpsc::UnboundedReceiver<Command>, ui: EventSink) {
                     Command::DetectionDescribed { event } => {
                         let _ = engine_tx.send(automation::EngineCommand::Described(event));
                     }
+                    Command::ExtensionOrder(node_id) => {
+                        actuator.orders().next(node_id);
+                    }
                     Command::ExtensionDevice(event) => {
                         let _ = engine_tx.send(automation::EngineCommand::Device(event));
                     }
@@ -616,6 +620,7 @@ async fn run(mut commands: mpsc::UnboundedReceiver<Command>, ui: EventSink) {
                         }
                     }
                     Command::SetCover { node_id, command } => {
+                        actuator.orders().next(node_id);
                         let name = infos.get(&node_id).map_or_else(|| format!("{node_id:016X}"), |i| i.name.clone());
                         let what = format!("{name} : {}", command.label().to_lowercase());
                         match actuator.set_cover(node_id, command).await {
@@ -624,6 +629,7 @@ async fn run(mut commands: mpsc::UnboundedReceiver<Command>, ui: EventSink) {
                         }
                     }
                     Command::SetOnOff { node_id, command } => {
+                        actuator.orders().next(node_id);
                         let name = infos.get(&node_id).map_or_else(|| format!("{node_id:016X}"), |i| i.name.clone());
                         let what = format!("{name} : {}", command.label().to_lowercase());
                         match actuator.set_on_off(node_id, command).await {
@@ -770,9 +776,14 @@ struct DemoActuator {
     /// Lampes de la maison d'essai (vide hors `OSTAL_DEMO_HOUSE=1`).
     lamps: Lamps,
     shutters: Shutters,
+    orders: automation::Orders,
 }
 
 impl Actuator for DemoActuator {
+    fn orders(&self) -> &automation::Orders {
+        &self.orders
+    }
+
     fn set_on_off(&self, node_id: u64, command: OnOffCommand) -> BoxFuture<'_, anyhow::Result<()>> {
         Box::pin(async move {
             // Une lampe de la maison d'essai : l'état change et l'événement part.
@@ -1018,6 +1029,7 @@ mod tests {
                 plug_on: plug_on.clone(),
                 lamps: Lamps::default(),
                 shutters: shutters.clone(),
+                orders: automation::Orders::default(),
             };
             automation::spawn(
                 vec![rule],

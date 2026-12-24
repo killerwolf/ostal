@@ -118,7 +118,8 @@ service, chez tout le monde, et l'app dit que l'enregistrement a échoué. Il en
 - **À heure fixe** : une fois par jour, même si le serveur redémarre. Un horaire manqué de **10 minutes
   au plus** (redémarrage, Mac en veille) est rattrapé, et le journal le dit ; au-delà, la règle ne part
   pas et une notification « Règle non exécutée » le signale (sauf si le mode de la maison ne convient
-  pas). Les conditions sont regardées une seule fois, à ce moment-là. Une règle créée, déplacée ou
+  pas). Plusieurs règles manquées ou inachevées après un même arrêt donnent **une seule** notification
+  (4 noms, puis « et N autres ») ; le journal garde une ligne par règle. Les conditions sont regardées une seule fois, à ce moment-là. Une règle créée, déplacée ou
   réactivée après son heure attend le lendemain. **Changement d'heure** : une heure qui n'existe pas
   (2 h 30 en mars) devient une heure plus tard (3 h 30) ; une heure qui existe deux fois (2 h 30 en
   octobre) ne compte que la première fois.
@@ -140,11 +141,19 @@ service, chez tout le monde, et l'app dit que l'enregistrement a échoué. Il en
   part. Jamais de second essai pour un ordre refusé par l'appareil, pour « Arrêter » un volet, ni pour
   « Inverser » quand l'ordre est **peut-être** passé : inverser deux fois ne ferait rien. « Tester »
   répond tout de suite, sans second essai.
+- **Le second essai ne défait rien.** Il est abandonné si la règle n'est plus voulue, si un ordre **plus
+  récent** a été donné à l'appareil (dans l'app ou par une autre règle : le dernier ordre demandé gagne),
+  ou, pour « Quand le mode devient X », si la maison n'est plus en X. À son retour, l'appareil dit
+  d'abord son état (30 secondes au plus) : le même qu'avant la panne, l'ordre part ; déjà celui voulu, il
+  n'y a rien à faire ; un autre, quelqu'un y a touché (au mur, par exemple) et l'ordre est abandonné. Une
+  prise ou une lampe qui ne dit rien est commandée. Un **volet**, lui, n'est renvoyé que si sa position
+  est connue et n'a pas bougé : dans le doute, il reste où il est et une notification le signale.
 - **Changer le mode** : la règle ne se dit réussie que si le mode est vraiment enregistré. Sinon le
   journal en donne la cause et une notification « Mode non changé » part.
 - **Volets Somfy (extension)** : la règle attend la réponse de Somfy (une minute au plus) avant de
   se dire réussie. Si Somfy ne répond pas, l'ordre est réessayé **une fois**, environ une minute plus
-  tard, et seulement si la règle est toujours voulue (comme après « Attendre ») ; en cas d'échec, le
+  tard, et seulement si la règle est toujours voulue et si aucun ordre plus récent n'a été donné à ce
+  volet (Ostal ne voit pas la télécommande Somfy) ; en cas d'échec, le
   journal de la règle le dit et une notification « Volet non commandé » part. Un mot de passe refusé
   n'est jamais réessayé. Un ordre plus récent pour le même volet remplace celui qui attend : la règle
   dont l'ordre est remplacé le dit (« abandonné »).
@@ -154,8 +163,8 @@ service, chez tout le monde, et l'app dit que l'enregistrement a échoué. Il en
   allumée ne change rien), sauf « Inverser », déjà fait. Si l'anti-rafale ou une condition retient ce
   nouveau déclenchement (souvent parce que la règle a elle-même allumé la lampe), rien n'est refait,
   seule l'attente repart ; cela vaut pour les portes, prises, détections, modes et horaires, pas pour
-  les seuils ni « injoignable ». Pendant qu'une action se fait, les déclenchements attendent leur tour
-  (5 au plus).
+  les seuils ni « injoignable ». Pendant qu'une action se fait, les déclenchements attendent leur tour :
+  tous (5 au plus) pour une règle sans « Attendre », seulement le dernier pour une règle avec.
 - **Redémarrage pendant « Attendre »** : la suite est gardée sur le disque et reprend. Une échéance
   passée depuis **15 minutes au plus** est faite tout de suite ; plus vieille, elle ne l'est pas (la
   maison a pu changer) et une notification « Règle non terminée » dit ce qui reste à vérifier. De même
@@ -177,6 +186,10 @@ service, chez tout le monde, et l'app dit que l'enregistrement a échoué. Il en
 - Les notifications partent vers les clients connectés au serveur et s'affichent dans leur
   interface, **et** vers les iPhone et iPad abonnés en web push, même app fermée (catégorie
   « Règles », voir [Notifications](notifications.md)). Un client de bureau fermé ne reçoit rien.
+- Le temps de veille du Mac compte dans « pendant N minutes » et « injoignable N minutes » : au réveil,
+  une telle règle peut partir un peu trop tôt.
+- Des passages qui se suivent sans arrêt prolongent « Attendre » sans limite.
+- Une règle modifiée pendant son attente est abandonnée : seul le journal le dit.
 - Pas encore de déclencheur « appui sur un bouton » (BILRESA…).
 
 ## Sauvegarde

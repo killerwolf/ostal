@@ -1404,6 +1404,7 @@ impl Hub {
     /// Un ordre à un volet d'extension (Somfy) : mis en file (jamais d'appel réseau ici), montré
     /// aussitôt comme « dernier ordre ». Un volet RTS ne sait qu'ouvrir et fermer.
     fn extension_cover(&self, node_id: u64, command: CoverCommand) -> ApiResult<()> {
+        let _ = self.send(Command::ExtensionOrder(node_id));
         self.extension_cover_replying(node_id, command, &mut None)
     }
 

@@ -22,7 +22,9 @@ use rand::Rng;
 use tokio::sync::{mpsc, Notify};
 use tokio::task::JoinHandle;
 
-use crate::automation::{self, Actuator, BoxFuture, CoverCommand, OnOffCommand, Undelivered};
+use crate::automation::{
+    self, Actuator, BoxFuture, CoverCommand, OnOffCommand, Orders, Undelivered,
+};
 use crate::events::{BridgeLink, Capabilities, Command, Event, EventSink, NodeInfo};
 use crate::history_store::{self, HistorySink, HistoryStore};
 use crate::home::Symbol;
@@ -631,7 +633,7 @@ async fn run(
     if let Some(e) = rules_error {
         events.send(Event::Info(e));
     }
-    let actuator: Arc<dyn Actuator> = Arc::new(MatterActuator(ctx.clone()));
+    let actuator: Arc<dyn Actuator> = Arc::new(MatterActuator(ctx.clone(), Orders::default()));
     // Le mode enregistré (lu comme le hub le lit), retenu par le moteur sans rien déclencher.
     let mode = crate::home_mode::load(&persistence::data_dir());
     let engine = automation::spawn(
@@ -695,6 +697,9 @@ async fn run(
                     Command::DetectionDescribed { event } => {
                         let _ = engine_tx.send(automation::EngineCommand::Described(event));
                     }
+                    Command::ExtensionOrder(node_id) => {
+                        actuator.orders().next(node_id);
+                    }
                     Command::ExtensionDevice(event) => {
                         let _ = engine_tx.send(automation::EngineCommand::Device(event));
                     }
@@ -705,6 +710,7 @@ async fn run(
                         }
                     }
                     Command::SetCover { node_id, command } => {
+                        actuator.orders().next(node_id);
                         let ctx = ctx.clone();
                         let actuator = actuator.clone();
                         tokio::spawn(async move {
@@ -720,6 +726,7 @@ async fn run(
                         });
                     }
                     Command::SetOnOff { node_id, command } => {
+                        actuator.orders().next(node_id);
                         let ctx = ctx.clone();
                         let actuator = actuator.clone();
                         tokio::spawn(async move {
@@ -888,7 +895,7 @@ async fn pair(
 
 /// Commandes Matter des automatisations et de la fiche, envoyées sur la session
 /// ouverte du nœud (ou du pont) qui porte l'appareil.
-struct MatterActuator(Arc<Ctx>);
+struct MatterActuator(Arc<Ctx>, Orders);
 
 impl MatterActuator {
     /// Envoie une commande sur la session du nœud `parent` (l'appareil lui-même ou son pont).
@@ -913,6 +920,10 @@ impl MatterActuator {
 }
 
 impl Actuator for MatterActuator {
+    fn orders(&self) -> &Orders {
+        &self.1
+    }
+
     fn set_on_off(&self, node_id: u64, command: OnOffCommand) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
             let device = self.0.resolve(node_id).context("appareil inconnu")?;
