@@ -27,6 +27,15 @@ const evenements = [...charge, onglet("Caméras"), { pause: 300 }, { clic: "#eve
 
 const marge = { verifier: "[...document.querySelectorAll('.room-head .sensor-text')].every((n) => n.closest('.room').getBoundingClientRect().right - n.getBoundingClientRect().right >= 16 && n.closest('.sensor').getBoundingClientRect().left - n.closest('.room').getBoundingClientRect().left >= 16)", message: "les capteurs restent à 16 px du bord de la carte" };
 
+/** Un appel à l'API du serveur de test depuis la page : `${x}` est la valeur de `lireX` (`lire` : un GET). */
+const appel = (methode, lireX, chemin, corps) => `(async () => {
+  const entetes = { Authorization: "Bearer " + (JSON.parse(localStorage.getItem("ostal.session") ?? "{}").token ?? "x"), "Content-Type": "application/json" };
+  const lire = async (p) => (await fetch(p, { headers: entetes })).json();
+  const x = ${lireX};
+  const r = await fetch(\`${chemin}\`, { method: "${methode}", headers: entetes, body: JSON.stringify(${corps}) });
+  if (!r.ok) throw new Error("appel refusé : " + r.status);
+})()`;
+
 export default [
   ...partout("Maison", { etapes: [...charge, marge, pasDeDebord] }, [PETIT, ANCIEN, IPHONE, BUREAU]),
   // Le plan avec des noms longs : sur un grand écran, un nom a la place d'être entier.
@@ -71,6 +80,21 @@ export default [
     { clic: ".energy-row" }, { attendre: { texte: "12 mois" } }, { clic: { texte: "12 mois" } }, { attendre: { texte: "pour lire un mois" } }, { pause: 300 }, pasDeDebord] }, [ANCIEN, BUREAU]),
   { nom: "Courbe-fiche", taille: IPHONE, etapes: [...charge, { clic: '[data-open="7"]' }, { attendre: { texte: "maintenant" } }, { pause: 500 },
     { verifier: "!!document.querySelector('.spark.s2')", message: "la couleur du capteur dans Températures" }] },
+  // Une caméra voit un visage pendant qu'on tape un nom : le champ garde le curseur et le texte.
+  { nom: "Focus-contact", taille: IPHONE, scenario: "visages", etapes: [...charge, ...reglages, { clic: { texte: "Visages" } }, { attendre: { texte: "Ajouter un contact sans compte" } }, { clic: { texte: "Ajouter un contact sans compte" } }, { pause: 300 },
+    { js: `(window.__champ = document.querySelector(".face-field input"), window.__champ.focus(), document.execCommand("insertText", false, "Mami"))` },
+    { js: appel("POST", "(await lire('/api/faces/groups')).groups[0].id", "/api/faces/groups/${x}/ignore", "{ ignored: true }") }, { pause: 900 },
+    { js: `document.execCommand("insertText", false, "e")` },
+    { verifier: `document.activeElement === window.__champ && window.__champ.isConnected && window.__champ.value === "Mamie"`, message: "le nom continue de s'écrire" }] },
+  // Un passage arrive : le focus reste sur l'événement choisi.
+  { nom: "Focus-evenements", taille: IPHONE, scenario: "visages", etapes: [...evenements,
+    { js: `(window.__ev = document.querySelectorAll(".ev")[2], window.__id = window.__ev.dataset.event, window.__ev.focus())` },
+    { js: appel("POST", "1", "/api/faces/groups/" + "${(await lire('/api/faces/groups')).groups[0].id}" + "/ignore", "{ ignored: true }") }, { pause: 900 },
+    { verifier: `!window.__ev.isConnected && document.activeElement?.dataset.event === window.__id`, message: "la liste est refaite, le focus est resté" }] },
+  // Un interrupteur grisé le temps de la requête reprend le focus ensuite.
+  { nom: "Focus-notifications", taille: IPHONE, etapes: [...charge, ...reglages, { clic: { texte: "Notifications" } }, { attendre: { texte: "Notifications de la maison" } }, { pause: 300 },
+    { js: `(window.__sw = [...document.querySelectorAll("#sheet-body input")].at(-1), window.__sw.focus(), window.__sw.click())` }, { pause: 300 }, { clic: "#confirm-ok" }, { pause: 900 },
+    { verifier: `!window.__sw.isConnected && document.activeElement?.closest("label")?.textContent.includes("Notifications de la maison")`, message: "le focus revient sur l'interrupteur" }] },
   // Le titre d'une page et le bandeau de connexion sont à 16 px, comme le reste.
   { nom: "Session-expiree", taille: IPHONE, scenario: "connexion", etapes: [{ attendre: "#login-form" }, { js: "document.querySelector('#login .notice').hidden = false" }, { pause: 200 },
     { verifier: "(() => { const r = document.querySelector('#login .notice').getBoundingClientRect(); return Math.round(r.left) === 16 && Math.round(innerWidth - r.right) === 16; })()", message: "le bandeau est à 16 px des bords" }] },

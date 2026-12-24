@@ -18,6 +18,13 @@
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
+<!-- Le secours : si un fichier de l'app manque au chargement, aucun script ne tourne et la page resterait blanche. app.css ne
+     montre ce message qu'au bout de 8 s, et app.js l'enlève dès que l'app est lancée. Aucun script ici : un simple lien. -->
+<div id="boot">
+  <p><strong>Ostal n'a pas pu se charger.</strong></p>
+  <p>Vérifiez la connexion, puis réessayez.</p>
+  <p><a href="./">Réessayer</a></p>
+</div>
 <div id="app">
   <header id="topbar" hidden>
     <div id="back-row" hidden>

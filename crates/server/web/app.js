@@ -667,6 +667,35 @@ async function confirmPhonePick() {
   }
 }
 
+/** Ce qui reconnaît un contrôle d'un rendu à l'autre : sa clé, sinon son nom (le texte du champ, du bouton). */
+function placeKey(node) {
+  return node.dataset.focus ?? node.dataset.event ?? `${node.tagName}|${node.getAttribute("aria-label") ?? (node.closest("label") ?? node).textContent}`;
+}
+
+/** Refait `root` en gardant la place de la personne : le contrôle qui a le focus, sa sélection de texte et le défilement.
+ *  Un contrôle grisé le temps d'une requête ne prend pas le focus : on s'en souvient jusqu'au rendu suivant. */
+function keepPlace(root, draw) {
+  const active = root.contains(document.activeElement) && document.activeElement !== root ? document.activeElement : null;
+  const controls = () => [...root.querySelectorAll("button, input, summary, a[href], [tabindex]")];
+  let place = document.activeElement === document.body ? root._place ?? null : null;
+  if (active) {
+    const key = placeKey(active);
+    const typed = active.tagName === "INPUT" && active.type === "text";
+    place = { key, rank: controls().filter((n) => placeKey(n) === key).indexOf(active), range: typed ? [active.selectionStart, active.selectionEnd] : null, id: root.dataset.id };
+  }
+  const tops = [root, document.scrollingElement].map((n) => [n, n.scrollTop]);
+  draw();
+  for (const [n, top] of tops) if (n.scrollTop !== top) n.scrollTop = top;
+  root._place = null;
+  if (!place || place.id !== root.dataset.id) return;
+  const same = controls().filter((n) => placeKey(n) === place.key);
+  const next = same[Math.min(place.rank, same.length - 1)];
+  if (!next) return;
+  if (next.disabled) { root._place = place; return; }
+  next.focus({ preventScroll: true });
+  if (place.range && next.type === "text") next.setSelectionRange(...place.range);
+}
+
 // ---- Maison : une tuile par pièce (maquettes Mob-Maison*, GABARIT-MOBILE.md « Tuile de pièce ») ------------
 
 /** L'interrupteur 51 × 31 : le vrai champ (transparent) et son dessin. Un geste ne bascule jamais la case : il
@@ -1774,7 +1803,8 @@ function eventRow(ev) {
   return li;
 }
 
-function renderEvents() {
+const renderEvents = () => keepPlace(view, drawEvents);
+function drawEvents() {
   view._tab = "events";
   stopPlayers();
   view.replaceChildren();
@@ -2670,7 +2700,8 @@ async function pushAction(work) {
 /** Réglages › Notifications : « Autoriser » est l'abonnement de CET appareil ; quatre cases (cinq avec
  *  les automatismes) disent pour quoi ; « Envoyer un essai ». L'interrupteur du serveur (il coupe tout,
  *  pour tous les appareils) et la liste des appareils abonnés restent en dessous. */
-function renderPush() {
+const renderPush = () => keepPlace($("#sheet-body"), drawPush);
+function drawPush() {
   const body = $("#sheet-body");
   body.dataset.id = "notifications";
   const stack = make("div", "stack");
@@ -2842,7 +2873,8 @@ async function cutConnection(c) {
   await loadConnections();
 }
 
-function renderAccount() {
+const renderAccount = () => keepPlace($("#sheet-body"), drawAccount);
+function drawAccount() {
   const body = $("#sheet-body");
   body.dataset.id = "account";
   const stack = make("div", "stack");
@@ -2892,7 +2924,7 @@ let faceNames = {};
 let facesTimer = null;
 
 /** Relit l'état et les groupes ; un serveur sans visages (404) cache la rangée. */
-async function loadFaces() {
+async function loadFaces({ quiet = false } = {}) {
   if (!api.hasToken()) return;
   try {
     const [status, groups] = await Promise.all([faces.loadStatus(), faces.loadGroups()]);
@@ -2904,12 +2936,14 @@ async function loadFaces() {
     facesUi.error = reasonOf(error, "Visages indisponibles pour l'instant.");
   }
   facesUi.loaded = true;
-  renderFacesEverywhere();
+  renderFacesEverywhere({ quiet });
 }
 
-/** Tout ce qui montre des visages se redessine (page ouverte, événements, fiche d'événement, Compte). */
-function renderFacesEverywhere() {
-  if (facesUi.open) renderFaces();
+/** Tout ce qui montre des visages se redessine (page ouverte, événements, fiche d'événement, Compte). `quiet` : une
+ *  caméra a vu quelqu'un, personne n'a rien demandé ici. La page Visages attend alors la fin du formulaire de contact
+ *  (refaire le champ fermerait le clavier du téléphone au milieu d'un nom) ; « Ajouter » et « Annuler » la refont. */
+function renderFacesEverywhere({ quiet = false } = {}) {
+  if (facesUi.open && !(quiet && facesUi.adding)) renderFaces();
   if (connUi.open) renderAccount();
   if (tab === "cameras" && camPage === "events") renderEvents();
   if (eventSheet) renderEventFaces();
@@ -2919,7 +2953,7 @@ function renderFacesEverywhere() {
 /** `faces_changed` : plusieurs d'un coup (un passage, puis ses corrections) ne font qu'une lecture. */
 function reloadFacesSoon() {
   clearTimeout(facesTimer);
-  facesTimer = setTimeout(loadFaces, 300);
+  facesTimer = setTimeout(() => loadFaces({ quiet: true }), 300);
 }
 
 async function faceAction(work) {
@@ -2974,7 +3008,8 @@ function accountMenu(pick, { label = "C'est…" } = {}) {
   return menu;
 }
 
-function renderFaces() {
+const renderFaces = () => keepPlace($("#sheet-body"), drawFaces);
+function drawFaces() {
   const body = $("#sheet-body");
   body.dataset.id = "faces";
   const stack = make("div", "stack");
@@ -4252,3 +4287,4 @@ if ("serviceWorker" in navigator) {
 mountIcons(); // les pictogrammes de l'écran de connexion (l'erreur, l'information)
 if (api.hasToken()) start();
 else showLogin();
+$("#boot")?.remove(); // l'app s'est lancée : le message de secours de index.html n'a plus lieu d'être

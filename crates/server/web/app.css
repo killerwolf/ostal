@@ -61,6 +61,12 @@ html { font-size: 17px; -webkit-text-size-adjust: 100%; }
   html { font: -apple-system-body; }
 }
 html.noscroll, html.noscroll body { overflow: hidden; }
+/* Le message de secours d'index.html : caché, puis montré après 8 s si app.js ne l'a pas enlevé (pas un mouvement : il
+   vaut aussi avec « Réduire les animations »). */
+#boot { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 16px; text-align: center; visibility: hidden; animation: boot-shown 0s 8s forwards; }
+#boot p { margin: 0; }
+#boot a { min-height: var(--web-control-h); display: inline-flex; align-items: center; padding: 0 16px; font-weight: var(--font-weight-strong); }
+@keyframes boot-shown { to { visibility: visible; } }
 body {
   margin: 0;
   background: var(--color-bg);

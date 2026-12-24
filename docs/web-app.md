@@ -174,7 +174,11 @@ Ce qui suit décrit l'app avant la refonte iPhone ; les points que le lot 1 remp
   leur fiche. Logique pure dans `extensions.js`, essayée par `node crates/server/web/extensions.test.mjs`.
 - **Confirmations** : un dialogue `[Annuler][action]` dans la page (`askConfirm`) remplace
   `confirm()` pour supprimer un événement, révoquer un jeton ou un abonnement.
-- **Vocabulaire** : « Ne répond plus » dans les tuiles et les fiches (jamais « injoignable », « hors ligne » ni « en ligne » ; seule la phrase d'état, jumelle de `protocol::status`, garde « injoignable » comme sur le Mac), un seul nom : « Ostal ».
+- **Vocabulaire** : « Ne répond plus » dans les tuiles et les fiches (jamais « injoignable », « hors ligne » ni « en ligne »), et dans la phrase d'état, jumelle de `protocol::status`, un seul nom : « Ostal ».
+- Une page refaite garde la place de la personne : focus, sélection de texte et défilement (`keepPlace`, `app.js`).
+  La page Visages attend la fin du formulaire de contact avant de se refaire quand une caméra voit quelqu'un.
+- Si un fichier de l'app manque au chargement, un message et un lien « Réessayer » apparaissent après 8 s
+  (`#boot`, dans `index.html` et `app.css`, sans script) ; `app.js` l'enlève une fois lancé.
 - Les couleurs viennent toutes de `var(--color-…)` ; aucun `style=`, aucune URL externe dans `index.html`.
 
 [← Retour au README](../README.md) · [Protocole](protocole.md) · [Design system](design-system.md)
