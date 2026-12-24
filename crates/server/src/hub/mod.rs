@@ -1643,6 +1643,21 @@ impl Hub {
 
     pub fn set_rules(&self, rules: RuleSet) -> ApiResult<()> {
         let _write = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.write_rules(rules)
+    }
+
+    /// Les règles envoyées par une connexion : celle d'une app trop ancienne est refusée quand elle
+    /// effacerait un réglage qu'elle ne connaît pas (`validate::kept_by_old_client`).
+    pub fn set_rules_by(&self, rules: RuleSet, who: &crate::audit::Who) -> ApiResult<()> {
+        let _write = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if who.connection.as_ref().is_some_and(|c| c.id.is_none()) {
+            validate::kept_by_old_client(&rules, &self.rules())?;
+        }
+        self.write_rules(rules)
+    }
+
+    /// **Appelé avec `write_lock` pris.**
+    fn write_rules(&self, rules: RuleSet) -> ApiResult<()> {
         validate::possible_rules(&rules, &self.rules())?;
         {
             // Une lumière est un appareil que son propriétaire a rangé comme tel (icône « Lumière »).
@@ -2702,6 +2717,48 @@ pub(crate) mod tests {
         assert!(hub.rules().rules.is_empty());
         assert!(commands.try_recv().is_err());
         assert!(sub.rx.try_recv().is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Une app 2.0.0 renvoie les règles sans le filtre « qui », qu'elle ne connaît pas.
+    #[test]
+    fn an_old_app_cannot_silently_drop_the_who_filter_of_a_rule() {
+        use crate::audit::ConnRef;
+        use protocol::automation::{FaceFilter, Trigger};
+        let dir = temp("regles-vieille-app");
+        let (hub, _commands) = hub_with(&dir, 16);
+        let rules = |faces: Option<FaceFilter>| {
+            let mut rule = Rule::new(9);
+            rule.name = "Inconnu dehors".into();
+            rule.trigger = Trigger::Detection {
+                camera_id: None,
+                classes: Vec::new(),
+                faces,
+            };
+            let mut set = RuleSet::default();
+            set.rules.push(rule);
+            set
+        };
+        let who = |id: Option<&str>| crate::audit::Who {
+            connection: Some(ConnRef::new(id, "Mac", "mac")),
+            ..Default::default()
+        };
+        let (current, old) = (who(Some("mac-0001")), who(None));
+        let filtered = rules(Some(FaceFilter::Unknown));
+        hub.set_rules_by(filtered.clone(), &current).unwrap();
+        let error = hub.set_rules_by(rules(None), &old).unwrap_err();
+        let detail = error.detail.unwrap();
+        assert!(
+            detail.contains("trop ancienne") && detail.contains("Inconnu dehors"),
+            "{detail}"
+        );
+        assert_eq!(hub.rules(), filtered);
+        // Elle peut encore supprimer la règle, ou en changer le déclencheur.
+        hub.set_rules_by(RuleSet::default(), &old).unwrap();
+        // Une app à jour retire le filtre quand on le lui demande.
+        hub.set_rules_by(filtered, &current).unwrap();
+        hub.set_rules_by(rules(None), &current).unwrap();
+        assert_eq!(hub.rules(), rules(None));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

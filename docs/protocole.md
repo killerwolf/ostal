@@ -38,6 +38,9 @@ réutilise tel quel. Les types internes `Command` et `Event` ne sont jamais envo
   sur un upgrade WebSocket ; le serveur répond `ostal.v1`. Le client natif n'est pas touché.
 - **Concurrence** : plusieurs clients à la fois ; pour le plan et les règles, la dernière
   modification gagne et chaque changement est diffusé à tous (`plan_changed`, `rules_changed`).
+  Une app trop ancienne ne renvoie pas les champs qu'elle ne connaît pas : le plan garde alors ceux du
+  serveur, et `PUT /api/rules` répond 400, avec une phrase à montrer, si la règle perdait son filtre
+  « qui » (`faces`). Une app trop ancienne se reconnaît à sa connexion, ouverte sans `installation`.
 
 ## Sécurité de la connexion
 

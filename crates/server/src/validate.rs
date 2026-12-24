@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use protocol::automation::{Action, Condition, RuleSet, Trigger};
+use protocol::automation::{Action, Condition, Rule, RuleSet, Trigger};
 use protocol::home::{HomePlan, ItemKind, MAX_CAMERA_RANGE, MAX_FOV, MIN_CAMERA_RANGE, MIN_FOV};
 use protocol::wire::{ApiError, ErrorCode};
 
@@ -103,6 +103,26 @@ fn face_rules(set: &RuleSet, is_light: &dyn Fn(u64) -> bool) -> Result<(), ApiEr
                     rule.name
                 )));
             }
+        }
+    }
+    Ok(())
+}
+
+/// Une app d'avant la version 4 du protocole (2.0.0) ne connaît pas le filtre « qui » d'une détection :
+/// elle renvoie la règle sans lui, et la règle partirait alors pour n'importe qui. Le serveur la
+/// reconnaît à sa connexion, qui ne se nomme pas (`LoginRequest::installation`).
+pub fn kept_by_old_client(new: &RuleSet, known: &RuleSet) -> Result<(), ApiError> {
+    let filter = |r: &Rule| match &r.trigger {
+        Trigger::Detection { faces, .. } => Some(faces.is_some()),
+        _ => None,
+    };
+    for rule in &new.rules {
+        let old = known.rules.iter().find(|r| r.id == rule.id);
+        if filter(rule) == Some(false) && old.and_then(filter) == Some(true) {
+            return Err(bad(&format!(
+                "cette app Ostal est trop ancienne : elle effacerait le choix « qui » de la règle « {} ». Rien n'a été changé. Mettez l'app à jour ; si elle l'est déjà, déconnectez-vous puis reconnectez-vous.",
+                old.map_or(&rule.name, |r| &r.name)
+            )));
         }
     }
     Ok(())
