@@ -14,7 +14,7 @@ pub fn problem_text(problem: CameraProblem) -> &'static str {
     }
 }
 
-/// « Injoignable depuis 14:02 » (aujourd'hui), « … depuis hier 22:15 », ou la date si c'est plus
+/// « Ne répond plus depuis 14:02 » (aujourd'hui), « … depuis hier 22:15 », ou la date si c'est plus
 /// ancien (« depuis le 03/11 à 14:02 », avec l'année si ce n'est pas l'année en cours).
 /// `since` : secondes Unix ; `now` donne aussi le fuseau. Une heure dans le futur (horloges
 /// décalées) se lit comme « maintenant ».
@@ -32,13 +32,16 @@ where
     let (day, today) = (at.date_naive(), now.date_naive());
     let clock = at.format("%H:%M");
     if day == today {
-        format!("Injoignable depuis {clock}")
+        format!("Ne répond plus depuis {clock}")
     } else if day == today - Duration::days(1) {
-        format!("Injoignable depuis hier {clock}")
+        format!("Ne répond plus depuis hier {clock}")
     } else if day.year() == today.year() {
-        format!("Injoignable depuis le {} à {clock}", at.format("%d/%m"))
+        format!("Ne répond plus depuis le {} à {clock}", at.format("%d/%m"))
     } else {
-        format!("Injoignable depuis le {} à {clock}", at.format("%d/%m/%Y"))
+        format!(
+            "Ne répond plus depuis le {} à {clock}",
+            at.format("%d/%m/%Y")
+        )
     }
 }
 
@@ -60,20 +63,26 @@ mod tests {
     fn the_offline_time_reads_naturally() {
         let now = at(2026, 11, 10, 16, 30);
         let since = |t: chrono::DateTime<Utc>| offline_since(t.timestamp() as u64, &now);
-        assert_eq!(since(at(2026, 11, 10, 14, 2)), "Injoignable depuis 14:02");
+        assert_eq!(
+            since(at(2026, 11, 10, 14, 2)),
+            "Ne répond plus depuis 14:02"
+        );
         assert_eq!(
             since(at(2026, 11, 9, 22, 15)),
-            "Injoignable depuis hier 22:15"
+            "Ne répond plus depuis hier 22:15"
         );
         assert_eq!(
             since(at(2026, 11, 3, 8, 5)),
-            "Injoignable depuis le 03/11 à 08:05"
+            "Ne répond plus depuis le 03/11 à 08:05"
         );
         assert_eq!(
             since(at(2025, 12, 31, 23, 59)),
-            "Injoignable depuis le 31/12/2025 à 23:59"
+            "Ne répond plus depuis le 31/12/2025 à 23:59"
         );
         // Une heure dans le futur : « maintenant », jamais une date absurde.
-        assert_eq!(since(at(2026, 11, 10, 18, 0)), "Injoignable depuis 16:30");
+        assert_eq!(
+            since(at(2026, 11, 10, 18, 0)),
+            "Ne répond plus depuis 16:30"
+        );
     }
 }

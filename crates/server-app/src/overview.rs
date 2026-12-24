@@ -99,7 +99,7 @@ pub struct Check {
     pub title: &'static str,
     pub level: Level,
     pub text: String,
-    /// La version courte du menu (« 10 sur 10 joignables ») ; la même que `text` quand elle
+    /// La version courte du menu (« 10 sur 10 répondent ») ; la même que `text` quand elle
     /// n'a pas de forme plus courte.
     pub menu_text: String,
     pub fix: Option<Fix>,
@@ -119,7 +119,7 @@ pub fn sentence(text: &str) -> String {
     out
 }
 
-/// Une phrase du résumé sans son point final : « Lampe d'Adam est injoignable ».
+/// Une phrase du résumé sans son point final : « Lampe d'Adam ne répond plus ».
 fn clause(phrase: String) -> String {
     phrase.trim_end_matches('.').to_string()
 }
@@ -131,7 +131,7 @@ pub struct CameraSummary {
     pub online: usize,
     /// Éteintes dans le mode actuel de la maison (voulu, pas une panne).
     pub off: usize,
-    /// Noms des caméras injoignables (triés).
+    /// Noms des caméras qui ne répondent plus (triés).
     pub unreachable: Vec<String>,
     pub detection: DetectionSummary,
 }
@@ -156,13 +156,13 @@ pub fn is_thermal_pause(reason: &str) -> bool {
     reason.contains("chaud")
 }
 
-/// La phrase de l'onglet Appareils : combien sont joignables, et ce que font les autres. Elle dit
+/// La phrase de l'onglet Appareils : combien répondent, et ce que font les autres. Elle dit
 /// la même chose que la ligne « Appareils » du résumé (au démarrage, les appareils se
 /// connectent).
 pub fn devices_sentence(health: &Health) -> String {
     let n = health.online;
     if n == 0 && health.total > 0 {
-        let mut text = format!("Aucun appareil sur {} n'est joignable.", health.total);
+        let mut text = format!("Aucun appareil sur {} ne répond.", health.total);
         if status::dropped_together(health.unreachable.len(), health.total) {
             text.push_str(
                 " Le Mac n'est sans doute plus sur le réseau de la maison : vérifiez son Wi-Fi.",
@@ -174,11 +174,7 @@ pub fn devices_sentence(health: &Health) -> String {
         "{n} appareil{} sur {} {}.",
         plural(n),
         health.total,
-        if n > 1 {
-            "sont joignables"
-        } else {
-            "est joignable"
-        },
+        if n > 1 { "répondent" } else { "répond" },
     );
     let connecting = health
         .total
@@ -272,17 +268,21 @@ fn devices_check(health: &Health) -> Check {
         )
     } else if missing == 0 {
         menu_text = Some(format!(
-            "{} sur {} joignable{}",
+            "{} sur {} {}",
             health.online,
             health.total,
-            plural(health.online)
+            if health.online > 1 {
+                "répondent"
+            } else {
+                "répond"
+            }
         ));
         let text = if health.online == health.total {
             clause(status::all_reachable(health.total))
         } else {
             // Certains sont encore en cours de connexion (au démarrage) : ce n'est pas une panne.
             format!(
-                "{} sur {} joignables, les autres se connectent",
+                "{} sur {} répondent, les autres se connectent",
                 health.online, health.total
             )
         };
@@ -308,14 +308,14 @@ fn devices_check(health: &Health) -> Check {
         (
             Level::Warn,
             format!(
-                "{} sur {} joignables · {phrase}",
+                "{} sur {} répondent · {phrase}",
                 health.online, health.total
             ),
             fix(
                 if missing > 1 {
-                    "Voir les appareils injoignables…"
+                    "Voir les appareils qui ne répondent plus…"
                 } else {
-                    "Voir l'appareil injoignable…"
+                    "Voir l'appareil qui ne répond plus…"
                 },
                 Tab::Devices,
             ),
@@ -359,13 +359,13 @@ fn cameras_check(cameras: &CameraSummary) -> Check {
         level = Level::Warn;
         action = fix(
             if down > 1 {
-                "Voir les caméras injoignables…"
+                "Voir les caméras qui ne répondent plus…"
             } else {
-                "Voir la caméra injoignable…"
+                "Voir la caméra qui ne répond plus…"
             },
             Tab::Cameras,
         );
-        // En milieu de ligne : « la caméra « Garage » est injoignable ».
+        // En milieu de ligne : « la caméra « Garage » ne répond plus ».
         let phrase = clause(Point::Cameras(cameras.unreachable.clone()).phrase());
         let mut letters = phrase.chars();
         let lower: String = letters
@@ -376,7 +376,7 @@ fn cameras_check(cameras: &CameraSummary) -> Check {
     }
     if cameras.off > 0 {
         text.push_str(&format!(
-            " · {} éteinte{} dans ce mode",
+            " · {} arrêtée{} dans ce mode",
             cameras.off,
             plural(cameras.off)
         ));
@@ -691,7 +691,7 @@ mod tests {
         assert_eq!(
             texts(&o),
             [
-                "Appareils : 13 appareils, tous joignables",
+                "Appareils : 13 appareils, tous répondent",
                 "Caméras : 3 caméras en service · détection active sur 2",
                 "Accès à distance : activé",
             ]
@@ -725,14 +725,14 @@ mod tests {
         assert_eq!(o.level, Level::Warn);
         assert_eq!(
             o.checks[0].text,
-            "12 sur 13 joignables · « Salon » est injoignable"
+            "12 sur 13 répondent · « Salon » ne répond plus"
         );
-        assert_eq!(o.detail.as_deref(), Some("« Salon » est injoignable."));
+        assert_eq!(o.detail.as_deref(), Some("« Salon » ne répond plus."));
         assert_eq!(o.detail_from, Some("Appareils"));
         assert_eq!(
             o.fix,
             Some(Fix {
-                label: "Voir l'appareil injoignable…".into(),
+                label: "Voir l'appareil qui ne répond plus…".into(),
                 tab: Tab::Devices
             })
         );
@@ -753,11 +753,11 @@ mod tests {
         assert_eq!(o.headline, "3 choses à regarder");
         assert_eq!(
             o.checks[0].text,
-            "2 sur 6 joignables · « A », « B » et 2 autres sont injoignables"
+            "2 sur 6 répondent · « A », « B » et 2 autres ne répondent plus"
         );
         assert_eq!(
             o.checks[1].text,
-            "1 sur 3 en service · les caméras « Entrée » et « Jardin » sont injoignables · détection suspendue (le Mac est trop chaud)"
+            "1 sur 3 en service · les caméras « Entrée » et « Jardin » ne répondent plus · détection suspendue (le Mac est trop chaud)"
         );
         assert_eq!(o.fix.as_ref().map(|f| f.tab), Some(Tab::Devices));
         // Le lien d'autorisation n'est jamais écrit dans le résumé.
@@ -776,9 +776,9 @@ mod tests {
         assert_eq!(o.headline, "La maison va bien.");
         assert_eq!(
             o.checks[0].text,
-            "3 sur 8 joignables, les autres se connectent"
+            "3 sur 8 répondent, les autres se connectent"
         );
-        assert_eq!(o.checks[0].menu_text, "3 sur 8 joignables");
+        assert_eq!(o.checks[0].menu_text, "3 sur 8 répondent");
     }
 
     #[test]
@@ -791,7 +791,7 @@ mod tests {
         assert_eq!(check.level, Level::Ok);
         assert_eq!(
             check.text,
-            "1 sur 3 en service · 2 éteintes dans ce mode · détection indisponible"
+            "1 sur 3 en service · 2 arrêtées dans ce mode · détection indisponible"
         );
     }
 
@@ -805,7 +805,7 @@ mod tests {
         assert_eq!(check.level, Level::Warn);
         assert_eq!(
             check.text,
-            "1 sur 4 en service · la caméra « Garage » est injoignable · 1 éteinte dans ce mode · 1 pas encore vérifiée"
+            "1 sur 4 en service · la caméra « Garage » ne répond plus · 1 arrêtée dans ce mode · 1 pas encore vérifiée"
         );
         // Toutes répondent : la forme courte.
         assert_eq!(cameras_check(&cameras(2, &[])).text, "2 caméras en service");
@@ -852,11 +852,11 @@ mod tests {
     fn the_devices_sentence_counts_only_those_that_answer() {
         assert_eq!(
             devices_sentence(&health(8, &[])),
-            "8 appareils sur 8 sont joignables."
+            "8 appareils sur 8 répondent."
         );
         assert_eq!(
             devices_sentence(&health(1, &[])),
-            "1 appareil sur 1 est joignable."
+            "1 appareil sur 1 répond."
         );
         let none = Health {
             total: 3,
@@ -864,15 +864,12 @@ mod tests {
             unreachable: vec!["Salon".into()],
             ..Health::default()
         };
-        assert_eq!(
-            devices_sentence(&none),
-            "Aucun appareil sur 3 n'est joignable."
-        );
+        assert_eq!(devices_sentence(&none), "Aucun appareil sur 3 ne répond.");
         assert_eq!(
             devices_sentence(&health(5, &["Salon"])),
-            "4 appareils sur 5 sont joignables."
+            "4 appareils sur 5 répondent."
         );
-        // Au démarrage : rien n'est injoignable, mais tous ne répondent pas encore.
+        // Au démarrage : aucun n'est en panne, mais tous ne répondent pas encore.
         let starting = Health {
             total: 8,
             online: 3,
@@ -881,7 +878,7 @@ mod tests {
         };
         assert_eq!(
             devices_sentence(&starting),
-            "3 appareils sur 8 sont joignables. Les autres se connectent."
+            "3 appareils sur 8 répondent. Les autres se connectent."
         );
         let almost = Health {
             total: 8,
@@ -891,7 +888,7 @@ mod tests {
         };
         assert_eq!(
             devices_sentence(&almost),
-            "6 appareils sur 8 sont joignables. Le dernier se connecte."
+            "6 appareils sur 8 répondent. Le dernier se connecte."
         );
     }
 
@@ -984,11 +981,11 @@ mod tests {
             .starts_with("Tous les appareils ont décroché en même temps"));
         assert_eq!(
             o.checks[0].text,
-            "0 sur 5 joignables · tous ont décroché en même temps"
+            "0 sur 5 répondent · tous ont décroché en même temps"
         );
         assert_eq!(
             devices_sentence(&h),
-            "Aucun appareil sur 5 n'est joignable. Le Mac n'est sans doute plus sur le réseau de la maison : vérifiez son Wi-Fi."
+            "Aucun appareil sur 5 ne répond. Le Mac n'est sans doute plus sur le réseau de la maison : vérifiez son Wi-Fi."
         );
     }
 
@@ -998,12 +995,12 @@ mod tests {
         let o = running(&h, &cameras(0, &[]), &WebAccess::Checking);
         assert_eq!(
             o.detail.as_deref(),
-            Some("« A » et « B » sont injoignables.")
+            Some("« A » et « B » ne répondent plus.")
         );
         // Deux appareils sur deux : trop peu pour accuser le réseau.
         assert_eq!(
             devices_sentence(&health(2, &["A", "B"])),
-            "Aucun appareil sur 2 n'est joignable."
+            "Aucun appareil sur 2 ne répond."
         );
     }
 

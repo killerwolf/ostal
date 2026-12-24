@@ -2097,7 +2097,7 @@ mod tests {
             Some(WindowOpen)
         );
         // Injoignable (ou jamais joint) : la dernière mesure ne vaut plus rien, icône neutre,
-        // jamais une porte orange à côté de « injoignable ».
+        // jamais une porte orange à côté de « ne répond plus ».
         devices.get_mut(&1).unwrap().status = WireStatus::Unreachable {
             code: protocol::wire::ErrorCode::DeviceUnreachable,
             detail: None,
@@ -2169,7 +2169,7 @@ mod tests {
         let lk = look(&item, &devices, pal());
         assert_eq!(
             (lk.fill, lk.value.as_deref()),
-            (pal().text_secondary, Some("injoignable"))
+            (pal().text_secondary, Some("ne répond plus"))
         );
 
         // L'icône de l'appareil prime sur un ancien pictogramme propre au plan.
@@ -2462,7 +2462,7 @@ mod tests {
         let lk = camera_look(&item, &cameras, pal());
         assert_eq!(
             (lk.value.as_deref(), lk.fill),
-            (Some("injoignable"), pal().error)
+            (Some("ne répond plus"), pal().error)
         );
         cameras[0].status = protocol::wire::CameraStatus::Unknown;
         assert_eq!(

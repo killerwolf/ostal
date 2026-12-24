@@ -29,7 +29,7 @@ Dans l'app web, **Réglages › Automatismes** montre les mêmes règles en lect
   la lampe.
 - **Frigo en surconsommation** — Quand : la puissance de la prise du frigo dépasse 150 W
   pendant 15 min. Alors : notifier.
-- **Capteur muet** — Quand : le thermomètre reste injoignable 60 min. Alors : notifier.
+- **Capteur muet** — Quand : le thermomètre ne répond plus depuis 60 min. Alors : notifier.
 - **Volets du soir** — Quand : à 21:30. Alors : fermer le volet du salon, ouvrir à 20 % celui
   de la cuisine. L'ouverture d'un volet ne sert de seuil que si le moteur connaît sa position.
 

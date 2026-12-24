@@ -269,17 +269,17 @@ font **un** point.
 
 | Situation | `headline(n)` | `detail(points)` |
 |---|---|---|
-| aucun point | « La maison va bien. » | `None` ; la surface écrit `all_reachable(n)` : « 10 appareils, tous joignables. » |
-| 1 point, 1 appareil | « Une chose à regarder » | « Lampe d'Adam est injoignable. » |
-| 1 point, 2 appareils | « Une chose à regarder » | « Lampe d'Adam et Prise TV sont injoignables. » |
-| 1 point, 3 appareils ou plus | « Une chose à regarder » | « Lampe d'Adam, Prise TV et 1 autre sont injoignables. » (« 2 autres »…) |
-| 1 point, caméras | « Une chose à regarder » | « La caméra Jardin est injoignable. » ; deux : « Les caméras Entrée et Jardin sont injoignables. » |
+| aucun point | « La maison va bien. » | `None` ; la surface écrit `all_reachable(n)` : « 10 appareils, tous répondent. » |
+| 1 point, 1 appareil | « Une chose à regarder » | « Lampe d'Adam ne répond plus. » |
+| 1 point, 2 appareils | « Une chose à regarder » | « Lampe d'Adam et Prise TV ne répondent plus. » |
+| 1 point, 3 appareils ou plus | « Une chose à regarder » | « Lampe d'Adam, Prise TV et 1 autre ne répondent plus. » (« 2 autres »…) |
+| 1 point, caméras | « Une chose à regarder » | « La caméra Jardin ne répond plus. » ; deux : « Les caméras Entrée et Jardin ne répondent plus. » |
 | 2 points | « Deux choses à regarder » | la phrase des appareils |
 | 3 points ou plus | « 3 choses à regarder » (en chiffres) | la phrase du premier point |
 
 Le détail est la phrase du premier point, **les appareils passant d'abord**, puis les caméras, puis les
 autres points dans l'ordre reçu. Un point sans nom (liste vide, phrase vide) ne compte pas (`count`).
-Le nom est écrit tel qu'il est enregistré. Un seul mot pour « ne répond pas » : « injoignable ».
+Le nom est écrit tel qu'il est enregistré. Un seul mot : « ne répond plus » (jamais « injoignable », règle R3 du lexique).
 « Hors ligne » et « en ligne » ne s'écrivent jamais, ni dans l'interface, ni dans les textes que le
 serveur envoie (notifications, erreurs de l'API). Le widget, qui n'a que le jeton de lecture, ne voit
 pas les caméras : il ne compte que les appareils.

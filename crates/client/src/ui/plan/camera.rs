@@ -51,8 +51,8 @@ impl CameraState {
 
     pub fn label(self) -> &'static str {
         match self {
-            CameraState::Online => "Joignable",
-            CameraState::Unreachable => "Injoignable",
+            CameraState::Online => "Répond",
+            CameraState::Unreachable => "Ne répond plus",
             CameraState::Unknown => "État inconnu",
             CameraState::Missing => "Supprimée du serveur",
         }
@@ -354,7 +354,7 @@ mod tests {
         assert_eq!(CameraState::of(None), CameraState::Missing);
         let online = view(CameraStatus::Online);
         assert_eq!(CameraState::of(Some(&online)), CameraState::Online);
-        assert_eq!(tooltip(Some(&online)), "Entrée\nJoignable");
+        assert_eq!(tooltip(Some(&online)), "Entrée\nRépond");
         let down = view(CameraStatus::Unreachable {
             problem: CameraProblem::Unauthorized,
             detail: Some("secret".into()),
@@ -364,7 +364,7 @@ mod tests {
         let text = tooltip(Some(&down));
         assert_eq!(
             text,
-            "Entrée\nInjoignable (identifiant ou mot de passe refusé)"
+            "Entrée\nNe répond plus (identifiant ou mot de passe refusé)"
         );
         assert!(!text.contains("secret"));
         assert_eq!(
@@ -378,7 +378,7 @@ mod tests {
             detail: None,
             since: Some(1_700_000_000),
         });
-        assert!(tooltip(Some(&since)).contains("\nInjoignable depuis "));
+        assert!(tooltip(Some(&since)).contains("\nNe répond plus depuis "));
     }
 
     #[test]

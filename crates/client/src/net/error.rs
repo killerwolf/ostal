@@ -57,7 +57,7 @@ impl NetError {
                 (« tailscale serve », reverse proxy…) fonctionne, ou utilisez l'adresse directe du \
                 serveur (IP ou nom .local, port 8443)."
                 .into(),
-            NetError::Unreachable(why) => format!("Serveur injoignable : {why}"),
+            NetError::Unreachable(why) => format!("Le serveur ne répond pas : {why}"),
             NetError::Timeout => "Le serveur n'a pas répondu à temps.".into(),
             NetError::Api {
                 status,
@@ -138,7 +138,7 @@ pub fn api_message(
         ErrorCode::NoData => {
             "Rien à exporter pour l'instant : aucun appareil n'est appairé.".into()
         }
-        ErrorCode::DeviceUnreachable => with_detail("L'appareil est injoignable"),
+        ErrorCode::DeviceUnreachable => with_detail("L'appareil ne répond plus"),
         ErrorCode::Unavailable => with_detail(
             "Le serveur ne peut pas traiter la demande pour l'instant (arrêt en cours ?)",
         ),

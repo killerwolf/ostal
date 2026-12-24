@@ -1,8 +1,8 @@
 // Ce qu'on affiche pour un appareil : les mêmes règles que le client de bureau
 // (crates/client/src/ui/devices.rs) : une valeur par appareil, « Ne répond plus » et « pile faible »
 // seulement quand c'est anormal, « Ouverte » / « Fermée » au féminin (porte, fenêtre).
-// Lexique de l'app web (refonte mobile) : jamais « injoignable » dans une tuile ni une fiche ; seule la
-// phrase d'état de `statusSummary` (jumelle de `protocol::status`) garde ce mot, comme le Mac.
+// Lexique (règle R3) : « ne répond plus », jamais « injoignable », y compris dans la phrase d'état de `statusSummary`
+// (jumelle de `protocol::status`).
 import { ICONS, shutterIcon } from "./icons.js";
 import { whenText } from "./events.js";
 
@@ -260,17 +260,17 @@ export const formatTemperature = oneDecimal;
 // textes, mot pour mot, essayés par tiles.test.mjs avec les mêmes cas.
 // ---------------------------------------------------------------------------
 
-/** Le nom est entre guillemets français : « « Lampe d'Adam » est injoignable. »,
- *  « « A » et « B » sont injoignables. », « « A », « B » et 1 autre sont injoignables. » ; pour des
- *  caméras, « La caméra « X » est injoignable. » et « Les caméras … ». */
+/** Le nom est entre guillemets français : « « Lampe d'Adam » ne répond plus. »,
+ *  « « A » et « B » ne répondent plus. », « « A », « B » et 1 autre ne répondent plus. » ; pour des
+ *  caméras, « La caméra « X » ne répond plus. » et « Les caméras … ». */
 export function unreachablePhrase(names, cameras = false) {
   const one = cameras ? "La caméra " : "";
   const many = cameras ? "Les caméras " : "";
   if (names.length === 0) return "";
-  if (names.length === 1) return `${one}« ${names[0]} » est injoignable.`;
-  if (names.length === 2) return `${many}« ${names[0]} » et « ${names[1]} » sont injoignables.`;
+  if (names.length === 1) return `${one}« ${names[0]} » ne répond plus.`;
+  if (names.length === 2) return `${many}« ${names[0]} » et « ${names[1]} » ne répondent plus.`;
   const others = names.length - 2;
-  return `${many}« ${names[0]} », « ${names[1]} » et ${others} ${others > 1 ? "autres" : "autre"} sont injoignables.`;
+  return `${many}« ${names[0]} », « ${names[1]} » et ${others} ${others > 1 ? "autres" : "autre"} ne répondent plus.`;
 }
 
 /** Le seuil d'une panne d'ensemble (jumelle de `protocol::status::dropped_together`) : au moins 3
@@ -293,11 +293,11 @@ export function headline(n) {
   return `${n} choses à regarder`;
 }
 
-/** « 10 appareils, tous joignables. » (le détail quand tout va bien). */
+/** « 10 appareils, tous répondent. » (le détail quand tout va bien). */
 export function allReachable(devices) {
   if (devices === 0) return "Aucun appareil.";
-  if (devices === 1) return "1 appareil, joignable.";
-  return `${devices} appareils, tous joignables.`;
+  if (devices === 1) return "1 appareil, il répond.";
+  return `${devices} appareils, tous répondent.`;
 }
 
 /**

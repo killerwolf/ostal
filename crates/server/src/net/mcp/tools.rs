@@ -105,7 +105,7 @@ static TOOLS: [Tool; 15] = [
     Tool {
         name: "ostal_home_summary",
         title: "État de la maison",
-        description: concat!("Résumé de la maison : nombre d'appareils et d'appareils joignables, phrase d'état (ce qui est injoignable), piles faibles. Avec le droit « occupation » : aussi le mode de la maison et son effet. Lecture seule. ", data_only!()),
+        description: concat!("Résumé de la maison : nombre d'appareils et d'appareils qui répondent, phrase d'état (ce qui ne répond plus), piles faibles. Avec le droit « occupation » : aussi le mode de la maison et son effet. Lecture seule. ", data_only!()),
         scopes: &[Scope::Read],
         access: Access::Read,
         schema: no_arguments,
@@ -113,7 +113,7 @@ static TOOLS: [Tool; 15] = [
     Tool {
         name: "ostal_list_devices",
         title: "Liste des appareils",
-        description: concat!("Liste les appareils (200 au plus) avec leur nom, leur type, leur pièce, leur état de liaison et leurs dernières valeurs. `kind` : cover (volet), on_off (lampe ou prise), sensor (capteur), other. `only_problems` ne garde que les appareils injoignables ou à pile faible. Lecture seule. ", data_only!()),
+        description: concat!("Liste les appareils (200 au plus) avec leur nom, leur type, leur pièce, leur état de liaison et leurs dernières valeurs. `kind` : cover (volet), on_off (lampe ou prise), sensor (capteur), other. `only_problems` ne garde que les appareils qui ne répondent plus ou à pile faible. Lecture seule. ", data_only!()),
         scopes: &[Scope::Read],
         access: Access::Read,
         schema: list_devices_schema,
@@ -161,7 +161,7 @@ static TOOLS: [Tool; 15] = [
     Tool {
         name: "ostal_list_cameras",
         title: "Caméras",
-        description: concat!("Les caméras : identifiant, nom, emplacement (indoor, outdoor) et si elles sont joignables. Jamais une adresse, un flux ni une image. Avec le droit « occupation » : aussi `behavior_now`, ce que chaque caméra fait dans le mode actuel (off, live, surveillance). Lecture seule. ", data_only!()),
+        description: concat!("Les caméras : identifiant, nom, emplacement (indoor, outdoor) et si elles répondent. Jamais une adresse, un flux ni une image. Avec le droit « occupation » : aussi `behavior_now`, ce que chaque caméra fait dans le mode actuel (off, live, surveillance). Lecture seule. ", data_only!()),
         scopes: &[Scope::Read],
         access: Access::Read,
         schema: no_arguments,

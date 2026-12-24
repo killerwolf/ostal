@@ -15,8 +15,8 @@ La source de vérité est **`design/tokens.json`** : le client egui la lit au bu
 3. **Rangé par pièce**, avec le même découpage sur tous les écrans (règle unique :
    `HomePlan::room_of`, la première pose d'un appareil qui tombe dans une pièce).
 4. **Signaler seulement l'anormal.** On n'écrit pas « En ligne » : seulement « pile faible » ou
-   « injoignable » (le même mot sur la liste, le plan et le détail). Un appareil injoignable montre
-   « — » à la place de sa dernière mesure.
+   « ne répond plus » (les mêmes mots sur la liste, le plan et le détail ; jamais « injoignable »,
+   règle R3 du lexique). Un appareil qui ne répond plus ne montre plus sa dernière mesure.
 5. **Une seule navigation.** Les onglets du haut (Maison, Températures, Caméras, comme l'app
    web ; Maison a un segment Liste · Plan) ; les Automatisations sont dans le menu Présentation ;
    l'appairage, rare, est derrière « + Ajouter ».
@@ -33,7 +33,7 @@ noms des Températures, teinte des pièces du plan) : on parcourt les étages da
 poses de l'appareil dans l'ordre, et la **première pose qui tombe dans une pièce** donne la pièce.
 Une pose hors de toute pièce est ignorée, une seconde pose ne change rien, et un appareil posé
 seulement hors des pièces est « Sans pièce ». La température d'une pièce est la moyenne de ses
-capteurs joignables, arrondie à la décimale affichée ; la teinte se calcule depuis cette valeur
+capteurs qui répondent, arrondie à la décimale affichée ; la teinte se calcule depuis cette valeur
 arrondie.
 
 ## La palette « Nuit et Lueur »
@@ -97,7 +97,7 @@ de style de composants commune.
   `tile.on_tint_alpha` quand une lumière est allumée) : le nom, l'étage en petit (non groupé, à
   partir de deux étages), les lectures des capteurs et la température moyenne collée au bord droit
   (`temperature_fill`). Puis une rangée de 44 px par appareil, séparée par un trait `line` : icône
-  (`tile_icons`), nom, valeur (`lueur_text` allumé, `warn` ouvert ou injoignable) et, à droite,
+  (`tile_icons`), nom, valeur (`lueur_text` allumé, `warn` ouvert ou « ne répond plus ») et, à droite,
   l'interrupteur d'une lumière (piste `lueur`) ou la flèche d'un volet. Contour `line`, `warn`
   quand un appareil ne répond plus. Groupée par étage (menu Affichage), un titre
   « Rez-de-chaussée · 3 pièces » en `text_secondary` au-dessus des cartes de l'étage.
@@ -111,7 +111,7 @@ de style de composants commune.
   arrondi à `radius.sheet`, sur un voile.
 - Les tokens `tile.*` (ancienne grille de tuiles d'appareil) restent pour la teinte `tile.on_tint_alpha` et la taille des icônes `tile.icon` ; la grille de tuiles est remplacée par les cartes de pièce.
 - **En-tête de pièce** (`room_heading`) : le nom en `font.size.title`, l'étage en `caption`
-  discret et, si la pièce a un capteur joignable, une pastille de température moyenne teintée par
+  discret et, si la pièce a un capteur qui répond, une pastille de température moyenne teintée par
   l'échelle de température (la même que le plan).
 - **Panneau de détail** (`MatterApp::detail_panel`, `egui::Panel::right`) : un inspecteur à droite de
   la grille (Appareils) ou du plan, de `size.detail_panel` px (360) à l'ouverture, redimensionnable entre
@@ -127,7 +127,7 @@ de style de composants commune.
   l'historique, Oublier) ; 4. « Infos techniques », repliées (état, pile, type, nœud, fabricant,
   dernière communication, pont). Le plan ouvre le même panneau au clic sur un appareil.
 - **Pastille d'état anormal** : un point de `size.dot` et un mot en `caption`, couleur `warn`
-  (pile faible) ou `error` (injoignable). Jamais de pastille verte « en ligne ».
+  (pile faible) ou `error` (ne répond plus). Jamais de pastille verte « en ligne ».
 - **Vignette** (`thumbnail`) : une image 16/9 de rayon `radius.md`, le nom dessous, la pièce en
   légende (`caption`, `text_secondary`). Seul l'« injoignable » est signalé.
 - **Bouton principal** (`primary_button`) : fond `accent`, texte `on_accent`, rayon `radius.md`. Un
@@ -149,7 +149,7 @@ Composants de la refonte (fonctions ajoutées au thème, sans changer l'existant
   `error_banner` (bandeau d'erreur : `surface`, trait `line`, **bordure gauche de 4 px en `error`**).
 - **Mot d'état** (`state_word(ui, StateWord, texte)`) : une icône de 14 px et le mot, la couleur ne
   portant jamais seule l'information. `Ok` (coche, `ok`), `Lit` (point `lueur`, texte `lueur_text`),
-  `Neutral` (anneau, `text_secondary`), `Watch` (cercle barré, `warn` : « injoignable »), `Error` (croix,
+  `Neutral` (anneau, `text_secondary`), `Watch` (cercle barré, `warn` : « ne répond plus »), `Error` (croix,
   `error`). `status_pill` reste tel quel.
 - **Pastille de mode** (`mode_pill(ui, libellé, présent)`) : Présent en `lueur` (texte `on_lueur`) ; les
   autres modes en `accent_soft`, bordure `accent`, texte `accent_text`.

@@ -1350,7 +1350,7 @@ mod tests {
 
     fn connect_menu(address: &str, with_submenu: bool) -> Vec<Entry> {
         let mut m = vec![
-            Entry::Info("Appareils : 8 sur 8 joignables".into()),
+            Entry::Info("Appareils : 8 sur 8 répondent".into()),
             Entry::Separator,
         ];
         if with_submenu {

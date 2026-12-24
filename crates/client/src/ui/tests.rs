@@ -2453,7 +2453,7 @@ fn the_status_phrase_follows_the_devices_and_the_link() {
     assert!(
         watch
             .detail
-            .starts_with("« Lampe d'Adam » est injoignable depuis "),
+            .starts_with("« Lampe d'Adam » ne répond plus depuis "),
         "{}",
         watch.detail
     );
@@ -2496,7 +2496,7 @@ fn the_status_phrase_names_the_network_when_everything_drops_together() {
         .app
         .status_phrase()
         .detail
-        .starts_with("« Lampe 1 » est injoignable"));
+        .starts_with("« Lampe 1 » ne répond plus"));
     f.live(down(2));
     f.live(down(3));
     let together = f.app.status_phrase();
