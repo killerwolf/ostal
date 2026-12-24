@@ -88,7 +88,8 @@ installées (`rustup target add x86_64-apple-darwin aarch64-apple-darwin`), sino
 seulement, puis assemble `dist/Ostal.app` (Info.plist, icône, signature ad hoc)
 et `dist/Ostal-<version>-<arch>.dmg`. La fenêtre du DMG (taille, fond, position
 des icônes) est mise en page par [dmgbuild](https://github.com/dmgbuild/dmgbuild), installé
-automatiquement à une version fixe dans `target/` ; réglages dans `scripts/dmg-settings.py`.
+automatiquement dans `target/`, à une version et des empreintes fixes
+(`scripts/dmgbuild-requirements.txt`) ; réglages dans `scripts/dmg-settings.py`.
 
 L'icône se régénère avec `scripts/make-icon.sh`, le fond du DMG avec
 `swift scripts/make-dmg-background.swift assets/dmg/background.png 1` (et `…@2x.png 2`) ;
@@ -110,7 +111,12 @@ GitHub avec le DMG universel :
 
 La version du tag est reportée dans `Cargo.toml` au moment du build. Un tag avec un tiret
 (`v0.2.0-rc.1`) est publié comme pré-version. On peut aussi lancer le workflow à la main
-(« Run workflow ») pour obtenir un DMG de test, sans publier de version.
+(« Run workflow ») pour obtenir un DMG de test, sans publier de version. Chaque fichier publié a son
+empreinte à côté (`shasum -a 256 -c <fichier>.sha256`).
+
+La construction n'a que le droit de lire le dépôt ; un job séparé, qui ne compile rien, vérifie les
+empreintes puis publie. Les actions sont désignées par identifiant de commit, avec leur version en
+commentaire : pour en mettre une à jour, changez les deux.
 
 ## Commits et pull requests
 

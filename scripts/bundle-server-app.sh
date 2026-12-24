@@ -173,14 +173,18 @@ echo "  $APP  ($(du -sh "$APP" | cut -f1), $ARCHS)"
 if [ "$DMG_WANTED" = 1 ]; then
   DMG="$DIST/OstalServer-$VERSION-$FLAVOUR.dmg"
   log "Construction de $(basename "$DMG")"
-  rm -f "$DMG"
+  rm -f "$DMG" "$DMG.sha256"
 
-  DMGBUILD_VERSION="1.6.7"
-  VENV="$ROOT/target/dmgbuild-$DMGBUILD_VERSION"
+  # Version et empreintes : scripts/dmgbuild-requirements.txt. Le nom du dossier dit que son contenu
+  # a été vérifié : un ancien venv (cache de la CI) installé sans empreinte n'est pas repris.
+  DMGBUILD_REQS="$ROOT/scripts/dmgbuild-requirements.txt"
+  DMGBUILD_VERSION="$(sed -n 's/^dmgbuild==\([^ ]*\).*/\1/p' "$DMGBUILD_REQS")"
+  VENV="$ROOT/target/dmgbuild-verifie-$DMGBUILD_VERSION"
   if [ ! -x "$VENV/bin/dmgbuild" ]; then
     log "Installation de dmgbuild $DMGBUILD_VERSION"
     python3 -m venv "$VENV"
-    "$VENV/bin/pip" install --quiet --disable-pip-version-check "dmgbuild==$DMGBUILD_VERSION"
+    "$VENV/bin/pip" install --quiet --disable-pip-version-check \
+      --require-hashes --only-binary :all: -r "$DMGBUILD_REQS"
   fi
 
   WORK="$(mktemp -d)"
@@ -191,5 +195,7 @@ if [ "$DMG_WANTED" = 1 ]; then
     -D app="$APP" -D background="$WORK/background.tiff" -D icon="$ROOT/assets/icon.icns" \
     "$NAME" "$DMG" >/dev/null
   rm -rf "$WORK"
+  # L'empreinte à côté du DMG, comme pour l'archive du serveur : shasum -a 256 -c <fichier>.sha256
+  (cd "$DIST" && shasum -a 256 "$(basename "$DMG")" > "$(basename "$DMG").sha256")
   echo "  $DMG  ($(du -sh "$DMG" | cut -f1))"
 fi
