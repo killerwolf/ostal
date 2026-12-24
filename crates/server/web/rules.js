@@ -129,7 +129,7 @@ function failureText(text) {
   if (text.startsWith("webhook")) {
     const code = /HTTP (\d{3})/.exec(text)?.[1];
     if (code) return `l'adresse web a refusé (code ${code})`;
-    return text.includes("adresse invalide") ? "l'adresse web n'est pas valable" : "l'adresse web n'a pas répondu";
+    return /adresse invalide|caractère interdit/.test(text) ? "l'adresse web ou son texte n'est pas valable" : "l'adresse web n'a pas répondu";
   }
   const mode = /^mode (\S+) non changé/.exec(text);
   if (mode) return `la maison n'est pas passée en mode ${mode[1]}`;

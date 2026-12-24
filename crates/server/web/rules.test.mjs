@@ -62,7 +62,8 @@ test("un échec se dit en une phrase simple, jamais avec le texte technique du s
     ["échec : Volet : fermer: réponse de commande illisible: tlv 0x15", `l'ordre à ${volet} a échoué`],
     ["échec : 00000000000003E7 : éteindre: tlv 0x15", "l'ordre à un appareil a échoué"],
     ["échec : webhook: réponse HTTP 500", "l'adresse web a refusé (code 500)"],
-    ["échec : webhook: adresse invalide (http:// ou https:// attendu, sans espace)", "l'adresse web n'est pas valable"],
+    ["échec : webhook: adresse invalide (http:// ou https:// attendu, sans espace)", "l'adresse web ou son texte n'est pas valable"],
+    ["échec : webhook: caractère interdit dans l'adresse ou le corps", "l'adresse web ou son texte n'est pas valable"],
     ["échec : os error 35", "une action a échoué"],
     // Le second essai (`retry_orders`, `Job::give_up`) : la cause est entre parenthèses.
     ["échec : Volet : fermer (appareil non connecté pour l'instant, même au second essai)", `${volet} ne répond plus`],
