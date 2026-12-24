@@ -13,8 +13,11 @@
 //! - **Identifiants refusés** : un refus de Somfy bloque tout appel jusqu'à ce que l'identifiant ou
 //!   le mot de passe change (ou qu'on rallume l'extension) : réessayer un mauvais mot de passe
 //!   risque de faire bloquer le compte. Hors ligne : nouvel essai de la liste après 1, 2, 4… minutes
-//!   (15 au plus) ; un **ordre** raté n'est jamais rejoué tout seul (un volet qui bouge en retard est
-//!   pire qu'un volet qui n'a pas bougé).
+//!   (15 au plus), mais les ordres n'attendent que 30 s, puis 1 minute au plus ; une panne ne compte
+//!   qu'une fois, et les ordres en file sont rendus « non exécutés ». « Trop de demandes » : plus
+//!   aucun appel pendant 1, 2, 4… 15 minutes. Un volet refusé attend 30 s, sans gêner les autres. Un
+//!   **ordre** raté n'est jamais rejoué tout seul (un volet qui bouge en retard est pire qu'un volet
+//!   qui n'a pas bougé).
 //! - **État** : l'état affiché d'un volet est **le dernier ordre qu'Ostal lui a donné**
 //!   (ouvert ou fermé), pas son état réel : si on le bouge à la télécommande, Ostal ne le sait pas.
 //! - Les appareils d'Ostal (`NodeInfo`) sont construits par le hub à partir de [`Somfy::exposed`] ;
@@ -54,8 +57,12 @@ const MAX_QUEUE: usize = 16;
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
 /// Écart minimal entre deux lectures de la liste demandées à la main.
 const MIN_REFRESH_GAP_S: f64 = 20.0;
+/// La liste, et « trop de demandes » : 1 minute, puis 2, 4… 15 au plus.
 const RETRY_MIN_S: f64 = 60.0;
 const RETRY_MAX_S: f64 = 15.0 * 60.0;
+/// Les ordres, quand Somfy ne répond pas : 30 s, puis 1 minute au plus. Un volet refusé : 30 s, lui seul.
+const ORDER_WAIT_MIN_S: f64 = 30.0;
+const ORDER_WAIT_MAX_S: f64 = 60.0;
 const MAX_EMAIL: usize = 254;
 const MAX_EXPOSED: usize = 200;
 const MAX_KEY: usize = 200;
@@ -288,8 +295,12 @@ pub enum OrderError {
     Rejected,
     /// Trop d'ordres en attente.
     Busy,
-    /// Somfy ne répond pas : pas de nouvel ordre avant le prochain essai (même attente que la liste).
-    Offline,
+    /// Somfy ne vient pas de répondre : pas de nouvel ordre avant `wait_s` secondes.
+    Offline { wait_s: u32 },
+    /// Somfy reçoit trop de demandes : plus aucun appel avant `wait_s` secondes.
+    Limited { wait_s: u32 },
+    /// Somfy vient de refuser un ordre pour ce volet, et lui seul.
+    Refused { wait_s: u32 },
 }
 
 impl OrderError {
@@ -300,7 +311,9 @@ impl OrderError {
             OrderError::Unknown => ("ce volet n'est plus dans l'extension Somfy", false),
             OrderError::Rejected => ("Somfy refuse l'identifiant ou le mot de passe", false),
             OrderError::Busy => ("trop d'ordres en attente pour Somfy", true),
-            OrderError::Offline => ("Somfy ne répond pas", true),
+            OrderError::Offline { .. } => ("Somfy ne répond pas", true),
+            OrderError::Limited { .. } => ("Somfy reçoit trop de demandes", true),
+            OrderError::Refused { .. } => ("Somfy refuse l'ordre pour ce volet", true),
         };
         crate::cover_reply::Failure {
             why: why.to_string(),
@@ -314,6 +327,86 @@ pub enum RefreshError {
     Disabled,
     Rejected,
     TooSoon,
+    /// Somfy reçoit trop de demandes : il faut attendre quelques minutes.
+    Limited,
+}
+
+/// Le temps qu'on laisse à Somfy après un échec (secondes, à l'horloge de `now`).
+#[derive(Default)]
+struct Waits {
+    /// Pas de lecture de la liste avant.
+    list: f64,
+    list_failures: u32,
+    /// Pas d'ordre avant : Somfy ne répond pas.
+    orders: f64,
+    outages: u32,
+    /// Aucun appel avant : « trop de demandes ».
+    all: f64,
+    limits: u32,
+    /// Pas d'ordre à ce volet (`oid`) avant : Somfy vient de le refuser.
+    refused: BTreeMap<String, f64>,
+}
+
+fn doubling(first: f64, times: u32, max: f64) -> f64 {
+    (first * 2f64.powi(times.saturating_sub(1).min(16) as i32)).min(max)
+}
+
+impl Waits {
+    /// Somfy répond de nouveau : plus d'attente. Un volet refusé garde la sienne, et « trop de
+    /// demandes » aussi (la réponse d'un appel déjà parti ne la lève pas).
+    fn clear(&mut self, now: f64) {
+        let limited = now < self.all;
+        *self = Self {
+            refused: std::mem::take(&mut self.refused),
+            all: if limited { self.all } else { 0.0 },
+            limits: if limited { self.limits } else { 0 },
+            ..Self::default()
+        };
+    }
+
+    /// Un appel sans réponse. Une même panne ne compte qu'une fois : ce qui échoue pendant l'attente
+    /// (un appel déjà parti) ne l'allonge pas.
+    fn outage(&mut self, now: f64) {
+        if now < self.orders {
+            return;
+        }
+        self.outages = self.outages.saturating_add(1);
+        self.orders = now + doubling(ORDER_WAIT_MIN_S, self.outages, ORDER_WAIT_MAX_S);
+        self.list = self.list.max(self.orders);
+    }
+
+    /// La liste n'a pas pu être lue : elle attend plus longtemps que les ordres. Rend l'attente.
+    fn list_failed(&mut self, now: f64) -> f64 {
+        self.list_failures = self.list_failures.saturating_add(1);
+        let wait = doubling(RETRY_MIN_S, self.list_failures, RETRY_MAX_S);
+        self.list = now + wait;
+        self.outage(now);
+        wait
+    }
+
+    /// « Trop de demandes » : plus aucun appel, même demandé à la main. Rend l'attente.
+    fn limited(&mut self, now: f64) -> f64 {
+        self.limits = self.limits.saturating_add(1);
+        let wait = doubling(RETRY_MIN_S, self.limits, RETRY_MAX_S);
+        self.all = now + wait;
+        wait
+    }
+
+    /// Un ordre à ce volet doit-il attendre ?
+    fn order(&mut self, oid: &str, now: f64) -> Result<(), OrderError> {
+        let left = |until: f64| (until > now).then(|| (until - now).ceil() as u32);
+        if let Some(wait_s) = left(self.all) {
+            return Err(OrderError::Limited { wait_s });
+        }
+        if let Some(wait_s) = left(self.orders) {
+            return Err(OrderError::Offline { wait_s });
+        }
+        if let Some(wait_s) = self.refused.get(oid).copied().and_then(left) {
+            return Err(OrderError::Refused { wait_s });
+        }
+        self.refused.remove(oid);
+        Ok(())
+    }
 }
 
 /// Jusqu'à quand un ordre peut partir. Deux horloges : celle du Mac avance pendant la veille, l'autre
@@ -340,6 +433,8 @@ impl Expiry {
 struct Job {
     /// Passé ce moment, l'ordre est abandonné sans partir.
     expiry: Expiry,
+    /// Quand il est entré dans la file (`state.at`, à l'horloge qui ne recule jamais).
+    queued: Instant,
     oid: String,
     url: String,
     name: String,
@@ -360,8 +455,7 @@ struct Inner {
     health: Health,
     /// Une lecture de la liste est à faire.
     sync_due: bool,
-    retry_at: f64,
-    failures: u32,
+    waits: Waits,
     last_attempt: f64,
     /// Il faut oublier la session (compte changé, extension éteinte) : fait par le fil des
     /// extensions, jamais sous le verrou des réglages.
@@ -404,8 +498,7 @@ impl Somfy {
                 exposed: None,
                 health: Health::Unknown,
                 sync_due: false,
-                retry_at: 0.0,
-                failures: 0,
+                waits: Waits::default(),
                 last_attempt: 0.0,
                 forget_session: false,
                 pending: BTreeMap::new(),
@@ -598,7 +691,6 @@ impl Somfy {
             inner.pending.clear();
             inner.sync_due = false;
             inner.health = Health::Unknown;
-            inner.failures = 0;
             inner.last_error = None;
             inner.forget_session |= was_live;
         } else if changes.is_none() {
@@ -612,8 +704,7 @@ impl Somfy {
             }
         } else if account_changed || changes.is_some_and(|c| c.switched.is_some()) || !was_live {
             inner.health = Health::Unknown;
-            inner.failures = 0;
-            inner.retry_at = 0.0;
+            inner.waits = Waits::default();
             inner.last_error = None;
             inner.sync_due = true;
             // Une ancienne session ne sert plus : on repart d'une connexion.
@@ -649,7 +740,7 @@ impl Somfy {
             if !Self::live(&inner)
                 || !inner.sync_due
                 || inner.health == Health::Rejected
-                || now < inner.retry_at
+                || now < inner.waits.list.max(inner.waits.all)
             {
                 return false;
             }
@@ -680,7 +771,7 @@ impl Somfy {
                 inner.saved.devices = list.into_iter().map(Cached::from).collect();
                 inner.saved.synced_at = Some(now);
                 inner.health = Health::Ok;
-                inner.failures = 0;
+                inner.waits.clear(now);
                 inner.sync_due = false;
                 // Des identifiants pour tout ce qui est exposé, gardés pour toujours.
                 let wanted: Vec<String> = inner
@@ -712,13 +803,18 @@ impl Somfy {
             }
             Err(e) => {
                 inner.health = Health::Offline;
-                inner.failures = inner.failures.saturating_add(1);
-                let wait = (RETRY_MIN_S * 2f64.powi(inner.failures as i32 - 1)).min(RETRY_MAX_S);
-                inner.retry_at = now + wait;
+                let wait = match e {
+                    OverkizError::TooMany => {
+                        Self::drop_queue(&mut inner, OrderError::Limited { wait_s: 0 });
+                        inner.waits.limited(now)
+                    }
+                    _ => inner.waits.list_failed(now),
+                };
                 log::warn!(
                     "somfy : liste des appareils impossible ({}), nouvel essai dans {} s",
                     match e {
                         OverkizError::BadReply => "réponse inattendue",
+                        OverkizError::TooMany => "trop de demandes",
                         _ => "pas de réponse de Somfy",
                     },
                     wait as u64
@@ -741,8 +837,11 @@ impl Somfy {
         if now >= inner.last_attempt && now - inner.last_attempt < MIN_REFRESH_GAP_S {
             return Err(RefreshError::TooSoon);
         }
+        if now < inner.waits.all {
+            return Err(RefreshError::Limited);
+        }
         inner.sync_due = true;
-        inner.retry_at = 0.0;
+        inner.waits.list = 0.0;
         Ok(())
     }
 
@@ -788,10 +887,6 @@ impl Somfy {
         if inner.health == Health::Rejected {
             return Err(OrderError::Rejected);
         }
-        // Somfy ne répond pas : même attente que pour la liste (jamais d'ordre en rafale).
-        if now < inner.retry_at {
-            return Err(OrderError::Offline);
-        }
         let device = inner
             .saved
             .devices
@@ -799,6 +894,8 @@ impl Somfy {
             .find(|d| inner.saved.ids.get(&d.oid) == Some(&id) && Self::is_exposed(&inner, d))
             .cloned()
             .ok_or(OrderError::Unknown)?;
+        // Somfy vient d'échouer : jamais d'ordres en rafale.
+        inner.waits.order(&device.oid, now)?;
         // Un ordre plus récent pour le même volet remplace celui qui attend.
         inner.queue.retain(|j| j.oid != device.oid);
         if inner.queue.len() >= MAX_QUEUE {
@@ -813,6 +910,7 @@ impl Somfy {
         let delay = valid_until.map_or(limit, |until| (until - now).max(0.0).min(limit));
         inner.queue.push_back(Job {
             expiry: Expiry::after(Duration::from_secs_f64(delay)),
+            queued: Instant::now(),
             oid: device.oid,
             url: device.url,
             name: device.name,
@@ -925,6 +1023,12 @@ impl Somfy {
                     false,
                 )),
             ),
+            Err(OverkizError::Refused) => {
+                crate::cover_reply::answer(reply, Err(OrderError::Refused { wait_s: 0 }.failure()))
+            }
+            Err(OverkizError::TooMany) => {
+                crate::cover_reply::answer(reply, Err(OrderError::Limited { wait_s: 0 }.failure()))
+            }
             // Sans réponse claire, Somfy a pu prendre l'ordre.
             Err(OverkizError::BadReply) => crate::cover_reply::answer_unknown(
                 reply,
@@ -943,52 +1047,95 @@ impl Somfy {
         if inner.pending.get(&job.oid) == Some(&job.state) {
             inner.pending.remove(&job.oid);
         }
-        match result {
+        // L'heure de cette réponse, à la même horloge que les ordres (`now`).
+        let now = job.state.at + job.queued.elapsed().as_secs_f64();
+        let (why, line) = match result {
             Ok(()) => {
                 inner.saved.orders.insert(job.oid.clone(), job.state);
                 self.save(&inner);
                 inner.health = Health::Ok;
                 inner.last_error = None;
-                inner.failures = 0;
-                inner.retry_at = 0.0;
+                inner.waits.clear(now);
+                drop(inner);
+                self.mark_changed();
+                return;
             }
-            Err(e) => {
-                // L'ordre n'est pas parti, ou on ne le sait pas : l'état d'avant revient (le dernier ordre réussi), et on
-                // le dit. Jamais rejoué.
-                let (why, line) = match e {
-                    OverkizError::Rejected => {
-                        inner.health = Health::Rejected;
-                        inner.queue.clear();
-                        inner.pending.clear();
-                        inner.saved.rejected = Some(fingerprint(creds));
-                        self.save(&inner);
-                        (
-                            "Somfy refuse l'identifiant ou le mot de passe.",
-                            "Somfy refuse l'identifiant ou le mot de passe : plus aucun ordre ne part.",
-                        )
-                    }
-                    OverkizError::BadReply => (
-                        "Réponse inattendue de Somfy.",
-                        "réponse inattendue de Somfy, ordre non confirmé.",
-                    ),
-                    OverkizError::Unreachable => (
-                        "Somfy ne répond pas.",
-                        "Somfy ne répond pas, ordre non confirmé.",
-                    ),
-                };
-                if e != OverkizError::Rejected {
-                    inner.failures = inner.failures.saturating_add(1);
-                    let wait =
-                        (RETRY_MIN_S * 2f64.powi(inner.failures as i32 - 1)).min(RETRY_MAX_S);
-                    inner.retry_at = job.state.at + wait;
-                }
-                inner.last_error = Some(why);
-                inner.notices.push(format!("{} : {line}", job.name));
-                log::warn!("somfy : ordre non abouti ({why})");
+            // L'ordre n'est pas parti, ou on ne le sait pas : l'état d'avant revient (le dernier
+            // ordre réussi), et on le dit. Jamais rejoué.
+            Err(OverkizError::Rejected) => {
+                inner.health = Health::Rejected;
+                inner.queue.clear();
+                inner.pending.clear();
+                inner.saved.rejected = Some(fingerprint(creds));
+                self.save(&inner);
+                (
+                    "Somfy refuse l'identifiant ou le mot de passe.",
+                    "Somfy refuse l'identifiant ou le mot de passe : plus aucun ordre ne part.",
+                )
             }
+            Err(OverkizError::Refused) => {
+                // Somfy répond : pas de panne, seul ce volet attend.
+                inner.health = Health::Ok;
+                inner.waits.clear(now);
+                inner
+                    .waits
+                    .refused
+                    .insert(job.oid.clone(), now + ORDER_WAIT_MIN_S);
+                (
+                    "Somfy refuse l'ordre pour un volet.",
+                    "Somfy refuse l'ordre pour ce volet, il n'a pas été exécuté.",
+                )
+            }
+            Err(OverkizError::TooMany) => {
+                inner.waits.limited(now);
+                (
+                    "Somfy reçoit trop de demandes.",
+                    "Somfy reçoit trop de demandes, l'ordre n'a pas été exécuté.",
+                )
+            }
+            Err(OverkizError::BadReply) => {
+                inner.waits.outage(now);
+                (
+                    "Réponse inattendue de Somfy.",
+                    "réponse inattendue de Somfy, ordre non confirmé.",
+                )
+            }
+            Err(OverkizError::Unreachable) => {
+                inner.waits.outage(now);
+                (
+                    "Somfy ne répond pas.",
+                    "Somfy ne répond pas, ordre non confirmé.",
+                )
+            }
+        };
+        inner.last_error = Some(why);
+        inner.notices.push(format!("{} : {line}", job.name));
+        log::warn!("somfy : ordre non abouti ({why})");
+        match result {
+            Err(OverkizError::TooMany) => {
+                Self::drop_queue(&mut inner, OrderError::Limited { wait_s: 0 })
+            }
+            Err(OverkizError::Unreachable | OverkizError::BadReply) => {
+                Self::drop_queue(&mut inner, OrderError::Offline { wait_s: 0 })
+            }
+            _ => {}
         }
         drop(inner);
         self.mark_changed();
+    }
+
+    /// Une panne (ou une limite) vient d'être apprise : les ordres qui attendaient ne partent pas,
+    /// un par un, buter sur elle. Chacun est dit « non exécuté ».
+    fn drop_queue(inner: &mut Inner, error: OrderError) {
+        let failure = error.failure();
+        for mut job in std::mem::take(&mut inner.queue) {
+            crate::cover_reply::answer(job.reply.take(), Err(failure.clone()));
+            inner.pending.remove(&job.oid);
+            inner.notices.push(format!(
+                "{} : {}, l'ordre n'a pas été exécuté.",
+                job.name, failure.why
+            ));
+        }
     }
 
     // ---- état montré à tous ---------------------------------------------------------------
@@ -1083,6 +1230,10 @@ mod tests {
         lists: AtomicUsize,
         orders: Mutex<Vec<(String, Order, String)>>,
         fail: Mutex<Option<OverkizError>>,
+        /// Le volet (une partie de son adresse) que Somfy refuse.
+        refuse: Mutex<Option<String>>,
+        /// Les ordres reçus par le cloud, réussis ou non.
+        calls: AtomicUsize,
         delay: Mutex<Duration>,
         /// Des volets en plus de ceux de la liste enregistrée.
         extra: AtomicUsize,
@@ -1115,6 +1266,16 @@ mod tests {
         ) -> Result<(), OverkizError> {
             let delay = *self.delay.lock().unwrap();
             std::thread::sleep(delay);
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if self
+                .refuse
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|r| url.contains(r.as_str()))
+            {
+                return Err(OverkizError::Refused);
+            }
             if let Some(e) = *self.fail.lock().unwrap() {
                 return Err(e);
             }
@@ -1334,11 +1495,11 @@ mod tests {
         assert!(!somfy.tick(70.0, &setup.settings()));
         assert_eq!(fake.orders.lock().unwrap().len(), 1);
         // Un ordre qui réussit efface l'erreur.
-        // Somfy vient de ne pas répondre : pas d'ordre avant l'attente (60 s), jamais en rafale.
-        assert_eq!(
+        // Somfy vient de ne pas répondre : pas d'ordre avant l'attente (30 s), jamais en rafale.
+        assert!(matches!(
             Somfy::order(&somfy, porte, Order::Close, 80.0),
-            Err(OrderError::Offline)
-        );
+            Err(OrderError::Offline { wait_s: 10..=12 })
+        ));
         Somfy::order(&somfy, porte, Order::Close, 130.0).unwrap();
         wait_idle(&somfy);
         assert_eq!(somfy.status(true, &setup.config)["last_error"], Value::Null);
@@ -1375,14 +1536,181 @@ mod tests {
         );
         // Refusé par la file (Somfy vient de ne pas répondre) : dit tout de suite.
         *fake.fail.lock().unwrap() = None;
-        assert_eq!(
-            order(ids[0], Order::Close, 70.0),
-            (Err(OrderError::Offline), Ok(Err(failure)))
-        );
+        let (refused, told) = order(ids[0], Order::Close, 70.0);
+        assert!(matches!(
+            refused,
+            Err(OrderError::Offline { wait_s: 20..=22 })
+        ));
+        assert_eq!(told, Ok(Err(failure)));
         // Un mot de passe refusé : pas de nouvel essai.
         *fake.fail.lock().unwrap() = Some(OverkizError::Rejected);
         let (_, outcome) = order(ids[1], Order::Open, 200.0);
         assert!(matches!(outcome, Ok(Err(Failure { retry: false, .. }))));
+    }
+
+    /// `n` volets commandés à `at` pendant que le cloud, lent, finit par rendre `fail`. Rend ce que
+    /// chaque personne a appris, dans l'ordre de la file.
+    fn cut(
+        fake: &Arc<Fake>,
+        somfy: &Arc<Somfy>,
+        n: usize,
+        at: f64,
+        fail: OverkizError,
+    ) -> Vec<crate::cover_reply::End> {
+        *fake.fail.lock().unwrap() = Some(fail);
+        *fake.delay.lock().unwrap() = Duration::from_millis(200);
+        let ids: Vec<u64> = somfy.exposed().iter().map(|e| e.id).collect();
+        let mut answers = Vec::new();
+        for id in &ids[..n] {
+            let (request, rx) = crate::cover_reply::register_person();
+            let reply = crate::cover_reply::take(request);
+            Somfy::order_replying(somfy, *id, Order::Close, at, None, reply).unwrap();
+            answers.push(rx);
+        }
+        wait_idle(somfy);
+        *fake.fail.lock().unwrap() = None;
+        *fake.delay.lock().unwrap() = Duration::ZERO;
+        answers
+            .iter_mut()
+            .map(|rx| rx.try_recv().unwrap())
+            .collect()
+    }
+
+    fn big_house() -> (Arc<Fake>, Arc<Somfy>, Setup, Vec<u64>) {
+        let fake = Arc::new(Fake::default());
+        fake.extra.store(4, Ordering::SeqCst);
+        let (somfy, setup) = enabled(&fake, None);
+        somfy.tick(0.0, &setup.settings());
+        let ids = somfy.exposed().iter().map(|e| e.id).collect();
+        (fake, somfy, setup, ids)
+    }
+
+    /// Une coupure avec 3 ou 5 ordres en file : un seul appel, un seul échec, 30 s d'attente.
+    #[test]
+    fn an_outage_counts_once_whatever_the_queue() {
+        use crate::cover_reply::End;
+        for n in [3, 5] {
+            let (fake, somfy, _, ids) = big_house();
+            let answers = cut(&fake, &somfy, n, 100.0, OverkizError::Unreachable);
+            assert_eq!(fake.calls.load(Ordering::SeqCst), 1, "un seul ordre bute");
+            assert_eq!(answers[0], End::Unknown("Somfy ne répond pas".into()));
+            for answer in &answers[1..] {
+                assert_eq!(*answer, End::NotDone("Somfy ne répond pas".into()));
+            }
+            assert_eq!(somfy.take_notices().len(), n, "chaque volet est dit");
+            assert!(somfy.exposed().iter().all(|e| e.last_order.is_none()));
+            // Pendant l'attente : refusé tout de suite, sans appel.
+            assert!(matches!(
+                Somfy::order(&somfy, ids[4], Order::Close, 120.0),
+                Err(OrderError::Offline { wait_s: 1..=11 })
+            ));
+            assert_eq!(fake.calls.load(Ordering::SeqCst), 1);
+            // Internet est revenu : au bout de 30 s, tous les volets répondent.
+            for id in &ids {
+                Somfy::order(&somfy, *id, Order::Close, 132.0).unwrap();
+            }
+            for _ in 0..8 {
+                if !somfy.lock().worker_running {
+                    break;
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            assert_eq!(fake.orders.lock().unwrap().len(), ids.len());
+        }
+    }
+
+    /// Une panne qui dure : l'attente des ordres ne dépasse jamais une minute ; celle de la liste, si.
+    #[test]
+    fn a_long_outage_never_blocks_the_orders_for_more_than_a_minute() {
+        let (fake, somfy, setup, ids) = big_house();
+        for at in [100.0, 200.0, 300.0, 400.0] {
+            cut(&fake, &somfy, 3, at, OverkizError::Unreachable);
+        }
+        assert!(matches!(
+            Somfy::order(&somfy, ids[0], Order::Close, 401.0),
+            Err(OrderError::Offline { wait_s: 58..=60 })
+        ));
+        // La liste échoue plusieurs fois : elle attend 4 minutes, les ordres une au plus.
+        *fake.fail.lock().unwrap() = Some(OverkizError::Unreachable);
+        somfy.request_refresh(1000.0).unwrap();
+        assert!(somfy.tick(1000.0, &setup.settings()));
+        assert!(somfy.tick(1061.0, &setup.settings()));
+        assert!(somfy.tick(1182.0, &setup.settings()));
+        assert!(!somfy.tick(1182.0 + 239.0, &setup.settings()));
+        *fake.fail.lock().unwrap() = None;
+        assert_eq!(Somfy::order(&somfy, ids[0], Order::Close, 1243.0), Ok(()));
+        wait_idle(&somfy);
+    }
+
+    /// Un volet que Somfy refuse n'arrête que lui : les autres de la file partent.
+    #[test]
+    fn a_refused_shutter_does_not_block_the_others() {
+        use crate::cover_reply::End;
+        let (fake, somfy, _, ids) = big_house();
+        *fake.refuse.lock().unwrap() = Some("16756321".into()); // « Porte » et ses copies…
+        let refused = |oid_url: &str| oid_url.contains("16756321");
+        let urls: Vec<bool> = somfy
+            .lock()
+            .saved
+            .devices
+            .iter()
+            .filter(|d| d.kind == SHUTTER_KIND && d.commandable)
+            .map(|d| refused(&d.url))
+            .collect();
+        let bad = urls.iter().position(|r| *r).unwrap();
+        let good = urls.iter().position(|r| !*r).unwrap();
+        let (request, mut rx) = crate::cover_reply::register_person();
+        let reply = crate::cover_reply::take(request);
+        Somfy::order_replying(&somfy, ids[bad], Order::Close, 100.0, None, reply).unwrap();
+        Somfy::order(&somfy, ids[good], Order::Close, 100.0).unwrap();
+        wait_idle(&somfy);
+        assert_eq!(
+            rx.try_recv(),
+            Ok(End::NotDone("Somfy refuse l'ordre pour ce volet".into()))
+        );
+        assert_eq!(fake.orders.lock().unwrap().len(), 1, "l'autre est parti");
+        // Lui seul attend 30 s, même après la réussite d'un autre.
+        assert!(matches!(
+            Somfy::order(&somfy, ids[bad], Order::Close, 110.0),
+            Err(OrderError::Refused { .. })
+        ));
+        assert_eq!(Somfy::order(&somfy, ids[good], Order::Open, 110.0), Ok(()));
+        wait_idle(&somfy);
+        *fake.refuse.lock().unwrap() = None;
+        assert_eq!(Somfy::order(&somfy, ids[bad], Order::Close, 132.0), Ok(()));
+        wait_idle(&somfy);
+    }
+
+    /// « Trop de demandes » : plus aucun appel, et une attente qui double jusqu'à 15 minutes.
+    #[test]
+    fn too_many_requests_keep_their_long_wait() {
+        use crate::cover_reply::End;
+        let (fake, somfy, setup, ids) = big_house();
+        let mut at = 100.0;
+        for wait in [60.0, 120.0, 240.0, 480.0, 900.0, 900.0] {
+            let calls = fake.calls.load(Ordering::SeqCst);
+            let answers = cut(&fake, &somfy, 3, at, OverkizError::TooMany);
+            assert_eq!(fake.calls.load(Ordering::SeqCst), calls + 1);
+            for answer in answers {
+                assert_eq!(answer, End::NotDone("Somfy reçoit trop de demandes".into()));
+            }
+            assert!(matches!(
+                Somfy::order(&somfy, ids[4], Order::Close, at + wait - 2.0),
+                Err(OrderError::Limited { .. })
+            ));
+            // « Actualiser » ne passe pas outre.
+            let lists = fake.lists.load(Ordering::SeqCst);
+            assert_eq!(
+                somfy.request_refresh(at + wait - 2.0),
+                Err(RefreshError::Limited)
+            );
+            somfy.tick(at + wait - 2.0, &setup.settings());
+            assert_eq!(fake.lists.load(Ordering::SeqCst), lists);
+            at += wait + 2.0;
+        }
+        assert_eq!(Somfy::order(&somfy, ids[0], Order::Close, at), Ok(()));
+        wait_idle(&somfy);
+        assert_eq!(fake.orders.lock().unwrap().len(), 1);
     }
 
     /// Un ordre périmé dans la file ne part jamais ; il est alors « non exécuté ». Sans réponse de

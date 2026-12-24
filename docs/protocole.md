@@ -179,6 +179,8 @@ d'IA (MCP) ne sont pas suivies ainsi.
 l'état complet ou de `GET /api/version`). Arrivé après cette date, l'ordre est refusé (400) et n'est pas exécuté.
 
 - Volets Somfy : la date suit l'ordre dans la file. Un ordre périmé pendant l'attente ne part jamais (« non exécuté »).
+  Si Somfy ne répond pas, les ordres en file finissent aussi « non exécutés » et les suivants sont refusés (`unavailable`, le
+  `detail` dit dans combien de temps réessayer) : 30 s à 1 minute, plus longtemps après « trop de demandes ».
 - Matter : l'ordre est envoyé dès son arrivée, puis la date n'est plus regardée. La pile Matter peut le répéter à l'appareil
   jusqu'à 45 s ; sans réponse après 30 s, la fin est inconnue (« non confirmé »), et l'appareil a pu obéir tard.
 - L'app de bureau, les automatisations et les anciens clients n'envoient **pas** de date limite : un de leurs ordres,

@@ -119,6 +119,11 @@ ce que fait l'import d'une sauvegarde de la v0.2.1 pour ses brouillons (voir
   journal de la règle le dit et une notification « Volet non commandé » part. Un mot de passe refusé
   n'est jamais réessayé. Un ordre plus récent pour le même volet remplace celui qui attend : la règle
   dont l'ordre est remplacé le dit (« abandonné »).
+- **Quand Somfy ne répond pas** : une panne compte une seule fois, quel que soit le nombre de volets
+  commandés. Les ordres encore en file ne partent pas (« non exécuté ») et un nouvel ordre est refusé
+  pendant 30 s, puis une minute au plus si la panne dure. Un volet que Somfy refuse attend 30 s, sans
+  bloquer les autres. « Trop de demandes » garde une longue attente (1, 2, 4… 15 minutes), pour tout le
+  compte.
 - **Après « Attendre »** : la règle est relue. Si elle a été désactivée, supprimée ou modifiée pendant
   l'attente, ou si la maison n'est plus dans un des modes de sa condition « mode », la suite n'est pas
   faite et le journal de la règle dit « arrêtée » et pourquoi. Les autres conditions ne sont pas revues :

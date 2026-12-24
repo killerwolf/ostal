@@ -1559,9 +1559,22 @@ impl Hub {
                 ErrorCode::Unavailable,
                 "Somfy refuse l'identifiant ou le mot de passe : corrigez-les dans Ostal Server, sur le Mac",
             ),
-            OrderError::Offline => ApiError::with_detail(
+            OrderError::Offline { wait_s } => ApiError::with_detail(
                 ErrorCode::Unavailable,
-                "Somfy ne répond pas : réessayez dans une minute ou deux",
+                format!("Somfy ne répond pas, ordre non exécuté : réessayez dans {wait_s} s"),
+            ),
+            OrderError::Limited { wait_s } => ApiError::with_detail(
+                ErrorCode::Unavailable,
+                format!(
+                    "Somfy reçoit trop de demandes, ordre non exécuté : réessayez dans {} min",
+                    wait_s.div_ceil(60)
+                ),
+            ),
+            OrderError::Refused { wait_s } => ApiError::with_detail(
+                ErrorCode::Unavailable,
+                format!(
+                    "Somfy vient de refuser ce volet, ordre non exécuté : réessayez dans {wait_s} s"
+                ),
             ),
             OrderError::Busy => ApiError::with_detail(
                 ErrorCode::Busy,

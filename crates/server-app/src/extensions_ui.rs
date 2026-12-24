@@ -68,6 +68,9 @@ fn refresh_error(e: RefreshError) -> String {
         RefreshError::Rejected => {
             "Somfy refuse l'identifiant ou le mot de passe : corrigez-les d'abord.".into()
         }
+        RefreshError::Limited => {
+            "Somfy reçoit trop de demandes : réessayez dans quelques minutes.".into()
+        }
         RefreshError::TooSoon => "Patientez quelques secondes avant d'actualiser.".into(),
     }
 }
