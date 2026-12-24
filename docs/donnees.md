@@ -6,7 +6,7 @@
 
 Depuis la version 1, l'application de bureau (le client) **ne stocke aucune donnée de la
 maison** : ni mesures, ni plan, ni règles, ni identité Matter. Sans serveur, elle affiche
-« déconnecté ». Elle ne conserve qu'un fichier, `connexion.json`, en 0600 :
+« déconnecté ». Le seul fichier qui donne un accès est `connexion.json`, en 0600 :
 
 ```
 ~/Library/Application Support/dev.ostal.OstalClient/connexion.json
@@ -18,8 +18,11 @@ maison** : ni mesures, ni plan, ni règles, ni identité Matter. Sans serveur, e
 | `fingerprint` | empreinte SHA-256 de son certificat, approuvée à la première connexion |
 | `token` | jeton de session (absent après une déconnexion ou un jeton refusé) |
 
+À côté, deux petits fichiers sans secret : `affichage.json` (la façon de montrer la maison sur ce Mac) et
+`installation.json` (un identifiant tiré au hasard et le nom de ce Mac, pour « Mes connexions »).
+
 Le mot de passe n'est jamais conservé. **Se déconnecter** (menu Fichier) révoque le jeton sur le
-serveur et supprime ce fichier. Ce dossier est distinct de celui de la v0.2.1
+serveur et supprime `connexion.json`. Ce dossier est distinct de celui de la v0.2.1
 (`…MatterHomeDesktop`), que le client ne lit, n'écrit ni ne supprime jamais.
 
 ## Après le renommage de « Matter Home » en Ostal
@@ -69,6 +72,14 @@ les données restent sur le Mac qui le fait tourner, dans :
 | `regles.json` | automatisations |
 | `regles-etat.json` | où en sont les [automatisations](automatisations.md) : dernière exécution, seuil ou absence déjà signalés, horaire du jour déjà traité, et **toute exécution en cours**, pendant ses actions comme pendant « Attendre », avec ses textes : une description ou un nom `{qui}` peut s'y trouver jusqu'à la fin de l'exécution ; droits 0600 ; **jamais exporté**, et un import repart sans lui. Écrit quand une règle part, attend ou finit, jamais à chaque mesure. Illisible, il est mis de côté (`regles-etat.json.illisible`, un seul gardé, effacé au premier démarrage après 30 jours) ; disque plein, il est effacé et le serveur continue de mémoire |
 | `mode.json` | mode global de la maison (`present`, `absent`, `nuit` ou `vacances`) ; inclus dans la sauvegarde `.ostal` |
+| `serveur/comptes.json` | les comptes du foyer : nom, identifiant, mot de passe **haché** (argon2id, jamais en clair), droits ; droits 0600 ; jamais exporté. `compte.json` (2.0.0, un seul compte) reste en place et n'est plus lu une fois `comptes.json` écrit |
+| `serveur/sessions.json` | les connexions ouvertes : **empreinte** SHA-256 de chaque jeton (jamais le jeton), compte, dates, nom et type du téléphone ou de l'ordinateur ; une connexion expire après 30 jours sans usage, 180 jours au plus ; droits 0600 ; jamais exporté |
+| `serveur/tls-cert.pem`, `tls-key.pem` | le certificat du serveur et sa **clé privée** (0600) ; jamais exportés |
+| `serveur/reseau.json` | relais de confiance et adresse publique (voir [Accès à distance](acces-distant.md)) ; droits 0600 ; jamais exporté |
+| `serveur/extensions.json` | les extensions : activées ou non, réglages (lieu de la météo, numéro de compteur…) et **secrets en clair** (mot de passe de la box, comptes Somfy et GRDF, jeton Conso API) ; droits 0600 ; jamais exporté |
+| `serveur/meteo.json`, `serveur/meteo-jours.json` | extension « Météo extérieure » : le dernier relevé, et les températures par jour (3 ans) ; effacés quand on change de lieu ou qu'on éteint l'extension ; droits 0600 ; jamais exportés |
+| `serveur/linky.json`, `serveur/gazpar.json` | extensions Électricité et Gaz ([Énergie](energie.md)) : la consommation par jour (3 ans) et, pour l'électricité, à la demi-heure (7 jours) ; **ni** numéro de compteur **ni** jeton, des empreintes seulement ; effacés par « Délier » ; droits 0600 ; jamais exportés |
+| `serveur/somfy.json` | extension « Volets Somfy » : la liste des volets du compte et leur identifiant dans Ostal ; droits 0600 ; jamais exporté |
 | `serveur/agents.json` | l'**interrupteur général** de l'accès des agents d'IA (éteint par défaut) et leurs jetons (`ostal_agent_…`, lecture seule en ligne de commande) : **empreintes** SHA-256, jamais les jetons, droits 0600 ; propre à ce Mac, jamais exporté. Trois écrivains, chacun sous verrou (`agents.lock`) et après avoir relu le fichier : la ligne de commande (`ostal-server agent …`), l'app web (« Mes agents ») et la fenêtre d'Ostal Server (interrupteur, « Tout couper », listes) ; le serveur le relit dès qu'il change. Il porte aussi les listes « jamais » (`never`) et « sensible » (`sensitive`) et, par jeton, les droits et les appareils permis. Les **demandes en attente** d'un agent (5 minutes) ne sont **jamais écrites** : elles vivent en mémoire et un redémarrage les annule. Voir [Agents d'IA](agents-ia.md) |
 | `serveur/jetons.json` | jetons de mode et de lecture **de chaque personne** (un par téléphone, avec son libellé) : **empreintes** SHA-256, jamais les jetons, droits 0600 ; propre à ce Mac, jamais exporté (comme le reste de `serveur/`). Écrit à côté de `jeton-mode.json` et `jeton-lecture.json` (2.0.0), qui restent en place, intacts, et ne sont plus lus ensuite |
 | `serveur/audit/AAAA-MM.jsonl` | [journal d'audit](comptes-audit.md) : une ligne JSON par événement (date, personne, connexion, adresse, action, cible, résultat), un fichier par mois, en ajout seul, droits 0600 (dossier 0700) ; gardé 6 mois ; jamais de mot de passe, de jeton ni de mesure ; jamais exporté, et un import le laisse en place |
@@ -86,8 +97,10 @@ les données restent sur le Mac qui le fait tourner, dans :
 | `serveur/visages/contacts.json` | les **contacts sans compte** (famille, aide à domicile) : nom, compte qui atteste leur accord (« La personne a donné son accord »), date, enfant, case « Compter comme gens de la maison » ; leurs signatures sont dans `personnes/c-….bin` ; 0600, jamais exportés ; effacés par « Oublier ce contact » (tout, tout de suite) ou « Tout effacer » |
 | `models/` | facultatif (utilisateurs avancés) : modèle de détection et ONNX Runtime pris quand l'application n'embarque pas les siens ; `coreml-cache/` (modèle compilé par CoreML, 0700) ; pas dans la sauvegarde |
 | `serveur/descriptions.json` | réglages des [descriptions](descriptions.md) (ticket n° 19) **et clé d'API Anthropic**, en clair, droits 0600 ; propre à ce Mac, **jamais exportée** dans la sauvegarde (la clé se ressaisit sur un autre Mac) |
+| `serveur/descriptions-usage.json` | le nombre de descriptions demandées aujourd'hui, pour le plafond ; droits 0600 ; jamais exporté |
 | `serveur/push-vapid.json` | clé privée VAPID des [notifications](notifications.md) (ticket n° 17), droits 0600 ; propre à ce Mac, **jamais exportée** (une nouvelle clé oublie les abonnements : les appareils se réabonnent) |
 | `serveur/push.json` | [notifications](notifications.md) : réglage général, abonnements des appareils (adresse d'abonnement, clés `p256dh` et `auth`, nom, catégories) et appareils déjà signalés pour leur pile, droits 0600 ; **jamais exporté** |
+| `history-orphelins/` | l'historique d'appareils qu'Ostal ne connaît plus, mis de côté au démarrage au lieu d'être effacé ; hors rétention et hors sauvegarde : supprimez-le à la main si vous n'en avez pas besoin |
 | `detection.json` | facultatif : plafond des événements, images analysées par seconde |
 
 En mode démo, l'application utilise `maison-demo.json` et `regles-demo.json`, et n'écrit
@@ -106,7 +119,9 @@ la maison ne part sans une option que vous activez. Les seules exceptions :
 - si un appareil s'abonne aux [notifications](notifications.md), le message chiffré passe par le service
   de push d'Apple, de Google, de Mozilla ou de Microsoft ;
 - si vous utilisez Tailscale pour l'[accès à distance](acces-distant.md), le trafic passe par votre
-  réseau privé Tailscale.
+  réseau privé Tailscale ;
+- les extensions que vous activez (Météo, Volets Somfy, Électricité, Gaz) parlent chacune à leur service :
+  ce qui part et où est dans le [README](../README.md#ce-qui-sort-de-la-maison).
 
 ## Historique des mesures
 
