@@ -83,16 +83,16 @@ console.log("energie ok");
   assert.deepEqual(tileRows(energy()), [{ fluid: "electricity", ...tileModel(energy()) }]);
   assert.deepEqual(tileRows({}), []);
   assert.equal(sectionTitle({}), null);
-  // Les deux : « Énergie », chaque valeur dit son fluide.
+  // Les deux : « Énergie », chaque rangée commence par son fluide.
   const both = tileRows(withGas());
   assert.equal(sectionTitle(withGas()), "Énergie");
   assert.equal(both.length, 2);
-  assert.equal(both[0].value, "14,0 kWh (électricité)");
-  assert.deepEqual(both[1], { fluid: "gas", label: "Hier", value: "78,5 kWh (gaz)", aria: "Gaz hier : 78,5 kWh. Voir la consommation" });
+  assert.deepEqual([both[0].label, both[0].value], ["Électricité, hier", "14,0 kWh"]);
+  assert.deepEqual(both[1], { fluid: "gas", label: "Gaz, hier", value: "78,5 kWh", aria: "Gaz hier : 78,5 kWh. Voir la consommation" });
   // Le gaz sans la veille (GRDF a 1 à 2 jours de retard) : le dernier jour relevé.
   const late = tileRows(withGas({ yesterday: null, latest: { date: "2026-12-05", kwh: 89, m3: 8 } }));
-  assert.equal(late[1].label, "5 déc.");
-  assert.equal(late[1].value, "89,0 kWh (gaz)");
+  assert.equal(late[1].label, "Gaz, 5 déc.");
+  assert.equal(late[1].value, "89,0 kWh");
   // Le gaz seul.
   const gasOnly = withGas({}, { enabled: false });
   assert.equal(sectionTitle(gasOnly), "Gaz");

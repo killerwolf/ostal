@@ -212,7 +212,11 @@ const html = (tag, className, text) => {
 };
 const textW = (text, px) => text.length * px * 0.55; // largeur estimée d'un texte (px)
 const hit = (a, b) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
-const short = (text, n = 14) => (text.length > n ? `${text.slice(0, n - 1)}…` : text);
+const NAME_MIN = 14; // un nom d'appareil est d'abord réduit à 14 caractères, puis allongé s'il a la place
+const short = (text, n = NAME_MIN) => (text.length > n ? `${text.slice(0, n - 1).trimEnd()}…` : text);
+
+/** Les versions plus longues d'un nom coupé, de la plus longue à la plus courte : [] s'il est déjà entier. */
+export const longerNames = (full) => (full.length <= NAME_MIN ? [] : [full, ...[32, 26, 22, 18].filter((n) => n < full.length).map((n) => short(full, n))]);
 
 /**
  * Le volet qui équipe une porte ou une fenêtre du plan (`plan.shutters` : [{ id (l'objet), node_id
@@ -331,13 +335,14 @@ export function mountPlan(root, ctx) {
   // injoignables passent d'abord, les objets décoratifs en dernier. En zoomant, tout revient.
   const widthOf = (node, px) => {
     const t = node.textContent;
-    if (node._wText !== t) {
-      node._wText = t;
+    const known = (node._widths ??= new Map()); // un nom essaie plusieurs longueurs à chaque pose : on ne mesure qu'une fois
+    if (!known.has(t)) {
       let w = 0;
       try { w = node.getComputedTextLength?.() ?? 0; } catch { /* pas encore dessiné */ }
-      node._w = w > 0 ? w : textW(t, px);
+      if (!(w > 0)) return textW(t, px);
+      known.set(t, w);
     }
-    return node._w;
+    return known.get(t);
   };
   const area = (a, b) => Math.max(0, Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0)) * Math.max(0, Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0));
   const square = (q, r) => ({ x0: q.x - r, y0: q.y - r, x1: q.x + r, y1: q.y + r });
@@ -399,10 +404,12 @@ export function mountPlan(root, ctx) {
     });
     const rank = (n) => (items[n].decor ? 2 : /\b(lit|warn|err)\b/.test(items[n].node.getAttribute("class") ?? "") ? 0 : 1);
     const order = items.map((_, n) => n).sort((a, b) => rank(a) - rank(b) || a - b);
+    const grow = []; // les noms affichés mais coupés : allongés ensuite, là où il reste de la place
     for (const n of order) {
       const i = items[n];
       const { x, y } = at[n];
       const [name, value] = i.texts.map(([node]) => node);
+      if (i.full != null) name.textContent = short(i.full);
       const hasName = name.textContent !== "";
       const hasValue = value != null && value.textContent !== "";
       if (hidden.has(n) || !hasName) {
@@ -411,27 +418,51 @@ export function mountPlan(root, ctx) {
         continue;
       }
       // Le bloc du nom (et de la valeur) : centré sous la pastille, ramené dans le cadre ; au-dessus s'il sortait en bas.
-      const half = Math.max(widthOf(name, 12), hasValue ? widthOf(value, 12) : 0) / 2;
-      const cx = x < 0 || x > size.w ? x : Math.max(half + 2, Math.min(size.w - half - 2, x));
       const lines = hasValue ? 2 : 1;
       let nameY = R + NAME_OFF;
       if (y + R + NAME_OFF + (lines - 1) * 14 + 4 > size.h - 2 && y - R - 6 - (lines - 1) * 14 - 12 >= 2) nameY = -R - 6 - (lines - 1) * 14;
-      const blockBox = { x0: cx - half - 3, y0: y + nameY - 12, x1: cx + half + 3, y1: y + nameY + (lines - 1) * 14 + 4 }; // 3 px d'air de chaque côté
-      const nameBox = lines === 1 ? blockBox : { ...blockBox, y1: y + nameY + 4 };
+      const measure = () => {
+        const half = Math.max(widthOf(name, 12), hasValue ? widthOf(value, 12) : 0) / 2;
+        const cx = x < 0 || x > size.w ? x : Math.max(half + 2, Math.min(size.w - half - 2, x));
+        const blockBox = { x0: cx - half - 3, y0: y + nameY - 12, x1: cx + half + 3, y1: y + nameY + (lines - 1) * 14 + 4 }; // 3 px d'air de chaque côté
+        return { half, cx, nameBox: lines === 1 ? blockBox : { ...blockBox, y1: y + nameY + 4 }, valueBox: { ...blockBox, y0: y + nameY + 2 } };
+      };
+      const put = (cx) => {
+        for (const [node, dy] of [[name, 0], [value, 14]]) {
+          if (!node) continue;
+          node.setAttribute("x", String(cx - x));
+          node.setAttribute("y", String(nameY + dy));
+        }
+      };
+      const { cx, nameBox, valueBox } = measure();
       const nameOk = !placed.some((o) => hit(o, nameBox));
-      for (const [node, dy] of [[name, 0], [value, 14]]) {
-        if (!node) continue;
-        node.setAttribute("x", String(cx - x));
-        node.setAttribute("y", String(nameY + dy));
-      }
+      put(cx);
       name.style.visibility = nameOk ? "visible" : "hidden";
       if (nameOk) placed.push(nameBox);
+      let valueOk = false;
       if (value) {
-        const valueBox = { ...blockBox, y0: y + nameY + 2 };
-        const valueOk = nameOk && hasValue && !placed.some((o) => hit(o, valueBox));
+        valueOk = nameOk && hasValue && !placed.some((o) => o !== nameBox && hit(o, valueBox)); // son propre nom, juste au-dessus, ne gêne pas
         value.style.visibility = valueOk ? "visible" : "hidden";
         if (valueOk) placed.push(valueBox);
       }
+      if (nameOk && i.full != null && name.textContent !== i.full) grow.push({ n, i, name, measure, put, nameBox, valueBox: valueOk ? valueBox : null });
+    }
+    // Tous les noms courts sont posés : chacun s'allonge tant qu'il ne touche rien. Un nom long ne chasse donc jamais un
+    // autre nom, et ne passe pas non plus sous une pastille voisine : on le lirait comme le sien.
+    const under = items.map((_, n) => (hidden.has(n) ? null : { ...square(at[n], R + 2), y1: at[n].y + R + NAME_OFF + 4 }));
+    for (const g of grow) {
+      const others = placed.filter((o) => o !== g.nameBox && o !== g.valueBox);
+      const blocked = [...others, ...under.filter((o, n) => o && n !== g.n)];
+      const cut = g.name.textContent;
+      const longer = longerNames(g.i.full).some((text) => {
+        g.name.textContent = text;
+        const m = g.measure();
+        if (2 * m.half + 4 > size.w || blocked.some((o) => hit(o, m.nameBox) || (g.valueBox && hit(o, m.valueBox)))) return false;
+        g.put(m.cx);
+        placed.splice(0, placed.length, ...others, m.nameBox, ...(g.valueBox ? [m.valueBox] : []));
+        return true;
+      });
+      if (!longer) g.name.textContent = cut;
     }
   };
 
@@ -501,6 +532,7 @@ export function mountPlan(root, ctx) {
           group.setAttribute("class", "pi dim");
           setIcon(icon, ICONS.generic);
           value.textContent = "";
+          entry.full = null;
           name.textContent = "";
           group.setAttribute("aria-label", "Appareil inconnu");
           return;
@@ -514,6 +546,7 @@ export function mountPlan(root, ctx) {
         setIcon(icon, planIcon(symbol, t.iconWarn, t.icon));
         const shutter = shutterState(ctx.getPlan(), devices(), item.id);
         value.textContent = abnormalText(t);
+        entry.full = dev.info.name;
         name.textContent = short(dev.info.name);
         group.setAttribute("aria-label", [dev.info.name, t.value, t.small?.text, shutter?.aria].filter(Boolean).join(", "));
       },
@@ -531,14 +564,15 @@ export function mountPlan(root, ctx) {
     const icon = el("g", {}, "pico");
     setIcon(icon, decorIcon(k.symbol));
     const name = el("text", { "text-anchor": "middle" }, "pname");
-    name.textContent = short(k.label ?? "");
+    const full = k.label ?? "";
+    name.textContent = short(full);
     const value = el("text", { "text-anchor": "middle" }, "pval");
     const body = el("g", {}, "pbody");
     body.append(el("circle", { r: R }, "pbg"), icon);
     if (equipped) group.append(el("circle", { r: HIT }, "phit"));
     group.append(body, name, value);
     return {
-      node: group, x: item.x, y: item.y, body, r: R, decor: !equipped, texts: equipped ? [[name, R + NAME_OFF], [value, R + VALUE_OFF]] : [[name, R + NAME_OFF]],
+      node: group, x: item.x, y: item.y, body, r: R, full, decor: !equipped, texts: equipped ? [[name, R + NAME_OFF], [value, R + VALUE_OFF]] : [[name, R + NAME_OFF]],
       update() {
         if (!equipped) return;
         const shutter = shutterState(ctx.getPlan(), devices(), item.id);
@@ -567,7 +601,8 @@ export function mountPlan(root, ctx) {
         const online = cam?.status?.state === "online";
         group.setAttribute("class", `pi cam-pi${online ? "" : " err"}`);
         value.textContent = cam ? (online ? "" : "Ne répond plus") : "";
-        name.textContent = short(cam?.name ?? "Caméra");
+        this.full = cam?.name ?? "Caméra";
+        name.textContent = short(this.full);
         group.setAttribute("aria-label", `${cam?.name ?? "Caméra"}${online ? "" : ", ne répond plus"}`);
         group.dataset.camera = id;
       },

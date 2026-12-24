@@ -265,7 +265,7 @@ fn trigger_phrase(
             if *on { "s'allume" } else { "s'éteint" }
         ),
         Trigger::Unreachable { node_id, for_s } => {
-            format!("{} reste injoignable {for_s} s", device(*node_id))
+            format!("{} ne répond plus depuis {for_s} s", device(*node_id))
         }
         Trigger::Time { hour, minute, .. } => format!("il est {hour:02}:{minute:02}"),
         Trigger::Mode { .. } => "le mode de la maison change".to_string(),

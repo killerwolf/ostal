@@ -229,7 +229,7 @@ function corpsEtat(parent, s) {
     : plural(s.allumees, "lumière allumée", "lumières allumées");
   texte(l, lt, 13, C.text);
   const alertes = [];
-  if (s.injoignables) alertes.push(s.injoignables + " injoignable" + (s.injoignables > 1 ? "s" : ""));
+  if (s.injoignables) alertes.push(plural(s.injoignables, "ne répond plus", "ne répondent plus"));
   if (s.piles) alertes.push(plural(s.piles, "pile faible", "piles faibles"));
   if (alertes.length) {
     l.addSpacer(10);
@@ -334,7 +334,7 @@ async function etatPourWidget() {
   } catch (e) {
     const cache = lireCache();
     if (e instanceof HttpError && (e.status === 401 || e.status === 0)) return { erreur: e };
-    if (cache) return { s: cache, note: "injoignable · lu à " + heure(cache.lu), perime: true };
+    if (cache) return { s: cache, note: "ne répond plus · lu à " + heure(cache.lu), perime: true };
     return { erreur: e };
   }
 }

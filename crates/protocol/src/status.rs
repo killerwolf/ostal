@@ -61,7 +61,7 @@ pub fn dropped_together_phrase(all: bool) -> String {
 
 /// Le point des appareils injoignables : [`Point::DevicesTogether`] quand ils ont presque tous
 /// décroché ([`dropped_together`], `total` = tous les appareils du serveur), sinon la liste de
-/// leurs noms. Vide quand aucun n'est injoignable. Les surfaces (Ostal Server, app Mac) l'appellent
+/// leurs noms. Vide quand tous répondent. Les surfaces (Ostal Server, app Mac) l'appellent
 /// à la place de `Point::Devices`.
 pub fn devices_point(unreachable: Vec<String>, total: usize) -> Point {
     if dropped_together(unreachable.len(), total) {
@@ -88,7 +88,7 @@ pub fn unreachable_reason(raw: &str) -> &'static str {
 }
 
 /// Le conseil sous les appareils injoignables : le Wi-Fi du Mac pour une panne d'ensemble,
-/// l'alimentation pour un ou deux appareils. Vide quand aucun n'est injoignable.
+/// l'alimentation pour un ou deux appareils. Vide quand tous répondent.
 pub fn unreachable_advice(unreachable: usize, total: usize) -> &'static str {
     match unreachable {
         0 => "",
@@ -100,9 +100,9 @@ pub fn unreachable_advice(unreachable: usize, total: usize) -> &'static str {
     }
 }
 
-/// Le nom est entre guillemets français : « « Lampe d'Adam » est injoignable. »,
-/// « « A » et « B » sont injoignables. », « « A », « B » et 1 autre sont injoignables. » ; pour des
-/// caméras, « La caméra « X » est injoignable. » et « Les caméras … ».
+/// Le nom est entre guillemets français : « « Lampe d'Adam » ne répond plus. »,
+/// « « A » et « B » ne répondent plus. », « « A », « B » et 1 autre ne répondent plus. » ; pour des
+/// caméras, « La caméra « X » ne répond plus. » et « Les caméras … ».
 fn unreachable_phrase(names: &[String], cameras: bool) -> String {
     let (one, many) = if cameras {
         ("La caméra ", "Les caméras ")
@@ -111,12 +111,12 @@ fn unreachable_phrase(names: &[String], cameras: bool) -> String {
     };
     match names {
         [] => String::new(),
-        [a] => format!("{one}« {a} » est injoignable."),
-        [a, b] => format!("{many}« {a} » et « {b} » sont injoignables."),
+        [a] => format!("{one}« {a} » ne répond plus."),
+        [a, b] => format!("{many}« {a} » et « {b} » ne répondent plus."),
         [a, b, rest @ ..] => {
             let others = rest.len();
             let plural = if others > 1 { "autres" } else { "autre" };
-            format!("{many}« {a} », « {b} » et {others} {plural} sont injoignables.")
+            format!("{many}« {a} », « {b} » et {others} {plural} ne répondent plus.")
         }
     }
 }
@@ -153,12 +153,12 @@ pub fn count(points: &[Point]) -> usize {
     points.iter().filter(|p| !p.is_empty()).count()
 }
 
-/// Le détail quand tout va bien : « 10 appareils, tous joignables. »
+/// Le détail quand tout va bien : « 10 appareils, tous répondent. »
 pub fn all_reachable(devices: usize) -> String {
     match devices {
         0 => "Aucun appareil.".into(),
-        1 => "1 appareil, joignable.".into(),
-        n => format!("{n} appareils, tous joignables."),
+        1 => "1 appareil, il répond.".into(),
+        n => format!("{n} appareils, tous répondent."),
     }
 }
 
@@ -175,8 +175,8 @@ mod tests {
         assert_eq!(headline(0), "La maison va bien.");
         assert_eq!(detail(&[]), None);
         assert_eq!(count(&[]), 0);
-        assert_eq!(all_reachable(10), "10 appareils, tous joignables.");
-        assert_eq!(all_reachable(1), "1 appareil, joignable.");
+        assert_eq!(all_reachable(10), "10 appareils, tous répondent.");
+        assert_eq!(all_reachable(1), "1 appareil, il répond.");
         assert_eq!(all_reachable(0), "Aucun appareil.");
     }
 
@@ -184,10 +184,7 @@ mod tests {
     fn one_point_one_device() {
         let points = [Point::Devices(names(&["Lampe d'Adam"]))];
         assert_eq!(headline(count(&points)), "Une chose à regarder");
-        assert_eq!(
-            detail(&points).unwrap(),
-            "« Lampe d'Adam » est injoignable."
-        );
+        assert_eq!(detail(&points).unwrap(), "« Lampe d'Adam » ne répond plus.");
     }
 
     #[test]
@@ -196,7 +193,7 @@ mod tests {
         assert_eq!(headline(count(&points)), "Une chose à regarder");
         assert_eq!(
             detail(&points).unwrap(),
-            "« Lampe d'Adam » et « Prise TV » sont injoignables."
+            "« Lampe d'Adam » et « Prise TV » ne répondent plus."
         );
     }
 
@@ -209,13 +206,13 @@ mod tests {
         ]))];
         assert_eq!(
             detail(&three).unwrap(),
-            "« Lampe d'Adam », « Prise TV » et 1 autre sont injoignables."
+            "« Lampe d'Adam », « Prise TV » et 1 autre ne répondent plus."
         );
         let four = [Point::Devices(names(&["A", "B", "C", "D"]))];
         assert_eq!(headline(count(&four)), "Une chose à regarder");
         assert_eq!(
             detail(&four).unwrap(),
-            "« A », « B » et 2 autres sont injoignables."
+            "« A », « B » et 2 autres ne répondent plus."
         );
     }
 
@@ -225,17 +222,17 @@ mod tests {
         assert_eq!(headline(count(&one)), "Une chose à regarder");
         assert_eq!(
             detail(&one).unwrap(),
-            "La caméra « Jardin » est injoignable."
+            "La caméra « Jardin » ne répond plus."
         );
         let two = [Point::Cameras(names(&["Entrée", "Jardin"]))];
         assert_eq!(
             detail(&two).unwrap(),
-            "Les caméras « Entrée » et « Jardin » sont injoignables."
+            "Les caméras « Entrée » et « Jardin » ne répondent plus."
         );
         let three = [Point::Cameras(names(&["A", "B", "C"]))];
         assert_eq!(
             detail(&three).unwrap(),
-            "Les caméras « A », « B » et 1 autre sont injoignables."
+            "Les caméras « A », « B » et 1 autre ne répondent plus."
         );
     }
 
@@ -249,7 +246,7 @@ mod tests {
         assert_eq!(headline(count(&points)), "Deux choses à regarder");
         assert_eq!(
             detail(&points).unwrap(),
-            "« Lampe d'Adam » et « Prise TV » sont injoignables."
+            "« Lampe d'Adam » et « Prise TV » ne répondent plus."
         );
     }
 
@@ -264,7 +261,7 @@ mod tests {
         // Pas d'appareil : les caméras passent avant les autres points.
         assert_eq!(
             detail(&points).unwrap(),
-            "La caméra « Jardin » est injoignable."
+            "La caméra « Jardin » ne répond plus."
         );
         assert_eq!(headline(4), "4 choses à regarder");
         // Sans appareil ni caméra : la phrase du premier autre point.

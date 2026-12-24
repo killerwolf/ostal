@@ -20,7 +20,7 @@ use super::theme::Severity;
 use super::tile_icons::IconKind;
 
 /// Le mot de l'état anormal d'un appareil, le même sur la liste, le plan et le détail.
-pub const UNREACHABLE: &str = "injoignable";
+pub const UNREACHABLE: &str = "ne répond plus";
 
 /// Un groupe de tuiles : un titre (la pièce) et ses appareils.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -915,7 +915,7 @@ mod tests {
         assert!(tile.dim);
         assert_eq!(
             tile.small,
-            Some((Some(Severity::Warn), "injoignable".to_string()))
+            Some((Some(Severity::Warn), "ne répond plus".to_string()))
         );
         // Contraste plein, bordure orange, et depuis quand (d'après `last_seen`).
         assert!(tile.unreachable);

@@ -82,16 +82,16 @@ Caméras, Événements et Plan (lot 3).
   neuve. Toute requête a un délai (30 s, 8 s pour un ordre, plus pour un clip). Au retour, la liste des événements
   et les courbes ratées sont relues ; une lecture ratée ne vide pas une courbe déjà affichée.
 - **Feuille** (`showSheet` / `closeSheet` / `enableSheetDrag` dans `app.js`) : poignée de 16 pt, barre de 52
-  (titre centré, « Fermer »), **hauteur du contenu** plafonnée (au-delà, le contenu défile dans la feuille),
-  se ferme par « Fermer », le voile, Échap, ou **en la tirant vers le bas** (poignée et barre de titre) ; le
+  (titre centré, « OK » : jamais « Fermer », qui est l'ordre d'un volet), **hauteur du contenu** plafonnée (au-delà, le contenu défile dans la feuille),
+  se ferme par « OK », le voile, Échap, ou **en la tirant vers le bas** (poignée et barre de titre) ; le
   fond devient inerte, le focus reste dans la feuille puis revient à ce qui l'a ouverte. Les pages de Réglages
   prennent presque tout l'écran (`#sheet.tall`).
 - **Mode** : la pastille ouvre une feuille avec la présence en une ligne (« Hamdi est là · Léa n'est pas là
-  depuis 17:20 », `presenceLine`) et quatre rangées de 44 pt (coche sur l'actif, l'effet sur les caméras sous
-  l'actif seulement). Elle **se ferme au choix** une fois le serveur confirmé ; la rangée choisie porte un
+  depuis 17:20 », `presenceLine`) et quatre rangées (coche sur l'actif ; sous chacun, quand il sert, `whenToUse`, puis
+  son effet sur les caméras, `effect`), et une ligne qui explique « en direct » et « en surveillance ». Elle **se ferme au choix** une fois le serveur confirmé ; la rangée choisie porte un
   indicateur. Un changement de mode venu d'ailleurs est une notification brève (« Mode Absent · raccourci
   iPhone »).
-- **Réglages** (« ⋯ ») : une feuille en liste groupée, deux groupes sans titre : Notifications, Mon téléphone
+- **Réglages** (« ⋯ ») : une feuille en liste groupée, deux groupes sans titre : Notifications, Automatismes, Mon téléphone
   (absent sans box reliée), Raccourcis et widget, Extensions ; puis le compte (« Hamdi · 2 connexions ») et
   **Se déconnecter** (alerte de confirmation) ; une seule phrase en pied : « Agents IA et journal : dans Ostal Server,
   sur le Mac. Plan : à dessiner dans l'app de bureau. ». Le journal d'activité n'existe pas dans l'app web ; le plan s'y lit, mais se dessine dans l'app de bureau. Les valeurs (Activées, Installés, 1 active, 2 connexions) arrivent en tâche de
@@ -100,10 +100,20 @@ Caméras, Événements et Plan (lot 3).
     faible, un appareil ne répond plus, demande d'un agent, automatismes « Notifier ») ; « Envoyer un essai » ;
     « Pour toute la maison » : l'interrupteur « Notifications de la maison » (il coupe tout, pour tous les appareils ;
     le couper demande une confirmation, « Couper pour tous ») ; puis les appareils abonnés (« Retirer l'accès »).
+  - **Automatismes** (`rules.js`, **lecture seule**) : une rangée par règle, avec sa phrase (« Quand… : … »), Actif ou
+    Inactif, sa dernière exécution (réussie, échouée ou arrêtée en route, avec la cause en une phrase, jamais le
+    texte technique du serveur), « À vérifier » (un appareil ou la caméra ne répond plus ou n'existe plus, un déclencheur
+    et une condition qui se contredisent) et « En ce moment » (la condition qui n'est pas remplie, sauf si le déclencheur
+    la remplit lui-même ; la caméra arrêtée ou pas en surveillance dans le mode actuel). Tout vient de l'état complet
+    (`rules`, `rule_runs`) et des événements `rules_changed` et `rule_run`. Limites : le serveur ne garde que les 200
+    dernières exécutions depuis son démarrage et ne note pas les départs empêchés par une condition ; une plage horaire
+    n'est pas vérifiée (l'heure est celle du Mac). L'adresse d'un appel web n'est jamais montrée. Pas de pause ici : la
+    seule route d'écriture (`PUT /api/rules`) remplace toutes les règles d'un coup.
   - **Raccourcis et widget** : une rangée par élément (« Installés » / « À installer »), « Retirer l'accès »
     seulement pour ce qui est installé, les liens des raccourcis et les 4 étapes du widget après l'installation.
   - **Extensions** (lecture seule) : nom, Active / Inactive, « Se règle dans Ostal Server, sur le Mac ».
-  - **Compte** : connexions ouvertes (« Sur place · 18:31 »), « Retirer l'accès » pour chacune sauf « Cette
+  - **Compte** : connexions ouvertes, nommées par l'appareil et le navigateur (« iPhone · Safari », donné à la connexion : les
+    anciennes gardent leur nom) (« Sur place · 18:31 »), « Retirer l'accès » pour chacune sauf « Cette
     connexion ».
   - Plus de « Mes agents » (jeton, `.mcp.json`) sur le téléphone : les agents se créent dans **Ostal Server, sur le Mac** (Réglages › Agents IA › « Créer un agent »). Les « Demandes à valider » restent ici.
 - **Connexion et choix du téléphone** : « Ostal » (le logotype servi) à 120 pt sous la zone sûre, toujours à
@@ -166,7 +176,11 @@ Ce qui suit décrit l'app avant la refonte iPhone ; les points que le lot 1 remp
   leur fiche. Logique pure dans `extensions.js`, essayée par `node crates/server/web/extensions.test.mjs`.
 - **Confirmations** : un dialogue `[Annuler][action]` dans la page (`askConfirm`) remplace
   `confirm()` pour supprimer un événement, révoquer un jeton ou un abonnement.
-- **Vocabulaire** : « Ne répond plus » dans les tuiles et les fiches (jamais « injoignable », « hors ligne » ni « en ligne » ; seule la phrase d'état, jumelle de `protocol::status`, garde « injoignable » comme sur le Mac), un seul nom : « Ostal ».
+- **Vocabulaire** : « Ne répond plus » dans les tuiles et les fiches (jamais « injoignable », « hors ligne » ni « en ligne »), et dans la phrase d'état, jumelle de `protocol::status`, un seul nom : « Ostal ».
+- Une page refaite garde la place de la personne : focus, sélection de texte et défilement (`keepPlace`, `app.js`).
+  La page Visages attend la fin du formulaire de contact avant de se refaire quand une caméra voit quelqu'un.
+- Si un fichier de l'app manque au chargement, « Le chargement est long… » et un lien « Réessayer » apparaissent après 8 s
+  (`#boot`, dans `index.html` et `app.css`, sans script) ; `app.js` l'enlève une fois lancé.
 - Les couleurs viennent toutes de `var(--color-…)` ; aucun `style=`, aucune URL externe dans `index.html`.
 
 [← Retour au README](../README.md) · [Protocole](protocole.md) · [Design system](design-system.md)
@@ -222,9 +236,12 @@ pas de framework, pas de nouvelle dépendance Rust.
   - **Fiche d'appareil** (feuille à la hauteur de son contenu, `sheetModel` + `renderSheet`) : grande valeur
     (34 pt) et « Pièce · détail » ; lampe avec son interrupteur ; volet « Ouvrir · Arrêter · Fermer » (deux
     boutons pour un volet RTS) ; prise avec valeur en W et rangée à interrupteur ; thermomètre avec courbe 24 h
-    (min et max) et « Voir toutes les températures » ; appareil muet : « Ne répond plus », « depuis HH:MM »
-    (d'après `last_seen`), la cause probable (le Mac, en cas de panne d'ensemble) et « Vérifier maintenant »
-    (`POST /api/devices/{id}/retry`). « Informations techniques » : repliées, sous le contenu.
+    (min et max, dans la couleur du capteur sur Températures) et « Voir toutes les températures » ; appareil muet :
+    « Ne répond plus », « depuis 18:02 », « depuis hier 18:02 » ou « depuis le 3 nov. 18:02 » (d'après `last_seen`), la cause probable (le Mac, en cas de panne d'ensemble) et « Vérifier maintenant »
+    (`POST /api/devices/{id}/retry` ; la cause reste pendant l'essai, puis la fiche dit « Vérifié à 18:40 : ne répond
+    toujours pas » ; `nextCheck` suit les états reçus, et sans résultat au bout de 30 s, « À 18:40, toujours pas de
+    réponse. Le Mac continue d'essayer. »). Un volet
+    qui n'a jamais dit sa position : « Position inconnue », et deux boutons dans sa rangée. « Informations techniques » : repliées, sous le contenu.
   - Garde-fous : retour visuel immédiat (la tuile montre l'effet attendu et un contour pendant
     l'envoi), pas de double envoi (un nouveau tap est ignoré tant que la commande n'est pas
     acquittée et pendant 400 ms). L'attente (`createOrders` de `api.js`) cesse à l'événement attendu, au refus, ou
@@ -255,8 +272,11 @@ pas de framework, pas de nouvelle dépendance Rust.
 - **Caméras** (lot 3) : une **vignette 16:9 pleine largeur par caméra** (flux `sub`) décodée avec WebCodecs
   (`VideoDecoder`, H.264 AVCC) et dessinée dans un canvas. Au **pied** : le nom et l'état en un mot, **En direct**
   (vert), **Surveillance**, **Arrêtée** (gris) ou **Ne répond plus** (orange, avec un trait orange de 2 px autour
-  de la vignette) ; rien au centre, sauf « Connexion… » ou « Reconnexion… » le temps qu'il faut. Une caméra qui
-  ne répond plus ajoute une ligne d'alerte « Garage ne répond plus · Voir › » sous le titre ; une vidéo que ce
+  de la vignette) ; rien au centre, sauf « Connexion… » ou « Reconnexion… » le temps qu'il faut, et le pied dit
+  alors la même chose (« En direct » seulement une fois la première image à l'écran). Une caméra qui
+  ne répond plus ajoute une ligne d'alerte « Garage ne répond plus · Voir › » sous le titre ; « Voir › » ou un toucher
+  sur la vignette ouvre sa fiche (`cameraTrouble` : depuis quand si le serveur le sait, la cause d'après `problem`,
+  « Le Mac la revérifie tout seul »). Pas de « Vérifier maintenant » : aucune route ne le permet. Une vidéo que ce
   navigateur ne sait pas lire, une seule ligne « Vidéo non prise en charge · iOS 17 requis » (les vignettes ne la
   répètent pas). L'icône **Événements** est dans la rangée de titre. **Un toucher sur la vignette (un vrai
   bouton, nommé « Garage, En direct : ouvrir en grand ») la passe en plein écran** : l'API Fullscreen sur la
@@ -297,7 +317,8 @@ pas de framework, pas de nouvelle dépendance Rust.
   place, un objet décoratif d'abord, effacé s'il gêne encore) et restent dans le cadre ; en zoomant, chacune revient à
   sa vraie place. Le nom d'une pièce prend le coin le moins encombré et les pastilles s'en écartent ; le nom d'un
   appareil est ramené dans le cadre (au-dessus de la pastille s'il sortait en bas) et s'efface s'il en toucherait un
-  autre. Plus de ligne météo, de légende
+  autre. Un nom est d'abord coupé à 14 caractères, puis s'allonge là où il reste de la place (`longerNames`), sans
+  chasser un autre nom ni passer sous une pastille voisine. Plus de ligne météo, de légende
   ni de boutons de zoom. Le **segment d'étages n'existe qu'à partir de deux étages**, en haut, en retrait de 16 px ;
   le premier étage garni d'abord. **Toucher une pastille ouvre la même fiche** que l'onglet Maison ; la caméra mène à l'onglet
   Caméras ; le plan ne commande rien. Le pictogramme choisi sur le plan (`symbol`) et le réglage porte ou fenêtre
@@ -316,7 +337,7 @@ pas de framework, pas de nouvelle dépendance Rust.
   pastille de mode de la rangée de titre suit le `mode` du snapshot et l'événement `mode_changed` ;
   un tap ouvre une feuille de quatre choix (`PUT /api/mode` avec le jeton de session de la page, la
   pastille ne change qu'à la confirmation du serveur). Une caméra éteinte dans le mode actuel n'ouvre ni
-  flux ni image fixe (« Éteinte en mode Nuit »). Essai : `node crates/server/web/mode.test.mjs`. Le
+  flux ni image fixe (« Arrêtée en mode Nuit »). Essai : `node crates/server/web/mode.test.mjs`. Le
   cache du service worker passe en `v4`.
 - Barre d'onglets en bas (style iOS), `safe-area-inset` respecté, thème clair ou sombre selon le
   système. Installable (manifeste + service worker qui garde la coquille ; **jamais** `/api/`).

@@ -18,6 +18,13 @@
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
+<!-- Le secours : tant qu'un fichier de l'app manque, aucun script ne tourne et la page reste blanche. app.css ne montre ce
+     message qu'au bout de 8 s ; le chargement continue peut-être, et app.js l'enlève dès que l'app est lancée. Aucun script ici : un simple lien. -->
+<div id="boot">
+  <p><strong>Le chargement est long…</strong></p>
+  <p>Ostal s'ouvrira tout seul dès qu'il sera prêt. Si rien ne vient, vérifiez la connexion et réessayez.</p>
+  <p><a href="./">Réessayer</a></p>
+</div>
 <div id="app">
   <header id="topbar" hidden>
     <div id="back-row" hidden>
@@ -84,7 +91,7 @@
   <header id="sheet-bar" class="sheet-bar">
     <button id="sheet-back" class="ghost" type="button" hidden><span class="ico" data-ico="chevronBack"></span>Retour</button>
     <h2 id="sheet-title"></h2>
-    <button id="sheet-close" class="ghost" type="button">Fermer</button>
+    <button id="sheet-close" class="ghost" type="button">OK</button>
   </header>
   <div id="sheet-requests" class="requests-slot" hidden></div>
   <div id="sheet-body"></div>

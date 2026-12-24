@@ -216,7 +216,7 @@ export const dateText = (at) => (at ? new Date(at * 1000).toLocaleDateString("fr
 export const CATEGORIES = [
   { id: "detections", label: "Détections de caméra" },
   { id: "battery", label: "Pile faible" },
-  { id: "unreachable", label: "Un appareil ne répond plus" },
+  { id: "unreachable", label: "Un appareil ou une caméra ne répond plus" },
   { id: "agent_requests", label: "Demande d'un agent" },
   { id: "rules", label: "Automatismes « Notifier »" },
 ];

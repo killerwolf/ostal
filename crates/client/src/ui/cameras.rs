@@ -761,7 +761,7 @@ mod tests {
             detail: None,
             since: Some(1_700_000_000),
         });
-        assert!(text.unwrap().contains("Injoignable depuis"));
+        assert!(text.unwrap().contains("Ne répond plus depuis"));
     }
 
     #[test]

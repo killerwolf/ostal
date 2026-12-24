@@ -73,23 +73,22 @@ export function sectionTitle(energy) {
 }
 
 /** Les rangées de la section de Maison, une par fluide qui a un relevé : `[{ fluid, label, value, aria }]`.
- *  Seule, l'électricité garde « Hier · 12,3 kWh » ; à côté du gaz, chaque valeur dit son fluide
- *  (« Hier · 67,0 kWh (gaz) »). Le gaz sans la veille montre le dernier jour relevé (« 5 déc. »). */
+ *  Seul, un fluide garde « Hier · 12,3 kWh » (le titre de la section le nomme) ; à deux, chaque rangée commence par le
+ *  sien (« Électricité, hier », « Gaz, hier »). Le gaz sans la veille montre le dernier jour relevé (« Gaz, 5 déc. »). */
 export function tileRows(energy) {
   const rows = [];
   const both = Boolean(electricity(energy) && gas(energy));
   const elec = tileModel(energy);
-  if (elec) rows.push({ fluid: "electricity", ...elec, value: both && elec.value.endsWith("kWh") ? `${elec.value} (électricité)` : elec.value });
+  const named = (fluid, day) => (both ? `${fluid}, ${day.toLowerCase()}` : day);
+  if (elec) rows.push({ fluid: "electricity", ...elec, label: named("Électricité", elec.label) });
   const g = gas(energy);
   if (g) {
     const y = Number.isFinite(g.yesterday?.kwh) ? g.yesterday : null;
     const last = y ?? (Number.isFinite(g.latest?.kwh) ? g.latest : null);
     if (last) {
-      const label = y ? "Hier" : shortDay(last.date);
-      const value = `${kwhText(last.kwh)} (gaz)`;
-      rows.push({ fluid: "gas", label, value, aria: `Gaz ${y ? "hier" : `le ${shortDay(last.date)}`} : ${kwhText(last.kwh)}. Voir la consommation` });
+      rows.push({ fluid: "gas", label: named("Gaz", y ? "Hier" : shortDay(last.date)), value: kwhText(last.kwh), aria: `Gaz ${y ? "hier" : `le ${shortDay(last.date)}`} : ${kwhText(last.kwh)}. Voir la consommation` });
     } else {
-      rows.push({ fluid: "gas", label: "Hier", value: "gaz pas encore relevé", aria: "Gaz : pas encore relevé. Voir la consommation" });
+      rows.push({ fluid: "gas", label: named("Gaz", "Hier"), value: "pas encore relevé", aria: "Gaz : pas encore relevé. Voir la consommation" });
     }
   }
   return rows;

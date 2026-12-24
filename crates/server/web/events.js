@@ -37,6 +37,10 @@ export function whenText(at, now = Date.now()) {
   return `${d.toLocaleDateString("fr-FR", { day: "numeric", month: "short" })} ${hm}`;
 }
 
+/** La même date en court, pour une rangée étroite : l'heure seule veut dire aujourd'hui (« 14:05 »), puis « hier 09:12 »,
+ *  « 3 nov. 22:40 ». L'heure se lit toujours. */
+export const shortWhen = (at, now = Date.now()) => whenText(at, now).replace(/^aujourd'hui /, "");
+
 /** Les derniers événements, et l'état de la détection. `null` : serveur sans détection. */
 export async function loadEvents(limit = 60) {
   try {

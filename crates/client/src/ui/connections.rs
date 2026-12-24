@@ -169,7 +169,7 @@ impl Page {
                         theme::state_word(
                             ui,
                             if at_home { theme::StateWord::Ok } else { theme::StateWord::Neutral },
-                            if at_home { "joignable" } else { "pas en ce moment" },
+                            if at_home { "répond" } else { "pas en ce moment" },
                         );
                         ui.label(RichText::new("Sur le réseau de la maison").strong());
                         ui.label(

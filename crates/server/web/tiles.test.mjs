@@ -2,7 +2,7 @@
 // La phrase d'état : jumelle de protocol::status (crates/protocol/src/status.rs), mêmes cas, mêmes
 // textes, mot pour mot. L'unité de compte est la catégorie, jamais l'appareil.
 import assert from "node:assert/strict";
-import { ROOMS_KEY, applyRoomOrder, differsFromPlan, loadRoomOrder, moveItem, orderGroups, positionText, saveRoomOrder, ASSUMED_NOTE, NOT_RESPONDING, NETWORK_CAUSE, alertLine, bridgeRows, cutConfirmation, kindOf, needsCutConfirmation, roomModel, sheetModel, sparkline, wholeOutage, droppedTogether, allReachable, clockText, headline, isAssumedCover, isExtensionDevice, roomOf, tileOf, unreachableSince, statusSummary, summarize, unreachablePhrase } from "./tiles.js";
+import { ROOMS_KEY, applyRoomOrder, differsFromPlan, loadRoomOrder, moveItem, orderGroups, positionText, saveRoomOrder, ASSUMED_NOTE, NOT_RESPONDING, NETWORK_CAUSE, alertLine, bridgeRows, cutConfirmation, kindOf, needsCutConfirmation, roomModel, sheetModel, sparkline, wholeOutage, droppedTogether, allReachable, clockText, headline, isAssumedCover, isExtensionDevice, roomOf, tileOf, unreachableSince, checkVerdict, nextCheck, statusSummary, summarize, unreachablePhrase } from "./tiles.js";
 
 const names = (...list) => list;
 const devices = (...p) => ({ kind: "devices", names: p });
@@ -13,9 +13,9 @@ const other = (text) => ({ kind: "other", text });
 {
   assert.equal(headline(0), "La maison va bien.");
   assert.equal(summarize([], 10).count, 0);
-  assert.equal(summarize([], 10).detail, "10 appareils, tous joignables.");
-  assert.equal(allReachable(10), "10 appareils, tous joignables.");
-  assert.equal(allReachable(1), "1 appareil, joignable.");
+  assert.equal(summarize([], 10).detail, "10 appareils, tous répondent.");
+  assert.equal(allReachable(10), "10 appareils, tous répondent.");
+  assert.equal(allReachable(1), "1 appareil, il répond.");
   assert.equal(allReachable(0), "Aucun appareil.");
 }
 
@@ -23,31 +23,31 @@ const other = (text) => ({ kind: "other", text });
 {
   const s = summarize([devices("Lampe d'Adam")], 10);
   assert.equal(s.title, "Une chose à regarder");
-  assert.equal(s.detail, "« Lampe d'Adam » est injoignable.");
+  assert.equal(s.detail, "« Lampe d'Adam » ne répond plus.");
 }
 
 // Un point, deux appareils.
 {
   const s = summarize([devices("Lampe d'Adam", "Prise TV")], 10);
   assert.equal(s.title, "Une chose à regarder");
-  assert.equal(s.detail, "« Lampe d'Adam » et « Prise TV » sont injoignables.");
+  assert.equal(s.detail, "« Lampe d'Adam » et « Prise TV » ne répondent plus.");
 }
 
 // Un point, trois appareils ou plus : « et 1 autre », « et 2 autres ».
 {
-  assert.equal(summarize([devices("Lampe d'Adam", "Prise TV", "Frigo")], 10).detail, "« Lampe d'Adam », « Prise TV » et 1 autre sont injoignables.");
+  assert.equal(summarize([devices("Lampe d'Adam", "Prise TV", "Frigo")], 10).detail, "« Lampe d'Adam », « Prise TV » et 1 autre ne répondent plus.");
   const four = summarize([devices("A", "B", "C", "D")], 10);
   assert.equal(four.title, "Une chose à regarder");
-  assert.equal(four.detail, "« A », « B » et 2 autres sont injoignables.");
+  assert.equal(four.detail, "« A », « B » et 2 autres ne répondent plus.");
 }
 
 // Un point, des caméras.
 {
   const one = summarize([cameras("Jardin")], 10);
   assert.equal(one.title, "Une chose à regarder");
-  assert.equal(one.detail, "La caméra « Jardin » est injoignable.");
-  assert.equal(summarize([cameras("Entrée", "Jardin")], 10).detail, "Les caméras « Entrée » et « Jardin » sont injoignables.");
-  assert.equal(summarize([cameras("A", "B", "C")], 10).detail, "Les caméras « A », « B » et 1 autre sont injoignables.");
+  assert.equal(one.detail, "La caméra « Jardin » ne répond plus.");
+  assert.equal(summarize([cameras("Entrée", "Jardin")], 10).detail, "Les caméras « Entrée » et « Jardin » ne répondent plus.");
+  assert.equal(summarize([cameras("A", "B", "C")], 10).detail, "Les caméras « A », « B » et 1 autre ne répondent plus.");
 }
 
 // Deux points (appareils et caméras) : « Deux choses à regarder », et le détail commence par les
@@ -55,14 +55,14 @@ const other = (text) => ({ kind: "other", text });
 {
   const s = summarize([cameras("Jardin"), devices("Lampe d'Adam", "Prise TV")], 10);
   assert.equal(s.title, "Deux choses à regarder");
-  assert.equal(s.detail, "« Lampe d'Adam » et « Prise TV » sont injoignables.");
+  assert.equal(s.detail, "« Lampe d'Adam » et « Prise TV » ne répondent plus.");
 }
 
 // Trois points ou plus : le nombre en chiffres, la phrase du premier point (les caméras avant les autres).
 {
   const s = summarize([other("L'accès à distance est coupé."), cameras("Jardin"), other("La détection est suspendue par la chaleur.")], 10);
   assert.equal(s.title, "3 choses à regarder");
-  assert.equal(s.detail, "La caméra « Jardin » est injoignable.");
+  assert.equal(s.detail, "La caméra « Jardin » ne répond plus.");
   assert.equal(headline(4), "4 choses à regarder");
   assert.equal(summarize([other("A."), other("B."), other("C.")], 10).detail, "A.");
 }
@@ -79,7 +79,7 @@ const other = (text) => ({ kind: "other", text });
   const s = summarize([devices(), cameras(), other("  ")], 10);
   assert.equal(s.count, 0);
   assert.equal(s.title, "La maison va bien.");
-  assert.equal(s.detail, "10 appareils, tous joignables.");
+  assert.equal(s.detail, "10 appareils, tous répondent.");
 }
 assert.equal(unreachablePhrase([]), "");
 
@@ -97,20 +97,20 @@ assert.equal(unreachablePhrase([]), "");
   ]);
   const s = statusSummary(home, []);
   assert.equal(s.title, "Une chose à regarder");
-  assert.equal(s.detail, "« Lampe d'Adam » est injoignable.");
+  assert.equal(s.detail, "« Lampe d'Adam » ne répond plus.");
   assert.equal(s.ok, false);
   assert.equal(s.count, 1);
 
   const fine = new Map([device("1", "Lampe canapé", "online"), device("2", "Prise TV", "online"), device("9", "Passerelle TaHoma", "online", { device_types: ["Passerelle"] })]);
   const ok = statusSummary(fine, [{ name: "Entrée", status: { state: "online" } }]);
   assert.equal(ok.title, "La maison va bien.");
-  assert.equal(ok.detail, "2 appareils, tous joignables.", "le pont n'est pas compté");
+  assert.equal(ok.detail, "2 appareils, tous répondent.", "le pont n'est pas compté");
   assert.equal(ok.ok, true);
 
   const two = statusSummary(home, [{ name: "Jardin", status: { state: "unreachable" } }, { name: "Entrée", status: { state: "online" } }]);
   assert.equal(two.title, "Deux choses à regarder");
-  assert.equal(two.detail, "« Lampe d'Adam » est injoignable.");
-  assert.equal(statusSummary(new Map(), [{ name: "Jardin", status: { state: "unreachable" } }]).detail, "La caméra « Jardin » est injoignable.");
+  assert.equal(two.detail, "« Lampe d'Adam » ne répond plus.");
+  assert.equal(statusSummary(new Map(), [{ name: "Jardin", status: { state: "unreachable" } }]).detail, "La caméra « Jardin » ne répond plus.");
   assert.equal(statusSummary(new Map(), undefined).detail, "Aucun appareil.");
 }
 
@@ -125,10 +125,10 @@ assert.equal(unreachablePhrase([]), "");
   most.set("5", device("5", "L5", "online")[1]);
   assert.match(statusSummary(most, []).detail, /^La plupart des appareils ont décroché en même temps/);
   // Deux appareils sur deux : trop peu pour parler du réseau du Mac.
-  assert.equal(statusSummary(new Map([device("1", "A", "unreachable"), device("2", "B", "unreachable")]), []).detail, "« A » et « B » sont injoignables.");
+  assert.equal(statusSummary(new Map([device("1", "A", "unreachable"), device("2", "B", "unreachable")]), []).detail, "« A » et « B » ne répondent plus.");
   // 3 sur 5 : sous le seuil, les noms.
   const some = new Map([device("1", "A", "unreachable"), device("2", "B", "unreachable"), device("3", "C", "unreachable"), device("4", "D", "online"), device("5", "E", "online")]);
-  assert.equal(statusSummary(some, []).detail, "« A », « B » et 1 autre sont injoignables.");
+  assert.equal(statusSummary(some, []).detail, "« A », « B » et 1 autre ne répondent plus.");
   assert.equal(droppedTogether(4, 5), true);
   assert.equal(droppedTogether(3, 5), false);
   assert.equal(droppedTogether(2, 2), false);
@@ -143,7 +143,7 @@ assert.equal(clockText(new Date(2026, 10, 22, 18, 42).getTime()), "18:42");
 // « depuis HH:MM » : d'après last_seen (secondes) ; rien quand le serveur ne sait pas.
 {
   const at = new Date(2026, 10, 22, 18, 2).getTime() / 1000;
-  assert.equal(unreachableSince({ last_seen: at }), "depuis 18:02");
+  assert.equal(unreachableSince({ last_seen: at }, (at + 600) * 1000), "depuis 18:02");
   assert.equal(unreachableSince({ last_seen: null }), null);
   assert.equal(unreachableSince({}), null);
 }
@@ -264,7 +264,7 @@ const home = (...list) => new Map(list);
   assert.equal(m.temp, null);
   // deux portes : chacune porte son nom ; une ouverte est en warn
   const two = roomModel(["1", "2"], home(door("1", "Porte", false), door("2", "Fenêtre", true)));
-  assert.deepEqual(two.pills.map((p) => [p.text, p.warn]), [["Fenêtre · Ouverte", true], ["Porte · Fermée", false]]);
+  assert.deepEqual(two.pills.map((p) => [p.who, p.text, p.warn]), [["Fenêtre", "Ouverte", true], ["Porte", "Fermée", false]]);
 }
 
 // Chambre : pile faible puis température ; l'humidité cède la place au mot ; pas de bord warn.
@@ -280,7 +280,7 @@ const home = (...list) => new Map(list);
 {
   const h = home(thermo("1", "Bureau", 21.4, 46), thermo("2", "Salon", 22, null));
   const m = roomModel(["1", "2"], h, { average: 21.7 });
-  assert.deepEqual(m.pills.map((p) => p.text), ["Bureau : 21,4\u00a0°C · 46\u00a0%", "Salon : 22,0\u00a0°C"]);
+  assert.deepEqual(m.pills.map((p) => [p.who, p.text]), [["Bureau", "21,4\u00a0°C · 46\u00a0%"], ["Salon", "22,0\u00a0°C"]]);
   assert.equal(m.temp.text, "21,7\u00a0°C");
   const loose = roomModel(["1"], home(thermo("1", "Bureau", 21.4, 46)), { named: true });
   assert.equal(loose.temp, null);
@@ -303,7 +303,10 @@ const home = (...list) => new Map(list);
   assert.equal(v.label, "Volet, ne répond plus : ouvrir la fiche");
   assert.equal(m.alert, true);
   assert.equal(m.lit, true, "le bord warn l'emporte à l'écran, mais la teinte reste calculée");
-  assert.deepEqual(m.pills.map((p) => [p.kind, p.text]), [["stale", "Thermomètre · Ne répond plus"]]);
+  assert.deepEqual(m.pills.map((p) => [p.kind, p.who, p.text]), [["stale", "", "Ne répond plus"]], "un seul capteur : son nom n'apprend rien");
+  assert.equal(m.pills[0].label, "Thermomètre : ne répond plus", "le lecteur d'écran, lui, dit le nom");
+  const two = home(thermo("3", "Thermomètre", 20, 40, { state: "unreachable" }), door("4", "Porte", false));
+  assert.deepEqual(roomModel(["3", "4"], two).pills.map((p) => [p.who, p.text]), [["Thermomètre", "Ne répond plus"], ["", "Fermée"]], "plusieurs capteurs : on dit lequel");
   assert.equal(m.temp, null, "pas de moyenne : roomAverages ignore les capteurs muets");
   assert.ok(!JSON.stringify(m).includes("injoignable"));
 }
@@ -369,9 +372,26 @@ const home = (...list) => new Map(list);
 {
   const at = Math.floor(new Date(2026, 10, 28, 18, 2).getTime() / 1000);
   const d = shutter("1", "Volet", 100, { state: "unreachable", last_seen: at })[1];
-  const m = sheetModel(d, { room: "Chambre" });
+  const m = sheetModel(d, { room: "Chambre", now: (at + 60) * 1000 });
   assert.deepEqual([m.head.text, m.head.warn, m.head.icon], ["Ne répond plus", true, "alert"]);
   assert.equal(m.sub, "Chambre · depuis 18:02");
+  // Pas aujourd'hui : le jour est écrit (« depuis 18:02 » trois jours après trompait).
+  assert.equal(unreachableSince(d, (at + 86400) * 1000), "depuis hier 18:02");
+  assert.equal(unreachableSince(d, (at + 3 * 86400) * 1000), "depuis le 28 nov. 18:02");
+  // « Vérifier maintenant » : la cause reste pendant l'essai, puis le résultat est dit.
+  const asked = { phase: "asked", at };
+  assert.equal(nextCheck(asked, "unreachable").phase, "asked", "le résultat d'un essai plus ancien ne compte pas");
+  assert.equal(nextCheck(asked, "connecting").phase, "asked", "le serveur n'annonce pas l'essai d'un appareil muet : rien à en attendre");
+  const trying = { ...asked, phase: "trying" }; // le serveur a dit oui
+  const during = sheetModel(d, { check: trying });
+  assert.deepEqual([during.cause !== null, during.button, during.verdict], [true, { label: "Vérification…", busy: true }, null]);
+  const failed = nextCheck(trying, "unreachable", new Date(2026, 10, 28, 19, 5).getTime());
+  const after = sheetModel(d, { check: failed });
+  assert.deepEqual([after.button, after.verdict], [{ label: "Vérifier maintenant", busy: false }, "Vérifié à 19:05 : ne répond toujours pas."]);
+  assert.match(checkVerdict(nextCheck(trying, "online")), /répond de nouveau/);
+  assert.equal(nextCheck({ phase: "slow", at }, "unreachable").phase, "failed", "un résultat tardif compte encore");
+  assert.equal(checkVerdict({ phase: "slow", at: new Date(2026, 10, 28, 19, 5).getTime() }), "À 19:05, toujours pas de réponse. Le Mac continue d'essayer.");
+  assert.equal(nextCheck(null, "online"), null);
   assert.equal(m.cause, "Le volet n'envoie plus rien : il est peut-être éteint ou trop loin du Mac.");
   assert.equal(m.button.label, "Vérifier maintenant");
   assert.equal(m.buttons, null);
@@ -467,3 +487,16 @@ const home = (...list) => new Map(list);
 }
 
 console.log("tiles.test.mjs : ok");
+
+// Un volet qui n'a jamais dit où il est : pas de « ▲ ▼ », deux boutons, et la fiche dit « Position inconnue ».
+{
+  const blind = mk("1", "Volet", { cover: true }, {})[1];
+  const row = roomModel(["1"], new Map([["1", blind]])).rows[0];
+  assert.deepEqual([row.value, row.control.action, row.control.also.action], ["", "cover-close", "cover-open"]);
+  assert.match(row.label, /position inconnue/);
+  assert.equal(sheetModel(blind).head.text, "Position\u00a0inconnue");
+  const moving = roomModel(["1"], new Map([["1", blind]]), { expectOf: () => ({ motion: "closing" }) }).rows[0];
+  assert.deepEqual([moving.value, moving.control.action, moving.control.also], ["Se ferme", "cover-stop", undefined]);
+  const known = roomModel(["2"], new Map([shutter("2", "Volet", 0)])).rows[0];
+  assert.deepEqual([known.control.action, known.control.also], ["cover-open", undefined], "une position connue : un seul bouton, comme avant");
+}

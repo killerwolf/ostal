@@ -24,6 +24,8 @@ const WEB = path.join(ROOT, "crates/server/web");
 export const SCENARIOS = {
   normal: "Les données des maquettes : tout va bien.",
   alerte: "Le volet de la chambre ne répond plus.",
+  "verification-lente": "Comme « alerte », mais « Vérifier maintenant » reste sans résultat.",
+  revient: "Le volet de la chambre ne répond plus, mais « Vérifier maintenant » le retrouve.",
   "sans-plan": "Aucune pièce dessinée : tous les appareils sont « Sans pièce ».",
   "vide-temperatures": "Aucun thermomètre sur le serveur.",
   "historique-vide": "Les thermomètres existent mais l'historique est vide.",
@@ -50,6 +52,8 @@ export const SCENARIOS = {
   gaz: "Les extensions Électricité (Linky) et Gaz (GRDF) ont 400 jours de relevés (kWh et m³ pour le gaz, la veille comprise) : section « Énergie » de Maison, page Consommation à deux fluides (température dehors et mode de la maison jour par jour ; le gaz suit le froid).",
   "gaz-identifiants-refuses": "Gaz seul : identifiant ou mot de passe GRDF refusés ; les relevés d'avant restent montrés, la veille manque (dernier jour relevé).",
   "grande-maison": "Dix pièces (six de plus que la démo, chacune avec une lampe) : l'écran Maison défile, le grand titre se replie.",
+  "sans-automatisme": "Aucun automatisme.",
+  "noms-longs": "Des noms longs partout (pièces, appareils, caméras, automatismes) ; un thermomètre et une porte ne répondent plus dans la même pièce, le volet de la chambre ne dit jamais sa position, une caméra ne répond plus sans qu'on sache depuis quand, un passage critique est en cours.",
   etages: "Un plan en vrais mètres sur deux étages (Rez-de-chaussée et Étage, 13 × 9 m) : appareils à un mètre l'un de l'autre, volets et fenêtres sur les murs du bord.",
 };
 
@@ -256,6 +260,29 @@ function seedEvents(now, scenario) {
   ].map(withFaces);
 }
 
+/** Des automatismes inventés (`rules` et `rule_runs` de l'état complet), un par cas de la page Automatismes : réussi,
+ *  échoué, arrêté pendant son attente, inactif, jamais parti et empêché par le mode, appareil disparu. */
+function seedRules(now, scenario) {
+  if (scenario === "sans-automatisme") return { rules: [], runs: [] };
+  const all = Array(7).fill(true);
+  const rule = (id, name, trigger, actions, conditions = [], enabled = true) => ({ id, name, enabled, trigger, conditions, actions, cooldown_s: 60 });
+  const long = scenario === "noms-longs";
+  const rules = [
+    rule("1", long ? "Fermer tous les volets du rez-de-chaussée à la tombée de la nuit en semaine" : "Volets du soir", { type: "Time", hour: 21, minute: 30, days: [true, true, true, true, true, false, false] }, [{ type: "SetCover", node_id: "3", command: "Close" }, { type: "SetCover", node_id: "5", command: { Position: 20 } }]),
+    rule("2", "Entrée éclairée", { type: "Contact", node_id: "6", open: true }, [{ type: "SetOnOff", node_id: "1", command: "On" }, { type: "Delay", seconds: 600 }, { type: "SetOnOff", node_id: "1", command: "Off" }], [{ type: "TimeBetween", from: [20, 0], to: [7, 0] }]),
+    rule("3", "Alerte absence", { type: "Detection", camera_id: null, classes: ["personne"] }, [{ type: "Notify", title: "{regle}", message: "{description}" }, { type: "Webhook", url: "https://example.org/secret-jamais-montre", body: "" }], [{ type: "Mode", is: ["absent", "vacances"] }]),
+    rule("4", "Chambre trop chaude", { type: "Threshold", node_id: "7", measure: "Temperature", above: true, value: 26, for_s: 600 }, [{ type: "Notify", title: "t", message: "m" }], [], false),
+    rule("5", "Ancienne prise", { type: "Time", hour: 23, minute: 0, days: all }, [{ type: "SetOnOff", node_id: "999", command: "Off" }]),
+  ];
+  const run = (rule_id, at, ok, detail) => ({ rule_id, name: rules.find((r) => r.id === rule_id).name, at, ok, detail });
+  const runs = [
+    run("2", now - 3 * 86400, true, "Plafonnier : allumer ; attente 600 s ; Plafonnier : éteindre"),
+    run("1", now - 86400, false, "Volet : fermer ; échec : Volet : ouvrir à 20 %: appareil non connecté pour l'instant"),
+    run("2", now - 7200, true, "Plafonnier : allumer ; attente 600 s ; arrêtée : la règle a été modifiée pendant l'attente"),
+  ];
+  return { rules, runs };
+}
+
 const PUSH_KEY = "BM3Vbjq0mG2SyqW9v4q1c3o0k8m2l5n7p9r1t3v5x7z9B1D3F5H7J9L1N3P5R7T9V1X3Z5b7d9f1h3j5l7n9p1r3t5";
 const INSTALLATION = "mock-installation-0001";
 /** Les demandes d'un agent d'IA du scénario « demandes » (GET /api/agent-requests). */
@@ -280,7 +307,7 @@ function seedState(scenario, nowMs = Date.now()) {
   let devices = seedDevices(now);
   let plan = seedPlan();
   let cameras = seedCameras(now);
-  if (scenario === "alerte") {
+  if (["alerte", "revient", "verification-lente"].includes(scenario)) {
     const v = devices.find((d) => d.device.node_id === "8");
     v.status = { state: "unreachable", code: "device_unreachable", detail: null, retry_in_s: 30 };
     v.last_seen = parisClock(nowMs, 0, 18, 2);
@@ -295,6 +322,25 @@ function seedState(scenario, nowMs = Date.now()) {
       plan.floors[0].rooms.push({ id: String(10 + i), name: nom, x: 0, y: 16.9 + i * 3, w: 10, h: 3 });
       plan.floors[0].items.push(item(100 + i, id, 5, 18.4 + i * 3));
     });
+  }
+  const events = scenario === "sans-evenement" ? [] : seedEvents(now, scenario);
+  if (scenario === "noms-longs") {
+    const by = (id) => devices.find((d) => d.device.node_id === id);
+    const rename = { 2: "Thermomètre à côté de la bibliothèque du grand salon", 6: "Détecteur de la porte d'entrée principale", 7: "Thermomètre de la chambre des parents", 4: "Réfrigérateur et congélateur de la cuisine", 5: "Volet de la fenêtre au-dessus de l'évier", 8: "Volet de la baie vitrée côté jardin" };
+    for (const [id, name] of Object.entries(rename)) by(id).device.name = name;
+    for (const id of ["2", "6"]) { by(id).status = { state: "unreachable", code: "device_unreachable", detail: null, retry_in_s: 30 }; by(id).last_seen = parisClock(nowMs, 2, 18, 2); }
+    // Un volet qui reçoit les ordres mais ne dit pas où il est (Somfy RTS).
+    by("8").device.caps.cover_position = false;
+    by("8").latest = [];
+    const rooms = plan.floors[0].rooms;
+    rooms[0].name = "Grand salon et salle à manger du rez-de-chaussée";
+    rooms[3].name = "Chambre des parents";
+    plan.floors[0].items.find((i) => i.kind.node_id === "6").x = 1.5; // la porte d'entrée est dans le salon
+    plan.floors[0].items.find((i) => i.kind.node_id === "6").y = 4.6;
+    cameras[1].name = "Portail du jardin côté rue des Lilas";
+    cameras[1].status = { state: "unreachable", problem: "unreachable", detail: null };
+    for (const e of events) if (e.camera_name === "Garage") e.camera_name = cameras[1].name;
+    Object.assign(events[0], { niveau: 2, in_progress: true, classes: ["personne", "chien"] });
   }
   if (scenario === "etages") ({ devices, plan } = seedEtages(devices, now));
   if (scenario === "sans-plan") plan ={ version: 1, floors: [{ id: "1", name: "Rez-de-chaussée", rooms: [], items: [] }], shutters: [] };
@@ -315,7 +361,8 @@ function seedState(scenario, nowMs = Date.now()) {
     plan,
     cameras,
     mode: "present",
-    events: scenario === "sans-evenement" ? [] : seedEvents(now, scenario),
+    events,
+    rules: seedRules(now, scenario),
     faces: scenario === "visages" || scenario === "visages-eteints" ? seedFaces(now, scenario) : null,
     presence: [{ name: "Hamdi", me: true, state: "home" }, { name: "Léa", me: false, state: "away", since: parisClock(nowMs, 0, 17, 20) }],
     phones: { linked: true, box_link: "ok", mine: null, free: ["iPhone de Hamdi", "Pixel 8", "Téléphone inconnu"] },
@@ -326,8 +373,8 @@ function seedState(scenario, nowMs = Date.now()) {
     pushEnabled: true,
     pushSubs: [],
     connections: [
-      { id: INSTALLATION, name: "iPhone", kind: "web", device: "iphone", via: "local", last_seen: parisClock(nowMs, 0, 18, 31), current: true },
-      { id: "mock-installation-0002", name: "iPad", kind: "web", device: "ipad", via: "tailscale", last_seen: parisClock(nowMs, 1, 21, 4), current: false },
+      { id: INSTALLATION, name: "iPhone · Safari", kind: "web", device: "iphone", via: "local", last_seen: parisClock(nowMs, 0, 18, 31), current: true },
+      { id: "mock-installation-0002", name: "iPad · Safari", kind: "web", device: "ipad", via: "tailscale", last_seen: parisClock(nowMs, 1, 21, 4), current: false },
     ],
     tokens: new Set(),
   };
@@ -625,8 +672,8 @@ export function start({ port = 0, scenario = "normal", quiet = true, web = WEB }
   const apiError = (res, status, code, detail, extra = {}) => sendJson(res, status, { error: { code, ...(detail ? { detail } : {}), ...extra } });
 
   const snapshot = () => ({
-    type: "snapshot", seq: S.seq, server_time: Date.now() / 1000, devices: S.devices, plan: S.plan, rules: { rules: [] },
-    rule_runs: [], pairing_busy: false, cameras: S.cameras, mode: S.mode,
+    type: "snapshot", seq: S.seq, server_time: Date.now() / 1000, devices: S.devices, plan: S.plan, rules: { version: 1, rules: S.rules.rules },
+    rule_runs: S.rules.runs, pairing_busy: false, cameras: S.cameras, mode: S.mode,
   });
 
   // ---- l'API ----
@@ -896,8 +943,16 @@ export function start({ port = 0, scenario = "normal", quiet = true, web = WEB }
       return sendJson(res, 202, accepted);
     }
     if (method === "POST" && (m = /^\/api\/devices\/(\d+)\/retry$/.exec(pathname))) {
-      // « Vérifier maintenant » : le serveur accepte, l'appareil ne revient pas (la fiche reste « Ne répond plus »).
-      return dev(m[1]) ? sendJson(res, 202) : apiError(res, 404, "not_found", "Appareil inconnu.");
+      // « Vérifier maintenant » : le serveur accepte et essaie. Comme le vrai, il n'annonce pas l'essai (« connecting ») d'un
+      // appareil déjà muet (hub/mod.rs, `aggregate`) : seul le résultat arrive. L'appareil ne revient pas, sauf le volet 8
+      // du scénario « revient » ; « verification-lente » : l'essai dure, aucun résultat n'arrive.
+      const d = dev(m[1]);
+      if (!d) return apiError(res, 404, "not_found", "Appareil inconnu.");
+      const before = d.status;
+      const tell = (status) => { d.status = status; broadcast({ type: "status", node_id: m[1], status }); };
+      if (before.state !== "unreachable") later(300, () => tell({ state: "connecting" }));
+      if (S.scenario !== "verification-lente") later(1500, () => tell(S.scenario === "revient" ? { state: "online" } : before));
+      return sendJson(res, 202);
     }
     if (method === "GET" && (m = /^\/api\/devices\/(\d+)\/history$/.exec(pathname))) {
       if (!dev(m[1])) return apiError(res, 404, "not_found", "Appareil inconnu.");
@@ -935,6 +990,13 @@ export function start({ port = 0, scenario = "normal", quiet = true, web = WEB }
     if (pathname === "/" || pathname === "/app") { res.writeHead(302, { Location: `/app/${url.search}` }); return res.end(); }
     if (pathname === "/__mock/scenarios") return sendJson(res, 200, { scenario: S.scenario, scenarios: SCENARIOS });
     if (pathname === "/__mock/etat") return sendJson(res, 200, { scenario: S.scenario, seq: S.seq, devices: S.devices.length, mode: S.mode, clients: wsClients.size });
+    // Une règle coupée depuis l'app de bureau : `rules_changed` arrive à toutes les apps ouvertes.
+    const cut = /^\/__mock\/regle\/(\d+)\/couper$/.exec(pathname);
+    if (cut && req.method === "POST") {
+      S.rules.rules = S.rules.rules.map((r) => (r.id === cut[1] ? { ...r, enabled: false } : r));
+      broadcast({ type: "rules_changed", rules: { version: 1, rules: S.rules.rules } });
+      return sendJson(res, 204);
+    }
     if ((req.method === "GET") && (pathname.startsWith("/__mock/scenario/"))) {
       const name = decodeURIComponent(pathname.slice("/__mock/scenario/".length));
       if (!(name in SCENARIOS)) return sendJson(res, 404, { error: { code: "not_found", detail: `Scénario inconnu : ${name}` } });

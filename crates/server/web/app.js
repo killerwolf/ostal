@@ -12,21 +12,22 @@
 import * as api from "./api.js";
 import { ICONS, eventIcon, modeIcon, mountIcons } from "./icons.js";
 import {
-  alertLine, bridgeRows, clockText, cutConfirmation, differsFromPlan, groups, isAssumedCover, isOn, isStale, loadRoomOrder, moveItem,
+  alertLine, bridgeRows, checkRunning, clockText, cutConfirmation, nextCheck, differsFromPlan, groups, isAssumedCover, isOn, isStale, loadRoomOrder, moveItem,
   needsCutConfirmation, roomModel, saveRoomOrder, sheetModel, sparkline, temperature, temperatureText, wholeOutage,
 } from "./tiles.js";
 import { mountTemps } from "./temps.js";
 import { mountPlan } from "./plan.js";
 import { arrange, floorTitle, isPlanHash, loadVue, mergeOrder, moveInFloor, movedText, orderToSave, saveVue } from "./affichage.js";
-import { VIDEO_UNSUPPORTED, cameraAlert, cameraFoot, createPlayer, createSnapshot, thumbState, webCodecsSupported } from "./cameras.js";
-import { classesText, createThumbCache, deleteEvent, descriptionText, loadEvents, niveauLabel, playClip, visibleLevel, whenText } from "./events.js";
-import { DEFAULT_MODE, LOST_MODE_NOTE, MODES, cameraOff, effect, isMode, modeChangeNotice, modeLabel, offText } from "./mode.js";
+import { VIDEO_UNSUPPORTED, cameraAlert, cameraFoot, cameraTrouble, createPlayer, createSnapshot, thumbState, webCodecsSupported } from "./cameras.js";
+import { classesText, createThumbCache, deleteEvent, descriptionText, loadEvents, niveauLabel, playClip, shortWhen, visibleLevel, whenText } from "./events.js";
+import { CAMERA_WORDS_NOTE, DEFAULT_MODE, LOST_MODE_NOTE, MODES, cameraOff, effect, isMode, modeChangeNotice, modeLabel, offText, whenToUse } from "./mode.js";
 import * as push from "./push.js";
 import { countValue, lastSeenShort, sortConnections, viaShort } from "./connections.js";
 import * as presence from "./presence.js";
 import * as agents from "./agents.js";
 import * as ext from "./extensions.js";
 import * as faces from "./faces.js";
+import { ruleRow, rulesValue } from "./rules.js";
 import * as en from "./energie.js";
 import { comboChart, lineChart } from "./charts.js";
 import { ANDROID_NOTE, SHORTCUT_NAMES, copyLater, installedValue, isAndroid, myTokens, originInfo, prepareShortcuts, prepareWidget, sinceText, tokenHere, widgetsValue } from "./widgets.js";
@@ -53,6 +54,8 @@ const state = {
   energy: null, // GET /api/energy : { electricity: { enabled, state, yesterday, daily, curve, … }, gas: { enabled, state, yesterday, latest, daily, volume, … } } ; null : rien à montrer (serveur plus ancien)
   weather: null, // GET /api/weather : { enabled, place, reading: { temperature, humidity, pressure, at }, failing } ; null : rien à montrer (extension éteinte ou serveur plus ancien)
   phones: null, // GET /api/wifi/phones : { linked, box_link, mine, free } (noms seulement)
+  rules: null, // les automatismes (`rules` de l'état complet, puis `rules_changed`), lus seulement ; null : pas encore reçus
+  ruleRuns: [], // leurs exécutions depuis le démarrage du serveur, les plus récentes en dernier
   requests: [], // GET /api/agent-requests : les demandes d'agents d'IA qui attendent mon accord (cartes de agents.js)
   tokens: null, // GET /api/tokens : mes accès { items: [{ id, kind, label, created }], label, public_origin } (Réglages › Raccourcis et widget)
 };
@@ -68,10 +71,15 @@ function deviceFrom(view) {
   };
 }
 
+/** Autant d'exécutions qu'en garde le serveur (`RULE_RUNS_KEPT`, crates/protocol). */
+const RULE_RUNS_KEPT = 200;
+
 function applySnapshot(s) {
   state.devices = new Map(s.devices.map((v) => { const d = deviceFrom(v); return [d.id, d]; }));
   state.plan = s.plan;
   state.cameras = s.cameras ?? [];
+  state.rules = s.rules?.rules ?? [];
+  state.ruleRuns = s.rule_runs ?? [];
   state.hasMode = isMode(s.mode);
   state.mode = state.hasMode ? s.mode : DEFAULT_MODE;
   state.loaded = true;
@@ -79,6 +87,7 @@ function applySnapshot(s) {
   orders.settleAll();
   staleDetections();
   temps?.reloadIfFailed();
+  refreshSettingsRoot();
   scheduleRender(true);
 }
 
@@ -98,7 +107,8 @@ function applyEvent(e) {
       const dev = d(e.node_id);
       if (!dev) return;
       // Un nouvel essai n'est pas un retour : l'appareil reste « Ne répond plus » jusqu'à « en ligne ».
-      if (e.status.state === "connecting" && dev.status.state === "unreachable") return;
+      noteCheck(e.node_id, e.status.state);
+      if (e.status.state === "connecting" && dev.status.state === "unreachable") { scheduleRender(false); return; }
       dev.status = e.status;
       break;
     }
@@ -114,6 +124,8 @@ function applyEvent(e) {
     }
     case "cover_motion": if (d(e.node_id)) d(e.node_id).cover_motion = e.motion; break;
     case "plan_changed": state.plan = e.plan; scheduleRender(true); return;
+    case "rules_changed": state.rules = e.rules?.rules ?? []; refreshSettingsRoot(); scheduleRender(false); return;
+    case "rule_run": state.ruleRuns = [...state.ruleRuns, e].slice(-RULE_RUNS_KEPT); scheduleRender(false); return;
     case "cameras_changed": state.cameras = e.cameras; scheduleRender(true); return;
     case "mode_changed": {
       // Un changement venu d'ailleurs (raccourci, automatisation, autre app) : une notification
@@ -656,6 +668,35 @@ async function confirmPhonePick() {
   }
 }
 
+/** Ce qui reconnaît un contrôle d'un rendu à l'autre : sa clé, sinon son nom (le texte du champ, du bouton). */
+function placeKey(node) {
+  return node.dataset.focus ?? node.dataset.event ?? `${node.tagName}|${node.getAttribute("aria-label") ?? (node.closest("label") ?? node).textContent}`;
+}
+
+/** Refait `root` en gardant la place de la personne : le contrôle qui a le focus, sa sélection de texte et le défilement.
+ *  Un contrôle grisé le temps d'une requête ne prend pas le focus : on s'en souvient jusqu'au rendu suivant. */
+function keepPlace(root, draw) {
+  const active = root.contains(document.activeElement) && document.activeElement !== root ? document.activeElement : null;
+  const controls = () => [...root.querySelectorAll("button, input, summary, a[href], [tabindex]")];
+  let place = document.activeElement === document.body ? root._place ?? null : null;
+  if (active) {
+    const key = placeKey(active);
+    const typed = active.tagName === "INPUT" && active.type === "text";
+    place = { key, rank: controls().filter((n) => placeKey(n) === key).indexOf(active), range: typed ? [active.selectionStart, active.selectionEnd] : null, id: root.dataset.id };
+  }
+  const tops = [root, document.scrollingElement].map((n) => [n, n.scrollTop]);
+  draw();
+  for (const [n, top] of tops) if (n.scrollTop !== top) n.scrollTop = top;
+  root._place = null;
+  if (!place || place.id !== root.dataset.id) return;
+  const same = controls().filter((n) => placeKey(n) === place.key);
+  const next = same[Math.min(place.rank, same.length - 1)];
+  if (!next) return;
+  if (next.disabled) { root._place = place; return; }
+  next.focus({ preventScroll: true });
+  if (place.range && next.type === "text") next.setSelectionRange(...place.range);
+}
+
 // ---- Maison : une tuile par pièce (maquettes Mob-Maison*, GABARIT-MOBILE.md « Tuile de pièce ») ------------
 
 /** L'interrupteur 51 × 31 : le vrai champ (transparent) et son dessin. Un geste ne bascule jamais la case : il
@@ -699,7 +740,9 @@ function deviceLink(className, id, label) {
 /** Une lecture de capteur, nue : une icône et un texte (charte v2 : pas de pastille), cible de 44 pt de haut. */
 function pillElement(p) {
   const a = deviceLink(`sensor${p.warn ? " warn" : ""}`, p.id, p.label);
-  a.append(icon(p.icon), document.createTextNode(p.text));
+  a.appendChild(icon(p.icon));
+  if (p.who) a.append(make("span", "sensor-who", p.who), make("span", "sensor-sep", "·"));
+  a.appendChild(make("span", "sensor-text", p.text));
   return a;
 }
 
@@ -724,18 +767,21 @@ function rowElement(r, lost) {
     }));
     wrap.appendChild(sw);
   } else if (c?.type === "cover") {
-    const b = make("button", "cover-btn");
-    b.type = "button";
-    b.disabled = lost;
-    b.dataset.focus = `cover:${r.id}`;
-    b.dataset.action = c.action;
-    b.setAttribute("aria-label", lost ? `${c.label}, commande indisponible` : c.label);
-    const face = make("span", "cover-face");
-    face.setAttribute("aria-hidden", "true");
-    face.appendChild(icon(c.icon));
-    b.appendChild(face);
-    b.addEventListener("click", () => { const dev = state.devices.get(r.id); if (dev) actOn(dev, c.action); });
-    wrap.appendChild(b);
+    // `also` : un second bouton, quand le volet n'a jamais dit où il est (ouvrir et fermer).
+    for (const one of [c.also, c].filter(Boolean)) {
+      const b = make("button", `cover-btn${one === c.also ? " also" : ""}`);
+      b.type = "button";
+      b.disabled = lost;
+      b.dataset.focus = `cover:${r.id}${one === c.also ? ":also" : ""}`;
+      b.dataset.action = one.action;
+      b.setAttribute("aria-label", lost ? `${one.label}, commande indisponible` : one.label);
+      const face = make("span", "cover-face");
+      face.setAttribute("aria-hidden", "true");
+      face.appendChild(icon(one.icon));
+      b.appendChild(face);
+      b.addEventListener("click", () => { const dev = state.devices.get(r.id); if (dev) actOn(dev, one.action); });
+      wrap.appendChild(b);
+    }
   }
   return wrap;
 }
@@ -1065,7 +1111,6 @@ function openAffichage() {
   closeSheet();
   affUi.open = true;
   $("#sheet-title").textContent = "Affichage";
-  $("#sheet-close").textContent = "OK";
   renderAffichage();
   showSheet("", "menu");
 }
@@ -1206,7 +1251,7 @@ function renderDevices() {
 }
 
 /** La section « Électricité » (ou « Gaz », ou « Énergie » pour les deux) de Maison : la bande d'en-tête
- *  (aplat `surface`, 44) puis une rangée-lien par fluide (« Hier · 12,3 kWh », « Hier · 67,0 kWh (gaz) », 45)
+ *  (aplat `surface`, 44) puis une rangée-lien par fluide (« Électricité, hier · 12,3 kWh », « Gaz, hier · 67,0 kWh », 45)
  *  qui ouvre la page Consommation sur ce fluide. Cachée sans relevé. */
 function patchEnergy() {
   const slot = $("#energy-slot");
@@ -1328,7 +1373,7 @@ function renderEnergySheet() {
   const pickAt = (i) => {
     const entry = entries[i] ?? null;
     energyUi.pick = entry?.key ?? null;
-    if (!entry) { chart.cursor.hide(); readout.replaceChildren(make("span", "combo-hint", chart.hasData ? "Touchez le graphique pour lire un jour." : "")); }
+    if (!entry) { chart.cursor.hide(); readout.replaceChildren(make("span", "combo-hint", chart.hasData ? `Touchez le graphique pour lire un ${months ? "mois" : "jour"}.` : "")); }
     else {
       chart.cursor.show(i);
       const items = en.comboReadout(entry, show).map((it) => {
@@ -1570,7 +1615,7 @@ function paintFoot(el, capState, cam, foot, open) {
 }
 
 function syncFoot(c) {
-  paintFoot(c.el, c.state, c.cam, cameraFoot(c.cam, state.mode, { problem: c.problem, still: Boolean(c.snap && !c.player) }), c.open);
+  paintFoot(c.el, c.state, c.cam, cameraFoot(c.cam, state.mode, { problem: c.problem, still: Boolean(c.snap && !c.player), waiting: c.waiting }), c.open);
 }
 
 /** Un état du lecteur : le message du centre (Connexion…, Reconnexion…), le pied, et la ligne d'alerte
@@ -1580,6 +1625,7 @@ function showCamState(c, st) {
   c.msg.textContent = t.center;
   c.msg.hidden = t.center === "";
   c.problem = t.problem;
+  c.waiting = t.center;
   syncFoot(c);
   if (t.unsupported !== c.unsupported) { c.unsupported = t.unsupported; patchAlert(); }
 }
@@ -1588,17 +1634,55 @@ function showCamState(c, st) {
 function idleCam(c) {
   c.msg.hidden = !c.thumb;
   c.msg.textContent = c.thumb ? "Connexion…" : "";
+  c.waiting = c.msg.textContent;
   syncFoot(c);
 }
 
-/** La ligne d'alerte de l'onglet Caméras : une caméra qui ne répond plus (« Voir › » la montre), sinon, une
+/** La fiche d'une caméra qui ne répond plus : depuis quand, la cause, ce que fait le Mac. Refaite à chaque état reçu ;
+ *  elle se ferme quand la caméra répond de nouveau ou change de mode. */
+const camSheet = { id: null };
+
+function openCameraSheet(id) {
+  closeSheet();
+  camSheet.id = id;
+  if (renderCameraSheet()) showSheet("", "");
+}
+
+function renderCameraSheet() {
+  const cam = state.cameras.find((c) => c.id === camSheet.id);
+  if (!cam || cam.status?.state !== "unreachable" || cameraOff(cam, state.mode)) {
+    if (!sheetEl.hidden) { closeSheet(); if (cam?.status?.state === "online") toast(`${cam.name} répond de nouveau.`); }
+    camSheet.id = null;
+    return false;
+  }
+  const t = cameraTrouble(cam);
+  const body = $("#sheet-body");
+  const key = JSON.stringify(t);
+  if (body.dataset.id === "camera" && body._camKey === key) return true;
+  body.dataset.id = "camera";
+  body._camKey = key;
+  $("#sheet-title").textContent = t.title;
+  const group = make("div", "sheet-group");
+  const head = make("div", "sheet-head");
+  head.append(icon("alert", "ico head-icon"), make("p", "sheet-value warn", "Ne répond plus"));
+  group.appendChild(head);
+  if (t.since) group.appendChild(make("p", "sheet-sub", t.since[0].toUpperCase() + t.since.slice(1)));
+  body.replaceChildren(group, make("p", "sheet-cause", t.cause), make("p", "sheet-note", t.note));
+  return true;
+}
+
+/** La ligne d'alerte de l'onglet Caméras : une caméra qui ne répond plus (« Voir › » ouvre sa fiche, ou montre la
+ *  première s'il y en a plusieurs), sinon, une
  *  fois, « Vidéo non prise en charge · iOS 17 requis ». */
 function cameraAlertNow() {
   const down = cameraAlert(state.cameras, state.mode);
   if (down) {
     return {
       ...down,
-      onActivate: () => document.querySelector(".cam.warn")?.scrollIntoView({ block: "center", behavior: reducedMotion() ? "auto" : "smooth" }),
+      onActivate: () => {
+        if (down.ids.length === 1) { openCameraSheet(down.ids[0]); return; }
+        document.querySelector(".cam.warn")?.scrollIntoView({ block: "center", behavior: reducedMotion() ? "auto" : "smooth" });
+      },
     };
   }
   if (state.cameras.length && (!webCodecsSupported() || camCards.some((c) => c.unsupported))) return { count: 0, ids: [], text: VIDEO_UNSUPPORTED, info: true };
@@ -1684,8 +1768,8 @@ function showCamPage(page) {
 $("#events-open").addEventListener("click", () => showCamPage("events"));
 $("#back-link").addEventListener("click", () => showCamPage("list"));
 
-/** « Personne · Garage », « aujourd'hui 14:05 » puis, seulement s'il est suspect ou critique, le niveau avec
- *  son icône et son mot. */
+/** « Personne · Garage », puis « Suspect · 14:05 · en cours ». Le niveau (seulement s'il est suspect ou critique) vient
+ *  d'abord, avec son icône et son mot. Ni lui ni l'heure ne se coupent : si la place manque, la suite passe à la ligne. */
 function eventRow(ev) {
   const li = document.createElement("li");
   const b = make("button", "ev");
@@ -1705,13 +1789,14 @@ function eventRow(ev) {
   canvas.hidden = true;
   thumb.append(pic, canvas);
   const text = make("span", "ev-text");
-  const meta = make("span", "ev-when", when);
+  const meta = make("span", "ev-meta");
   if (level) {
-    meta.append(" · ");
     const mark = make("span", `ev-level niv-${ev.niveau}`);
-    mark.append(icon(ev.niveau === 1 ? "alert" : "errorX"), level);
-    meta.appendChild(mark);
+    mark.append(icon(ev.niveau === 1 ? "alert" : "errorX"), level[0].toUpperCase() + level.slice(1), make("span", "ev-sep", "·"));
+    meta.append(mark);
   }
+  meta.appendChild(make("span", "ev-when", `${shortWhen(ev.start)}${ev.in_progress ? " ·" : ""}`));
+  if (ev.in_progress) meta.appendChild(make("span", "ev-now", "en cours"));
   text.append(make("strong", "", title), meta);
   b.append(thumb, text, icon("chevron", "ico chev"));
   b.addEventListener("click", () => openEvent(ev));
@@ -1720,7 +1805,8 @@ function eventRow(ev) {
   return li;
 }
 
-function renderEvents() {
+const renderEvents = () => keepPlace(view, drawEvents);
+function drawEvents() {
   view._tab = "events";
   stopPlayers();
   view.replaceChildren();
@@ -1863,8 +1949,17 @@ function renderCameras() {
     // Seule une caméra qui répond, dans un mode où elle est en service, et que ce navigateur sait lire, s'ouvre.
     const playable = !cameraOff(cam, state.mode) && cam.status?.state === "online" && canPlay;
     if (!playable) {
-      el.setAttribute("role", "group");
-      paintFoot(el, capState, cam, cameraFoot(cam, state.mode), null);
+      const foot = cameraFoot(cam, state.mode);
+      if (foot.tone === "warn") {
+        // Une caméra muette se touche aussi : sa fiche dit pourquoi et depuis quand.
+        const why = make("button", "cam-open");
+        why.type = "button";
+        why.dataset.trouble = cam.id;
+        why.setAttribute("aria-label", `${cam.name}, ${foot.text} : voir pourquoi`);
+        el.appendChild(why);
+      } else el.setAttribute("role", "group");
+      paintFoot(el, capState, cam, foot, null);
+      if (foot.tone === "warn") el.removeAttribute("aria-label");
       continue;
     }
     el.classList.add("ok");
@@ -1877,7 +1972,7 @@ function renderCameras() {
     fs.append(icon("chevronBack"), "Caméras");
     el.append(open, fs);
     const thumb = Boolean(cam.has_sub_stream);
-    const c = { el, cam, canvas, msg, state: capState, open, fs, playable: true, thumb, problem: false, unsupported: false, player: null, snap: null, visible: false };
+    const c = { el, cam, canvas, msg, state: capState, open, fs, playable: true, thumb, problem: false, waiting: "", unsupported: false, player: null, snap: null, visible: false };
     camCards.push(c);
     idleCam(c);
   }
@@ -1942,6 +2037,8 @@ function enterFull(id) {
   card.el.classList.add("full");
   card.msg.hidden = false;
   card.msg.textContent = "Connexion…";
+  card.waiting = "Connexion…";
+  syncFoot(card);
   full.player = createPlayer(card.cam.id, "main", card.canvas, (s) => showCamState(card, s));
   if (pending) pending.catch(() => { if (fullCam === full) useCssFullscreen(full); });
   else useCssFullscreen(full);
@@ -1983,8 +2080,8 @@ window.addEventListener("popstate", () => {
 
 // ---------------------------------------------------------------------------
 // Feuille générique : une carte posée en bas, à la hauteur de son contenu (plafonnée : au-delà, le
-// contenu défile dans la feuille). Poignée, titre, « Fermer ». Elle se ferme par « Fermer », par le
-// voile, par Échap, ou en la tirant vers le bas par la poignée ou la barre de titre. Le fond devient
+// contenu défile dans la feuille). Poignée, titre, « OK » (jamais « Fermer » : c'est l'ordre d'un volet). Elle se
+// ferme par « OK », par le voile, par Échap, ou en la tirant vers le bas par la poignée ou la barre de titre. Le fond devient
 // inerte et le focus reste dans la feuille, puis revient à ce qui l'a ouverte. Contenus : la fiche d'un
 // appareil (LOT 3), un événement de caméra, le mode, Réglages et ses pages.
 // ---------------------------------------------------------------------------
@@ -2054,6 +2151,7 @@ function closeSheet() {
   $("#sheet-backdrop").classList.remove("clear");
   $("#app").inert = false;
   delete $("#sheet-body").dataset.id;
+  checks.delete(sheetId);
   sheetId = null;
   pushUi.open = false;
   modeUi.open = false;
@@ -2064,10 +2162,10 @@ function closeSheet() {
   facesUi.form = null;
   questionUi.open = false;
   eventSheet = null;
+  camSheet.id = null;
   extUi.open = false;
   energyUi.open = false;
   affUi.open = false;
-  $("#sheet-close").textContent = "Fermer";
   widgetsUi.open = false;
   extUi.page = null;
   settingsUi.open = false;
@@ -2126,7 +2224,7 @@ let techOpen = false; // « Informations techniques » dépliées dans la fiche 
 const chevronEnd = (name) => icon(name, "ico card-chev");
 
 /** La courbe 24 h d'un thermomètre (361 × 140) : le dessin seul, à la largeur réelle de la feuille (marqueur rond de 8, sans mise à l'échelle). */
-function sparkElement(spark, label) {
+function sparkElement(spark, label, series) {
   const NS = "http://www.w3.org/2000/svg";
   const at = (tag, attrs, text) => {
     const n = document.createElementNS(NS, tag);
@@ -2134,7 +2232,7 @@ function sparkElement(spark, label) {
     if (text !== undefined) n.textContent = text;
     return n;
   };
-  const svg = at("svg", { class: "spark", viewBox: `0 0 ${spark.w} ${spark.h}`, role: "img", "aria-label": label });
+  const svg = at("svg", { class: `spark s${series}`, viewBox: `0 0 ${spark.w} ${spark.h}`, role: "img", "aria-label": label });
   for (const y of [spark.top, spark.bottom]) svg.appendChild(at("line", { class: "spark-grid", x1: 0, y1: y, x2: spark.w, y2: y }));
   svg.append(
     at("path", { class: "spark-line", d: spark.d }),
@@ -2157,27 +2255,43 @@ function sparkSlot(dev) {
     const spark = sparkline(points, end - 86400, end, { w: width });
     if (!spark) { slot.appendChild(make("p", "spark-empty", "Pas encore d'historique.")); return; }
     const label = `Courbe de la température sur 24 heures, de ${temperatureText(spark.lo).replace(/ /g, " ")} à ${temperatureText(spark.hi).replace(/ /g, " ")}, ${temperatureText(spark.now).replace(/ /g, " ")} à présent`;
-    slot.appendChild(sparkElement(spark, label));
+    const rank = tempSensors().findIndex((s) => s.id === id); // la couleur que ce capteur a sur la page Températures (temps.js)
+    slot.appendChild(sparkElement(spark, label, (Math.max(0, rank) % 8) + 1));
   };
   loadHistory(id).then((points) => { if (slot.isConnected && sheetId === id) draw(points); })
     .catch(() => { if (slot.isConnected) slot.appendChild(make("p", "spark-empty", "Historique indisponible.")); });
   return slot;
 }
 
+// Les vérifications demandées depuis une fiche (`nextCheck` de tiles.js) : la cause reste à l'écran pendant l'essai,
+// puis la fiche dit ce qu'il a donné. Oubliées quand la fiche se ferme.
+const checks = new Map();
+/** Au-delà, on ne laisse plus « Vérification… » sans fin : le Mac, lui, continue d'essayer. */
+const CHECK_LIMIT_MS = 30_000;
+
+function noteCheck(id, status) {
+  if (checks.has(id)) checks.set(id, nextCheck(checks.get(id), status));
+}
+
 /** « Vérifier maintenant » : demande au serveur de rejoindre l'appareil tout de suite. */
-async function recheck(dev, button) {
-  button.disabled = true;
-  button.textContent = "Vérification…";
+async function recheck(dev) {
+  const mine = { phase: "asked", at: Date.now() };
+  checks.set(dev.id, mine);
+  renderSheet(false);
+  setTimeout(() => {
+    const c = checks.get(dev.id);
+    if (!checkRunning(c) || c.at !== mine.at) return;
+    checks.set(dev.id, { phase: "slow", at: Date.now() });
+    if (sheetId === dev.id) renderSheet(false);
+  }, CHECK_LIMIT_MS);
   try {
     await api.request("POST", `/api/devices/${dev.id}/retry`);
+    if (checks.get(dev.id) === mine) checks.set(dev.id, { ...mine, phase: "trying" }); // le prochain état annoncé est le résultat
   } catch (error) {
+    checks.delete(dev.id);
     if (error.code !== "unauthorized") toast(reasonOf(error, "Vérification non lancée."), { error: true });
+    if (sheetId === dev.id) renderSheet(false);
   }
-  setTimeout(() => {
-    if (!button.isConnected) return;
-    button.disabled = Boolean(state.lostAt);
-    button.textContent = "Vérifier maintenant";
-  }, 8000);
 }
 
 /** La fiche d'un appareil, en feuille à la hauteur de son contenu (maquettes Mob-Fiche-*). Elle n'est refaite
@@ -2186,7 +2300,7 @@ function renderSheet(rebuild) {
   const dev = state.devices.get(sheetId);
   if (!dev) { closeSheet(); return; }
   const via = dev.info.bridge && state.devices.get(dev.info.bridge.node_id);
-  const m = sheetModel(dev, { room: groupTitle(dev.id), expect: liveExpect(dev.id), bridge: via?.info.name ?? null, whole: wholeOutage(state.devices) });
+  const m = sheetModel(dev, { room: groupTitle(dev.id), expect: liveExpect(dev.id), bridge: via?.info.name ?? null, whole: wholeOutage(state.devices), check: checks.get(dev.id) ?? null });
   const lost = Boolean(state.lostAt);
   const body = $("#sheet-body");
   $("#sheet-title").textContent = dev.info.name;
@@ -2218,12 +2332,18 @@ function renderSheet(rebuild) {
 
   // Un appareil qui ne répond plus : la cause probable, puis l'action (bouton principal collé aux bords).
   if (m.cause) frag.appendChild(make("p", "sheet-cause", m.cause));
+  if (m.verdict) {
+    const verdict = make("p", "sheet-verdict", m.verdict);
+    verdict.setAttribute("role", "status");
+    frag.appendChild(verdict);
+  }
   if (m.button) {
     const b = make("button", "primary sheet-primary", m.button.label);
     b.type = "button";
     b.disabled = lost;
+    if (m.button.busy) b.setAttribute("aria-disabled", "true"); // pas `disabled` : le focus resterait perdu après l'essai
     b.dataset.focus = "recheck";
-    b.addEventListener("click", () => recheck(dev, b));
+    b.addEventListener("click", () => { if (!m.button.busy) recheck(dev); });
     frag.appendChild(b);
     if (lost) frag.appendChild(make("p", "why", "Modifiable quand la maison répond."));
   }
@@ -2295,7 +2415,7 @@ function groupTitle(id) {
 // page ne repeint jamais la page d'à côté.
 // ---------------------------------------------------------------------------
 const settingsUi = { open: false, page: "root", rows: null };
-const PAGE_TITLES = { notifications: "Notifications", widgets: "Raccourcis et widget", extensions: "Extensions", faces: "Visages", account: "Compte" };
+const PAGE_TITLES = { notifications: "Notifications", rules: "Automatismes", widgets: "Raccourcis et widget", extensions: "Extensions", faces: "Visages", account: "Compte" };
 
 /** Une rangée de liste groupée (44 pt) : le texte, la valeur à droite, le chevron. Un `<button>` : elle
  *  ouvre une page ou agit. */
@@ -2369,6 +2489,7 @@ function renderSettings() {
   else if (page === "extensions") renderExtensions();
   else if (page === "account") renderAccount();
   else if (page === "faces") renderFaces();
+  else if (page === "rules") renderRules();
   else renderSettingsRoot();
 }
 
@@ -2415,6 +2536,7 @@ function renderSettingsRoot() {
   const first = make("div", "list");
   const add = (list, key, label, onClick) => { rows[key] = listRow({ id: `row-${key}`, label, onClick }); list.appendChild(rows[key]); };
   add(first, "notifications", "Notifications", () => goPage("notifications"));
+  add(first, "rules", "Automatismes", () => goPage("rules"));
   add(first, "phone", "Mon téléphone", () => { closeSheet(); loadPhones().then(() => openPhonePick(false)); });
   add(first, "widgets", "Raccourcis et widget", () => goPage("widgets"));
   add(first, "extensions", "Extensions", () => goPage("extensions"));
@@ -2440,6 +2562,8 @@ function refreshSettingsRoot() {
     version.hidden = !state.serverVersion;
   }
   set("notifications", push.notificationsValue(pushUi.status, Boolean(pushUi.mine)));
+  rows.rules.hidden = state.rules === null; // démarrage à froid : rien à dire encore
+  set("rules", rulesValue(state.rules));
   rows.phone.hidden = !state.phones?.linked; // sans box reliée, il n'y a rien à choisir
   set("phone", presence.phoneValue(state.phones));
   set("widgets", widgetsValue(state.tokens));
@@ -2448,6 +2572,36 @@ function refreshSettingsRoot() {
   set("faces", faces.statusValue(facesUi.status));
   rows.account.querySelector(".row-text").textContent = api.account() || "Compte";
   set("account", countValue(connUi.list));
+}
+
+// ---- Automatismes, en lecture seule (rules.js) --------------------------------------------------------
+/** Ce que fait chaque automatisme, sa dernière exécution connue et ce qui l'empêche de tourner en ce moment. Rien ne se
+ *  modifie ici : le serveur ne sait que remplacer toute la liste d'un coup, une pause depuis un téléphone pourrait donc
+ *  effacer une modification faite en même temps sur le Mac. */
+function renderRules() {
+  const body = $("#sheet-body");
+  const house = { devices: state.devices, cameras: state.cameras, mode: state.mode };
+  const rows = (state.rules ?? []).map((r) => ruleRow(r, state.ruleRuns, house));
+  const sig = JSON.stringify([rows, state.rules === null]);
+  if (body.dataset.id === "rules" && body._sig === sig) return;
+  body.dataset.id = "rules";
+  body._sig = sig;
+  const stack = make("div", "stack");
+  if (!rows.length) stack.appendChild(make("p", "group-note", state.rules === null ? "Chargement…" : "Aucun automatisme. Ils se créent dans l'app de bureau."));
+  else {
+    const ul = make("ul", "list rules");
+    for (const r of rows) {
+      const li = make("li", "row rule");
+      const text = make("span", "row-text");
+      text.append(make("strong", "rule-name", r.name), make("span", "row-sub", r.sentence), make("span", `row-sub ${r.lastTone}`.trim(), `${r.last}.`));
+      if (r.broken.length) text.appendChild(make("span", "row-sub warn", `À vérifier : ${r.broken.join(", ")}.`));
+      if (r.waiting.length) text.appendChild(make("span", "row-sub", `En ce moment : ${r.waiting.join(", ")}.`));
+      li.append(text, make("span", "row-value", r.active ? "Actif" : "Inactif"));
+      ul.appendChild(li);
+    }
+    stack.append(ul, make("p", "group-note", "Pour les modifier ou les couper : l'app de bureau. Le serveur ne garde que les exécutions depuis son démarrage ; il ne note pas les fois où une condition a empêché un automatisme de partir."));
+  }
+  body.replaceChildren(stack);
 }
 
 async function confirmLogout() {
@@ -2549,7 +2703,8 @@ async function pushAction(work) {
 /** Réglages › Notifications : « Autoriser » est l'abonnement de CET appareil ; quatre cases (cinq avec
  *  les automatismes) disent pour quoi ; « Envoyer un essai ». L'interrupteur du serveur (il coupe tout,
  *  pour tous les appareils) et la liste des appareils abonnés restent en dessous. */
-function renderPush() {
+const renderPush = () => keepPlace($("#sheet-body"), drawPush);
+function drawPush() {
   const body = $("#sheet-body");
   body.dataset.id = "notifications";
   const stack = make("div", "stack");
@@ -2721,7 +2876,8 @@ async function cutConnection(c) {
   await loadConnections();
 }
 
-function renderAccount() {
+const renderAccount = () => keepPlace($("#sheet-body"), drawAccount);
+function drawAccount() {
   const body = $("#sheet-body");
   body.dataset.id = "account";
   const stack = make("div", "stack");
@@ -2771,7 +2927,7 @@ let faceNames = {};
 let facesTimer = null;
 
 /** Relit l'état et les groupes ; un serveur sans visages (404) cache la rangée. */
-async function loadFaces() {
+async function loadFaces({ quiet = false } = {}) {
   if (!api.hasToken()) return;
   try {
     const [status, groups] = await Promise.all([faces.loadStatus(), faces.loadGroups()]);
@@ -2783,12 +2939,14 @@ async function loadFaces() {
     facesUi.error = reasonOf(error, "Visages indisponibles pour l'instant.");
   }
   facesUi.loaded = true;
-  renderFacesEverywhere();
+  renderFacesEverywhere({ quiet });
 }
 
-/** Tout ce qui montre des visages se redessine (page ouverte, événements, fiche d'événement, Compte). */
-function renderFacesEverywhere() {
-  if (facesUi.open) renderFaces();
+/** Tout ce qui montre des visages se redessine (page ouverte, événements, fiche d'événement, Compte). `quiet` : une
+ *  caméra a vu quelqu'un, personne n'a rien demandé ici. La page Visages attend alors la fin du formulaire de contact
+ *  (refaire le champ fermerait le clavier du téléphone au milieu d'un nom) ; « Ajouter » et « Annuler » la refont. */
+function renderFacesEverywhere({ quiet = false } = {}) {
+  if (facesUi.open && !(quiet && facesUi.adding)) renderFaces();
   if (connUi.open) renderAccount();
   if (tab === "cameras" && camPage === "events") renderEvents();
   if (eventSheet) renderEventFaces();
@@ -2798,7 +2956,7 @@ function renderFacesEverywhere() {
 /** `faces_changed` : plusieurs d'un coup (un passage, puis ses corrections) ne font qu'une lecture. */
 function reloadFacesSoon() {
   clearTimeout(facesTimer);
-  facesTimer = setTimeout(loadFaces, 300);
+  facesTimer = setTimeout(() => loadFaces({ quiet: true }), 300);
 }
 
 async function faceAction(work) {
@@ -2853,7 +3011,8 @@ function accountMenu(pick, { label = "C'est…" } = {}) {
   return menu;
 }
 
-function renderFaces() {
+const renderFaces = () => keepPlace($("#sheet-body"), drawFaces);
+function drawFaces() {
   const body = $("#sheet-body");
   body.dataset.id = "faces";
   const stack = make("div", "stack");
@@ -3680,15 +3839,15 @@ function renderModeSheet() {
     pic.innerHTML = modeIcon(m.id);
     const text = make("span", "row-text");
     text.appendChild(make("span", "", m.label));
-    // L'effet sur les caméras, sous le mode choisi seulement (phrase jumelle de `HomeMode::effect`, mode.js).
-    if (active) text.appendChild(make("span", "mode-effect", effect(m.id)));
+    // Sous chaque mode, avant de le choisir : quand il sert, puis son effet sur les caméras (jumelle de `HomeMode::effect`).
+    text.append(make("span", "mode-effect", whenToUse(m.id)), make("span", "mode-effect", effect(m.id)));
     row.append(pic, text);
     if (modeUi.pending === m.id) { const spin = make("span", "spin"); spin.setAttribute("aria-hidden", "true"); row.appendChild(spin); }
     else if (active) row.appendChild(icon("check", "ico check"));
     row.addEventListener("click", () => chooseMode(m.id));
     list.appendChild(row);
   }
-  stack.appendChild(list);
+  stack.append(list, make("p", "group-note", CAMERA_WORDS_NOTE));
   body.replaceChildren(stack);
 }
 
@@ -3817,6 +3976,8 @@ function render() {
   patchAlert();
   patchRequests();
   if (modeUi.open && !modeUi.pending) renderModeSheet();
+  if (settingsUi.open && settingsUi.page === "rules") renderRules();
+  if (camSheet.id) renderCameraSheet();
   if (!state.loaded) { renderUnloaded(); return; }
   view.removeAttribute("aria-busy");
   view.removeAttribute("aria-label");
@@ -4057,6 +4218,8 @@ document.addEventListener("keydown", (e) => {
 // Maison : toucher une rangée ou une pastille de capteur ouvre la fiche ; les contrôles à droite (interrupteur,
 // flèche du volet) commandent, chacun par son propre écouteur (voir `rowElement`). Plus d'appui long.
 view.addEventListener("click", (e) => {
+  const trouble = e.target.closest("[data-trouble]");
+  if (trouble && !fullCam) { openCameraSheet(trouble.dataset.trouble); return; }
   const cam = e.target.closest(".cam");
   if (cam) {
     if (fullCam) { if (e.target.closest(".cam-fs")) exitFull(); } else if (cam.classList.contains("ok")) enterFull(cam.dataset.camera);
@@ -4127,3 +4290,4 @@ if ("serviceWorker" in navigator) {
 mountIcons(); // les pictogrammes de l'écran de connexion (l'erreur, l'information)
 if (api.hasToken()) start();
 else showLogin();
+$("#boot")?.remove(); // l'app s'est lancée : le message de secours de index.html n'a plus lieu d'être

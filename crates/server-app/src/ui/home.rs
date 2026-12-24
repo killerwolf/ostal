@@ -245,14 +245,7 @@ impl App {
                 ui.add_space(4.0);
                 widgets::hint(
                     ui,
-                    &format!(
-                        "{} {}",
-                        super::pages::mode_hint(current),
-                        current
-                            .effect()
-                            .replace("éteintes", "arrêtées")
-                            .replace("en diffusion", "en direct")
-                    ),
+                    &format!("{} {}", super::pages::mode_hint(current), current.effect()),
                 );
             });
             if let Some(mode) = chosen {

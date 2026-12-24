@@ -356,7 +356,7 @@ const TRIGGER_KINDS: [&str; 7] = [
     "Une porte / fenêtre change",
     "Une mesure franchit un seuil",
     "Une prise / lampe change",
-    "Un appareil reste injoignable",
+    "Un appareil ne répond plus",
     "À une heure donnée",
     "Le mode de la maison change",
     "Une caméra détecte quelqu'un ou quelque chose",
@@ -474,7 +474,11 @@ fn summary_with(rule: &Rule, devices: &BTreeMap<u64, Device>, cameras: &[(u64, S
             if *on { "s'allume" } else { "s'éteint" }
         ),
         Trigger::Unreachable { node_id, for_s } => {
-            format!("{} injoignable {} min", name(*node_id), for_s / 60)
+            format!(
+                "{} ne répond plus depuis {} min",
+                name(*node_id),
+                for_s / 60
+            )
         }
         Trigger::Time { hour, minute, .. } => format!("à {hour:02}:{minute:02}"),
         Trigger::Mode { to } => format!("le mode devient {}", to.label()),

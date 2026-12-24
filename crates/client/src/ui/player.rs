@@ -285,7 +285,7 @@ fn notice(state: &StreamState, status: &CameraStatus) -> Option<Notice> {
         StreamState::Waiting => match status {
             CameraStatus::Unreachable { problem, since, .. } => Some(Notice {
                 text: format!(
-                    "Caméra injoignable : {}. {}Nouvelle tentative automatique…",
+                    "La caméra ne répond plus : {}. {}Nouvelle tentative automatique…",
                     problem_text(*problem),
                     since.map_or_else(String::new, |s| format!("{}. ", offline_since_now(s)))
                 ),
@@ -443,12 +443,12 @@ mod tests {
             detail: None,
             since: Some(1_700_000_000),
         };
-        assert!(text(StreamState::Waiting, &down).contains("Injoignable depuis"));
+        assert!(text(StreamState::Waiting, &down).contains("Ne répond plus depuis"));
         assert!(text(
             StreamState::Waiting,
             &unreachable(CameraProblem::Unreachable)
         )
-        .starts_with("Caméra injoignable"));
+        .starts_with("La caméra ne répond plus"));
         let interrupted = text(
             StreamState::CameraRetrying {
                 problem: CameraProblem::Unreachable,

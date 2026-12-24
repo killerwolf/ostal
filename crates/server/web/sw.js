@@ -4,7 +4,7 @@
 const CACHE = "ostal-shell-v35";
 const SHELL = [
   "./", "index.html", "app.css", "tokens.css", "logotype-clair.svg", "logotype-sombre.svg", "app.js", "api.js", "tiles.js", "icons.js",
-  "charts.js", "temps.js", "cameras.js", "events.js", "plan.js", "mode.js", "push.js", "widgets.js", "connections.js", "presence.js", "extensions.js", "energie.js", "agents.js", "affichage.js", "faces.js", "manifest.webmanifest", "icon-192.png", "icon-512.png", "apple-touch-icon.png", "favicon.png",
+  "charts.js", "temps.js", "cameras.js", "events.js", "plan.js", "mode.js", "push.js", "widgets.js", "connections.js", "presence.js", "extensions.js", "energie.js", "agents.js", "affichage.js", "faces.js", "rules.js", "manifest.webmanifest", "icon-192.png", "icon-512.png", "apple-touch-icon.png", "favicon.png",
 ];
 
 /** L'empreinte de l'app, posée par le serveur à la place de « source » (net/webapp.rs) : un fichier changé, et le

@@ -1,9 +1,10 @@
 // Ce qu'on affiche pour un appareil : les mêmes règles que le client de bureau
 // (crates/client/src/ui/devices.rs) : une valeur par appareil, « Ne répond plus » et « pile faible »
 // seulement quand c'est anormal, « Ouverte » / « Fermée » au féminin (porte, fenêtre).
-// Lexique de l'app web (refonte mobile) : jamais « injoignable » dans une tuile ni une fiche ; seule la
-// phrase d'état de `statusSummary` (jumelle de `protocol::status`) garde ce mot, comme le Mac.
+// Lexique (règle R3) : « ne répond plus », jamais « injoignable », y compris dans la phrase d'état de `statusSummary`
+// (jumelle de `protocol::status`).
 import { ICONS, shutterIcon } from "./icons.js";
+import { whenText } from "./events.js";
 
 export const NO_VALUE = "—";
 export const NOT_RESPONDING = "Ne répond plus";
@@ -73,7 +74,7 @@ const coverIsMoving = (d, expect) =>
 function coverValue(d, expectedMotion) {
   if (isAssumedCover(d)) {
     const p = position(d);
-    return p == null ? "Inconnu" : p > 0 ? "Ouvert" : "Fermé";
+    return p == null ? UNKNOWN_POSITION : p > 0 ? "Ouvert" : "Fermé";
   }
   const motion = expectedMotion ?? d.cover_motion;
   const arrow = motion === "opening" ? " ▲" : motion === "closing" ? " ▼" : "";
@@ -83,9 +84,13 @@ function coverValue(d, expectedMotion) {
   else if (p != null && p >= 100) base = "Ouvert";
   else if (p != null) base = `${Math.round(p)} %`;
   else if (d.info.caps.cover_position) base = NO_VALUE;
-  else base = arrow ? "" : "▲ ▼";
-  return `${base}${arrow}`.trim();
+  else return motion === "opening" ? "S'ouvre" : motion === "closing" ? "Se ferme" : UNKNOWN_POSITION;
+  return `${base}${arrow}`;
 }
+
+/** Un volet qui n'a jamais dit où il est : on ne devine pas s'il faut l'ouvrir ou le fermer, on propose les deux. */
+const UNKNOWN_POSITION = "Position inconnue";
+const coverUnknown = (d, expect) => position(d) == null && !coverIsMoving(d, expect);
 
 /**
  * La tuile d'un appareil. `expect` : une commande qui vient de partir (retour visuel immédiat).
@@ -255,17 +260,17 @@ export const formatTemperature = oneDecimal;
 // textes, mot pour mot, essayés par tiles.test.mjs avec les mêmes cas.
 // ---------------------------------------------------------------------------
 
-/** Le nom est entre guillemets français : « « Lampe d'Adam » est injoignable. »,
- *  « « A » et « B » sont injoignables. », « « A », « B » et 1 autre sont injoignables. » ; pour des
- *  caméras, « La caméra « X » est injoignable. » et « Les caméras … ». */
+/** Le nom est entre guillemets français : « « Lampe d'Adam » ne répond plus. »,
+ *  « « A » et « B » ne répondent plus. », « « A », « B » et 1 autre ne répondent plus. » ; pour des
+ *  caméras, « La caméra « X » ne répond plus. » et « Les caméras … ». */
 export function unreachablePhrase(names, cameras = false) {
   const one = cameras ? "La caméra " : "";
   const many = cameras ? "Les caméras " : "";
   if (names.length === 0) return "";
-  if (names.length === 1) return `${one}« ${names[0]} » est injoignable.`;
-  if (names.length === 2) return `${many}« ${names[0]} » et « ${names[1]} » sont injoignables.`;
+  if (names.length === 1) return `${one}« ${names[0]} » ne répond plus.`;
+  if (names.length === 2) return `${many}« ${names[0]} » et « ${names[1]} » ne répondent plus.`;
   const others = names.length - 2;
-  return `${many}« ${names[0]} », « ${names[1]} » et ${others} ${others > 1 ? "autres" : "autre"} sont injoignables.`;
+  return `${many}« ${names[0]} », « ${names[1]} » et ${others} ${others > 1 ? "autres" : "autre"} ne répondent plus.`;
 }
 
 /** Le seuil d'une panne d'ensemble (jumelle de `protocol::status::dropped_together`) : au moins 3
@@ -288,11 +293,11 @@ export function headline(n) {
   return `${n} choses à regarder`;
 }
 
-/** « 10 appareils, tous joignables. » (le détail quand tout va bien). */
+/** « 10 appareils, tous répondent. » (le détail quand tout va bien). */
 export function allReachable(devices) {
   if (devices === 0) return "Aucun appareil.";
-  if (devices === 1) return "1 appareil, joignable.";
-  return `${devices} appareils, tous joignables.`;
+  if (devices === 1) return "1 appareil, il répond.";
+  return `${devices} appareils, tous répondent.`;
 }
 
 /**
@@ -367,11 +372,39 @@ export function clockText(ms) {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
-/** « depuis 18:02 » : depuis quand un appareil est injoignable (d'après `last_seen`, en secondes) ;
- *  `null` quand le serveur ne sait pas (jamais répondu) : on ne dit rien plutôt qu'une heure fausse. */
-export function unreachableSince(d) {
-  return d.last_seen ? `depuis ${clockText(d.last_seen * 1000)}` : null;
+/** « depuis 18:02 » (aujourd'hui), « depuis hier 18:02 », « depuis le 3 nov. 22:40 » : `at` en secondes. `null`
+ *  quand le serveur ne sait pas (jamais répondu) : on ne dit rien plutôt qu'une heure fausse. */
+export function sinceWhen(at, now = Date.now()) {
+  if (!at) return null;
+  const text = whenText(at, now);
+  if (text.startsWith("aujourd'hui ")) return `depuis ${text.slice(12)}`;
+  return text.startsWith("hier ") ? `depuis ${text}` : `depuis le ${text}`;
 }
+
+/** Depuis quand un appareil ne répond plus, d'après sa dernière communication. */
+export const unreachableSince = (d, now = Date.now()) => sinceWhen(d.last_seen, now);
+
+/**
+ * « Vérifier maintenant » : où en est la vérification demandée. `check` : { phase, at } ou null ; `state` : l'état que
+ * le serveur vient d'annoncer. « asked » : demandée ; « trying » : le serveur a dit oui, et le premier « unreachable » qui
+ * suit est le résultat. Le serveur n'annonce jamais le début d'un essai pour un appareil déjà muet (hub/mod.rs,
+ * `a_retry_does_not_hide_an_outage`) : « connecting » n'apprend rien. « slow » : pas de résultat à temps.
+ */
+export function nextCheck(check, state, now = Date.now()) {
+  if (!check || check.phase === "failed" || check.phase === "back") return check;
+  if (state === "online") return { phase: "back", at: now };
+  if (state !== "unreachable" || check.phase === "asked") return check;
+  return { phase: "failed", at: now };
+}
+
+/** Ce que la fiche dit de la vérification ; `null` tant qu'elle court (le bouton dit « Vérification… »). */
+export function checkVerdict(check) {
+  if (check?.phase === "failed") return `Vérifié à ${clockText(check.at)} : ne répond toujours pas.`;
+  if (check?.phase === "back") return `Vérifié à ${clockText(check.at)} : répond de nouveau.`;
+  if (check?.phase === "slow") return `À ${clockText(check.at)}, toujours pas de réponse. Le Mac continue d'essayer.`;
+  return null;
+}
+export const checkRunning = (check) => check?.phase === "asked" || check?.phase === "trying";
 
 // ---------------------------------------------------------------------------
 // Maison (refonte mobile) : le modèle d'une tuile de pièce et d'une fiche d'appareil. Des fonctions
@@ -433,10 +466,16 @@ function rowOf(d, expect, room = null) {
     row.value = t.value ?? "";
     const open = t.action === "cover-close";
     const stop = t.action === "cover-stop";
-    row.control = stop
+    if (coverUnknown(d, expect)) {
+      row.value = ""; // deux boutons prennent la place ; la fiche et le lecteur d'écran le disent
+      row.control = {
+        type: "cover", action: "cover-close", icon: "arrowDown", label: `Fermer ${who}`,
+        also: { action: "cover-open", icon: "arrowUp", label: `Ouvrir ${who}` },
+      };
+    } else row.control = stop
       ? { type: "cover", action: "cover-stop", icon: "stopSquare", label: `Arrêter ${who}` }
       : { type: "cover", action: t.action, icon: open ? "arrowDown" : "arrowUp", label: `${open ? "Fermer" : "Ouvrir"} ${who}` };
-    state = row.value.replace(NBSP, " ").toLowerCase();
+    state = (row.value || t.value || "").replace(NBSP, " ").toLowerCase();
   } else if (kind === "thermo") {
     // « Sans pièce » : le thermomètre est une rangée (« 21,8 °C · 46 % », ou « 19,3 °C · Pile faible » en warn).
     const tt = temperature(d);
@@ -459,8 +498,9 @@ function rowOf(d, expect, room = null) {
   return row;
 }
 
-/** Les pastilles de capteur de l'en-tête, dans l'ordre : alertes (pile faible, ne répond plus), portes,
- *  humidité (ou, s'il y a plusieurs thermomètres, un relevé nommé par thermomètre). */
+/** Les lectures de capteur de l'en-tête, dans l'ordre : alertes (pile faible, ne répond plus), portes,
+ *  humidité (ou, s'il y a plusieurs thermomètres, un relevé nommé par thermomètre). `who` : le nom du capteur,
+ *  donné seulement s'il lève un doute ; c'est lui qui se coupe (…) si la place manque, jamais `text`. */
 function pillsOf(sensors, { named }) {
   const alerts = [];
   const doors = [];
@@ -472,7 +512,7 @@ function pillsOf(sensors, { named }) {
     const icon = door ? (symbolOf(d) === "Window" ? "rowWindow" : "rowDoor") : "rowThermo";
     if (isStale(d)) {
       const text = d.status?.state === "connecting" ? "Connexion…" : NOT_RESPONDING;
-      alerts.push({ id: d.id, kind: "stale", icon, text: `${d.info.name} · ${text}`, warn: true, label: `${d.info.name} : ${text.toLowerCase().replace("…", "")}` });
+      alerts.push({ id: d.id, kind: "stale", icon, who: sensors.length > 1 ? d.info.name : "", text, warn: true, label: `${d.info.name} : ${text.toLowerCase().replace("…", "")}` });
       continue;
     }
     if (batteryLow(d)) alerts.push({ id: d.id, kind: "battery", icon: "rowBattery", text: "Pile faible", warn: true, label: `${d.info.name}, pile faible` });
@@ -481,7 +521,7 @@ function pillsOf(sensors, { named }) {
       if (open == null) continue;
       const word = openLabel(open);
       doors.push({
-        id: d.id, kind: "door", icon: open ? "rowDoorOpen" : icon, text: doorCount > 1 ? `${d.info.name} · ${word}` : word, warn: open,
+        id: d.id, kind: "door", icon: open ? "rowDoorOpen" : icon, who: doorCount > 1 ? d.info.name : "", text: word, warn: open,
         label: `${d.info.name}, ${word.toLowerCase()}`,
       });
       continue;
@@ -490,7 +530,7 @@ function pillsOf(sensors, { named }) {
     const h = metric(d, "humidity");
     if (named || thermoCount > 1) {
       const bits = [t == null ? null : temperatureText(t), h ? percentText(h.value) : null].filter(Boolean);
-      if (bits.length) reads.push({ id: d.id, kind: "thermo", icon: "rowThermo", text: `${d.info.name} : ${bits.join(" · ")}`, warn: false, label: `${d.info.name}, ${bits.join(", ").replace(NBSP, " ")}` });
+      if (bits.length) reads.push({ id: d.id, kind: "thermo", icon: "rowThermo", who: d.info.name, text: bits.join(" · "), warn: false, label: `${d.info.name}, ${bits.join(", ").replace(NBSP, " ")}` });
     } else if (h && !batteryLow(d)) {
       // Pile faible : le mot remplace l'humidité dans l'en-tête (elle reste dans la fiche), comme sur la maquette.
       reads.push({ id: d.id, kind: "humidity", icon: "rowHumidity", text: percentText(h.value), warn: false, label: `${d.info.name}, humidité ${Math.round(h.value)} pour cent` });
@@ -566,10 +606,10 @@ function coverNote(d) {
 /**
  * Le modèle d'une fiche d'appareil. `ctx` : { room, expect, bridge (nom du pont), whole (panne d'ensemble) }.
  * `head` : la grande valeur (34/700) ; `switch` : l'interrupteur à droite ; `pill` : « Pile faible » ;
- * `button` : l'action d'un appareil muet ; `buttons` : les boutons d'un volet ; `card` : la rangée à
+ * `check` (de `nextCheck`) : la vérification demandée ; `verdict` : son résultat ; `button` : l'action d'un appareil muet ; `buttons` : les boutons d'un volet ; `card` : la rangée à
  * interrupteur d'une prise ; `chart` : la courbe 24 h d'un thermomètre ; `link` : « Voir toutes les températures ».
  */
-export function sheetModel(d, { room = null, expect = null, bridge = null, whole = false } = {}) {
+export function sheetModel(d, { room = null, expect = null, bridge = null, whole = false, check = null, now = Date.now() } = {}) {
   const kind = kindOf(d);
   const stale = isStale(d);
   const t = tileOf(d, expect);
@@ -578,16 +618,16 @@ export function sheetModel(d, { room = null, expect = null, bridge = null, whole
     id: d.id, name: d.info.name, kind, stale,
     head: { text: "", warn: false, lit: false, icon: null },
     sub: "", cause: null, switch: null, pill: null, buttons: null, card: null, chart: false, link: false, note: null, button: null,
-    bridge, tech: techRows(d, room),
+    bridge, tech: techRows(d, room), verdict: checkVerdict(check),
   };
   const sub = (...parts) => parts.filter(Boolean).join(" · ");
   if (stale) {
     const connecting = d.status?.state === "connecting";
     m.head = { text: connecting ? "Connexion…" : NOT_RESPONDING, warn: !connecting, lit: false, icon: connecting ? null : "alert" };
-    m.sub = sub(room, connecting ? null : unreachableSince(d));
+    m.sub = sub(room, connecting ? null : unreachableSince(d, now));
     if (!connecting) {
       m.cause = whole ? NETWORK_CAUSE : (CAUSES[kind] ?? CAUSES.info);
-      m.button = { label: "Vérifier maintenant" };
+      m.button = checkRunning(check) ? { label: "Vérification…", busy: true } : { label: "Vérifier maintenant", busy: false };
     }
     return m;
   }

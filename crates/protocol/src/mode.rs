@@ -52,16 +52,16 @@ impl HomeMode {
         }
     }
 
-    /// Ce que le mode fait des caméras, en une ligne (« Caméras intérieures éteintes, extérieures
-    /// en diffusion. »). Calculée à partir de `CameraModes::for_placement` : elle ne peut pas
+    /// Ce que le mode fait des caméras, en une ligne (« Caméras intérieures arrêtées, extérieures
+    /// en direct. »), avec les mots du lexique : En direct, Surveillance, Arrêtée. Calculée à partir de `CameraModes::for_placement` : elle ne peut pas
     /// contredire le comportement réel. C'est la ligne par défaut : une caméra dont les réglages
     /// ont été changés à la main s'écarte de cette phrase.
     pub fn effect(self) -> String {
         let indoor = CameraModes::for_placement(CameraPlacement::Interieure).get(self);
         let outdoor = CameraModes::for_placement(CameraPlacement::Exterieure).get(self);
         let state = |b: CameraBehavior| match b {
-            CameraBehavior::Eteinte => "éteintes",
-            CameraBehavior::Diffusion => "en diffusion",
+            CameraBehavior::Eteinte => "arrêtées",
+            CameraBehavior::Diffusion => "en direct",
             CameraBehavior::Surveillance => "en surveillance",
         };
         if indoor == outdoor {
@@ -209,7 +209,7 @@ mod tests {
     fn effect_says_what_the_cameras_do() {
         assert_eq!(
             HomeMode::Present.effect(),
-            "Caméras intérieures éteintes, extérieures en diffusion."
+            "Caméras intérieures arrêtées, extérieures en direct."
         );
         assert_eq!(
             HomeMode::Absent.effect(),
@@ -217,7 +217,7 @@ mod tests {
         );
         assert_eq!(
             HomeMode::Nuit.effect(),
-            "Caméras intérieures éteintes, extérieures en surveillance."
+            "Caméras intérieures arrêtées, extérieures en surveillance."
         );
         assert_eq!(
             HomeMode::Vacances.effect(),

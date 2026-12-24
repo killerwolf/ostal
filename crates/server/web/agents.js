@@ -60,11 +60,11 @@ export function requestCards(response, now = Date.now() / 1000) {
 /** Le titre de la carte : « Claude Code demande ». */
 export const titleOf = (card) => `${card.agent} demande`;
 
-/** « Elle ferait partir 2 automatisations : A, B. » (rien quand il n'y en a pas). `count` : leur vrai nombre. */
+/** « Elle ferait partir 2 automatismes : A, B. » (rien quand il n'y en a pas). `count` : leur vrai nombre. */
 export function rulesText(rules, count = rules.length) {
   if (!rules.length) return "";
   const names = rules.map((n) => `« ${n} »`).join(", ") + (count > rules.length ? ` et ${others(count - rules.length)}` : "");
-  return count === 1 ? `Elle ferait partir l'automatisation ${names}.` : `Elle ferait partir ${count} automatisations : ${names}.`;
+  return count === 1 ? `Elle ferait partir l'automatisme ${names}.` : `Elle ferait partir ${count} automatismes : ${names}.`;
 }
 
 /** Ce que dit l'app quand « Autoriser » ou « Refuser » échoue. */

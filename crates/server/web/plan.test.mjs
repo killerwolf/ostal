@@ -1,7 +1,7 @@
 // Essai à la main (non embarqué dans le serveur) : node crates/server/web/plan.test.mjs
 // La géométrie de la page Plan : ajustement, bornes de zoom, pincement, étage à montrer d'abord.
 import assert from "node:assert/strict";
-import { PAD, abnormalText, boundsOf, clampView, firstFilledFloor, fitView, initialView, limitsFor, overlaps, pinchView, planIsEmpty, shutterState, spreadPoints, zoomAt } from "./plan.js";
+import { PAD, abnormalText, boundsOf, clampView, firstFilledFloor, fitView, initialView, limitsFor, overlaps, pinchView, planIsEmpty, shutterState, spreadPoints, zoomAt, longerNames } from "./plan.js";
 
 const floor = {
   id: 1,
@@ -154,3 +154,12 @@ for (const [w, h, plan] of [[375, 640, floor], [393, 600, floor], [393, 500, { r
 }
 
 console.log("plan.test.mjs : ok");
+
+// Un nom coupé s'allonge s'il a la place : le nom entier d'abord, puis de plus en plus court.
+{
+  assert.deepEqual(longerNames("Volet"), []);
+  assert.deepEqual(longerNames("Volet du séjour"), ["Volet du séjour"], "15 caractères : entier ou à 14, rien entre");
+  const long = longerNames("Détecteur de la porte d'entrée");
+  assert.equal(long[0], "Détecteur de la porte d'entrée");
+  assert.ok(long.length > 2 && long.every((t, i) => i === 0 || (t.endsWith("…") && t.length < long[i - 1].length)));
+}

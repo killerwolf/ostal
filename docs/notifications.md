@@ -172,7 +172,7 @@ Dans `serveur/` (dossier 0700, fichiers 0600), **jamais exportés** dans une sau
 - Une coupure d'Internet plus longue que la durée de vie d'un message, ou un redémarrage du serveur
   pendant la coupure, le fait perdre ([détails](#internet-coupé-ou-service-saturé)).
 - Les seuils (15 % de pile, 10 minutes d'absence) ne se règlent pas : pour d'autres valeurs, faites
-  une règle (« Quand la pile passe sous… », « Quand l'appareil reste injoignable N minutes ») avec
+  une règle (« Quand la pile passe sous… », « Quand l'appareil ne répond plus depuis N minutes ») avec
   « Notifier ».
 - Le client de bureau (macOS) ne reçoit pas ces notifications : il affiche celles des règles quand il
   est ouvert, comme avant.

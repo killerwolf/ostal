@@ -61,6 +61,12 @@ html { font-size: 17px; -webkit-text-size-adjust: 100%; }
   html { font: -apple-system-body; }
 }
 html.noscroll, html.noscroll body { overflow: hidden; }
+/* Le message d'attente d'index.html : caché, puis montré après 8 s si app.js ne l'a pas enlevé (pas un mouvement : il
+   vaut aussi avec « Réduire les animations »). */
+#boot { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 16px; text-align: center; visibility: hidden; animation: boot-shown 0s 8s forwards; }
+#boot p { margin: 0; }
+#boot a { min-height: var(--web-control-h); display: inline-flex; align-items: center; padding: 0 16px; font-weight: var(--font-weight-strong); }
+@keyframes boot-shown { to { visibility: visible; } }
 body {
   margin: 0;
   background: var(--color-bg);
@@ -226,7 +232,7 @@ button.primary:disabled { background: var(--color-accent); border-color: var(--c
 .list { display: flex; flex-direction: column; background: var(--color-surface); }
 .list > * + * { border-top: var(--web-line) solid var(--color-line); }
 /* La première rangée fait 44 ; les suivantes 45 (trait haut de 1 + 44) : la rangée garde ses 44 de contenu. */
-.list > * + .row { min-height: calc(45px + (1rem - 17px) * 4 / 3); }
+.list > * + .row { min-height: calc(45px + (1rem - 17px) * 4 / 3); border-top: var(--web-line) solid var(--color-line); }
 .row {
   width: 100%; min-height: calc(var(--web-control-h) + (1rem - 17px) * 4 / 3); display: flex; align-items: center; gap: 8px; padding: 0 16px;
   background-color: transparent; border: 0; border-radius: 0; color: var(--color-text); text-align: left; text-decoration: none;
@@ -235,6 +241,13 @@ button.primary:disabled { background: var(--color-accent); border-color: var(--c
 button.row:active, a.row:active { background-color: var(--color-state-hover); }
 .row .row-text { flex: 1; min-width: 0; padding: 8px 0; display: flex; flex-direction: column; overflow-wrap: anywhere; }
 .row .row-sub { font-size: var(--fs-sub); line-height: var(--lh-sub); color: var(--color-text-secondary); }
+.row .row-sub.warn { color: var(--color-warn); }
+.row .row-sub.error { color: var(--color-error); }
+.list.rules { list-style: none; padding: 0; }
+
+.row.rule { align-items: flex-start; }
+.row.rule .rule-name { font-weight: var(--font-weight-strong); }
+.row.rule .row-value { padding: 11px 0; }
 .row .row-value { flex: none; max-width: 50%; text-align: right; font-size: var(--fs-sub); line-height: var(--lh-sub); color: var(--color-text-secondary); }
 .row .chev { flex: none; width: 16px; height: 16px; color: var(--color-text-faint); }
 .row.danger { color: var(--color-error); }
@@ -273,10 +286,10 @@ button.row:active, a.row:active { background-color: var(--color-state-hover); }
 /* La poignée : un rectangle de 36 × 4 à 4 pt du haut, dans une zone de 16 pt qui sert à tirer la feuille vers le bas. */
 .grab { flex: none; height: 16px; padding-top: 4px; display: flex; justify-content: center; touch-action: none; cursor: grab; }
 .grab span { width: 36px; height: 4px; border-radius: 3px; background: var(--color-text-faint); }
-/* La barre (44 pt, trait bas compris) : « Retour » à gauche (pages de Réglages), le titre au centre, « Fermer » à droite à 16 pt. */
-.sheet-bar { flex: none; min-height: calc(44px + (1rem - 17px) * 4 / 3); display: grid; grid-template-columns: 80px 1fr 80px; align-items: center; border-bottom: var(--web-line) solid var(--color-line); touch-action: none; }
+/* La barre (44 pt, plus son trait bas) : « Retour » à gauche (pages de Réglages), le titre au centre, « OK » à droite à 16 pt. */
+.sheet-bar { flex: none; min-height: calc(45px + (1rem - 17px) * 4 / 3); display: grid; grid-template-columns: 80px 1fr 80px; align-items: center; border-bottom: var(--web-line) solid var(--color-line); touch-action: none; }
 .sheet-bar h2 { grid-column: 2; margin: 0; padding: 0 4px; font-size: var(--fs-body); line-height: var(--lh-body); font-weight: var(--font-weight-strong); text-align: center; }
-#sheet-back, #sheet-close { min-height: calc(43px + (1rem - 17px) * 4 / 3); display: flex; align-items: center; }
+#sheet-back, #sheet-close { min-height: calc(44px + (1rem - 17px) * 4 / 3); display: flex; align-items: center; }
 #sheet-back { grid-column: 1; justify-self: start; width: 80px; gap: 0; padding: 0 0 0 8px; font-weight: var(--font-weight-normal); }
 #sheet-back .ico { width: 22px; height: 22px; }
 #sheet-close { grid-column: 3; justify-self: stretch; justify-content: flex-end; padding: 0 16px 0 0; }
@@ -300,7 +313,7 @@ button.row:active, a.row:active { background-color: var(--color-state-hover); }
 /* La feuille du mode : la présence en une ligne, puis quatre rangées ; elle se ferme au choix. */
 .mode-presence { margin: 0; padding: 8px 16px; background: var(--color-bg); font-size: var(--fs-sub); line-height: var(--lh-sub); color: var(--color-text-secondary); }
 .mode-list .row { gap: 16px; }
-.mode-list .row .row-text { padding: 4px 0; }
+.mode-list .row .row-text { padding: 8px 0; }
 .mode-list .row > .ico:first-child { flex: none; width: 24px; height: 24px; color: var(--color-text-secondary); }
 .mode-list .row[aria-pressed="true"] > .ico:first-child { color: var(--color-accent-text); }
 .mode-list .row .row-text > span:first-child { font-weight: var(--font-weight-normal); }
@@ -345,7 +358,7 @@ button.row:active, a.row:active { background-color: var(--color-state-hover); }
 #login > * { width: 100%; max-width: 420px; }
 .login-logo { margin: 0; text-align: center; line-height: 0; }
 .login-logo img { height: 41px; width: auto; max-width: 100%; }
-#login .notice { margin-top: 16px; }
+#login > .notice { width: calc(100% - 2 * var(--web-inset)); max-width: calc(420px - 2 * var(--web-inset)); margin-top: 16px; }
 #login-form { margin-top: 48px; display: flex; flex-direction: column; gap: 0; }
 #login .notice:not([hidden]) + #login-form { margin-top: 16px; }
 .field { display: flex; flex-direction: column; gap: 4px; padding-top: 8px; min-height: 76px; }
@@ -549,23 +562,27 @@ button.row:active, a.row:active { background-color: var(--color-state-hover); }
 #back-row { flex: 0 0 calc(100% + 12px); height: var(--web-control-h); display: flex; align-items: center; margin-left: -12px; }
 .back-link { height: var(--web-control-h); padding: 0 16px 0 8px; display: inline-flex; align-items: center; gap: 4px; border: 0; border-radius: 0; background: none; color: var(--color-accent-text); font-size: var(--fs-body); }
 .back-link .ico { width: 24px; height: 24px; }
-#topbar.sub #title { flex: 1 0 100%; padding: 5.5px 0; }
+@media (max-width: 1199.98px) { #topbar.sub #title { flex: 1 0 100%; padding: 5.5px 0; } }
 #topbar.sub .mode-chip { display: none; }
 .ev-list { list-style: none; margin: 0; padding: 0; background: var(--color-bg); }
 .ev-list > * + * { border-top: 0; }
-/* Les rangées d'événements font 72 pt trait compris ; le trait va de bord à bord. */
+/* Les rangées d'événements font 72 pt trait compris (plus si le texte est agrandi) ; le trait va de bord à bord. */
 .ev {
-  width: 100%; height: 72px; display: flex; align-items: center; gap: 16px; padding: 0 16px; border: 0; border-top: var(--web-line) solid var(--color-line); border-radius: 0;
+  width: 100%; min-height: 72px; display: flex; align-items: center; gap: 16px; padding: 0 16px; border: 0; border-top: var(--web-line) solid var(--color-line); border-radius: 0;
   background-color: transparent; color: var(--color-text); text-align: left; font: inherit;
 }
 button.ev:active { background-color: var(--color-state-hover); }
 .ev .thumb { position: relative; flex: none; width: 80px; height: 45px; border-radius: 6px; background: var(--color-video-bg); border: 0; color: var(--color-video-text); display: flex; align-items: center; justify-content: center; overflow: hidden; }
 .ev .thumb .ico { width: 18px; height: 18px; }
 .ev canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-.ev-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.ev-text strong { font-weight: var(--font-weight-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ev-when { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-sub); line-height: var(--lh-sub); color: var(--color-text-secondary); }
-.ev-level { display: inline-flex; align-items: center; gap: 4px; vertical-align: top; }
+.ev-text { flex: 1; min-width: 0; padding: 4px 0; display: flex; flex-direction: column; }
+/* Le titre tient sur deux lignes au plus (le lieu est à la fin : sur un petit écran, une ligne le cachait). */
+.ev-text strong { font-weight: var(--font-weight-strong); overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+/* Le niveau d'alerte passe avant la date et ne se coupe jamais : c'est la date qui cède. */
+.ev-meta { display: flex; flex-wrap: wrap; align-items: center; column-gap: 4px; min-width: 0; font-size: var(--fs-sub); line-height: var(--lh-sub); color: var(--color-text-secondary); }
+.ev-when, .ev-now { flex: none; white-space: nowrap; }
+.ev-sep { flex: none; color: var(--color-text-secondary); }
+.ev-level { flex: none; display: inline-flex; align-items: center; gap: 4px; }
 .ev-level .ico { width: 16px; height: 16px; }
 .ev-level.niv-1 { color: var(--color-warn); }
 .ev-level.niv-2 { color: var(--color-error); }
@@ -651,13 +668,16 @@ button.ev:active { background-color: var(--color-state-hover); }
 /* La bande d'en-tête (44 pt) en aplat « surface » ; une lampe allumée : l'aplat « allumée » (surface + 16 % de lueur), sans bord. */
 .room-head { min-height: var(--h-band); display: flex; flex-wrap: wrap; align-items: center; padding: 0; background: var(--color-surface); }
 .room.lit .room-head { background: color-mix(in srgb, var(--color-lueur) calc(var(--tile-on-tint-alpha) * 100%), var(--color-surface)); }
-.room-name { flex: 1 0 auto; max-width: 100%; min-height: var(--h-band); margin: 0; margin-right: 8px; padding: 0 16px; display: flex; align-items: center; overflow-wrap: anywhere; font-size: var(--fs-body); line-height: var(--lh-body); font-weight: var(--font-weight-strong); }
-.room-sensors { display: flex; flex-wrap: wrap; align-items: stretch; justify-content: flex-end; margin-left: auto; }
+.room-name { flex: 1 0 auto; max-width: calc(100% - 16px); min-height: var(--h-band); margin: 0; margin-right: 8px; padding: 4px 0 4px 16px; display: flex; align-items: center; overflow-wrap: anywhere; font-size: var(--fs-body); line-height: var(--lh-body); font-weight: var(--font-weight-strong); }
+.room-sensors { min-width: 0; display: flex; flex-wrap: wrap; align-items: stretch; justify-content: flex-end; margin-left: auto; padding-left: 16px; }
 /* Chaque lecture est nue (icône + texte) et un lien de 44 pt de haut ; le bloc de température est collé au bord droit, sur toute la bande. */
-a.sensor { flex: none; min-width: var(--h-ctl); min-height: var(--h-band); margin-right: 16px; display: inline-flex; align-items: center; gap: 4px; color: var(--color-text); text-decoration: none; font-size: var(--fs-sub); line-height: var(--lh-sub); }
+a.sensor { flex: 0 1 auto; min-width: var(--h-ctl); max-width: calc(100% - 16px); min-height: var(--h-band); margin-right: 16px; display: inline-flex; align-items: center; gap: 4px; color: var(--color-text); text-decoration: none; font-size: var(--fs-sub); line-height: var(--lh-sub); }
 a.sensor .ico { flex: none; width: calc(16px + (1rem - 17px) * 2 / 3); height: calc(16px + (1rem - 17px) * 2 / 3); color: var(--color-text-secondary); }
+/* Le nom d'un capteur se coupe (…) ; ce qu'il dit (« Ne répond plus », « Ouverte », « 46 % ») jamais. */
+.sensor-who { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sensor-sep, .sensor-text { flex: none; white-space: nowrap; }
 a.sensor.warn, a.sensor.warn .ico { color: var(--color-warn); }
-a.sensor.temp { margin-right: 0; padding: 0 16px; font-size: var(--fs-title2); line-height: var(--lh-title2); font-weight: var(--font-weight-strong); }
+a.sensor.temp { flex: none; margin-right: 0; padding: 0 16px; font-size: var(--fs-title2); line-height: var(--lh-title2); font-weight: var(--font-weight-strong); }
 /* Le bloc de température : le palier à 28 %, le texte reste en couleur de texte. */
 a.sensor.temp.t16 { background: color-mix(in srgb, var(--temp-16) calc(var(--temp-fill-alpha) * 100%), transparent); }
 a.sensor.temp.t18 { background: color-mix(in srgb, var(--temp-18) calc(var(--temp-fill-alpha) * 100%), transparent); }
@@ -735,6 +755,7 @@ input:disabled { cursor: default; }
 input:focus-visible + .sw-track { outline: 2px solid var(--color-accent-text); outline-offset: 2px; }
 /* Le bouton du volet : cible de 60 × 44 (8 + 36 × 36 visibles + 16). */
 .cover-btn { flex: none; width: calc(var(--h-face) + 24px); height: var(--h-row); margin: 0; padding: 0 16px 0 8px; border: 0; border-radius: 0; background: transparent; display: flex; align-items: center; justify-content: center; color: var(--color-text); }
+.cover-btn.also { padding-right: 0; width: calc(var(--h-face) + 8px); }
 .cover-face { width: var(--h-face); height: var(--h-face); display: flex; align-items: center; justify-content: center; border-radius: 8px; background: var(--color-surface-alt); border: var(--web-line) solid var(--color-line); }
 .cover-face .ico { width: 20px; height: 20px; }
 .cover-btn:disabled { opacity: 0.45; cursor: default; color: var(--color-text); }
@@ -757,7 +778,8 @@ input:focus-visible + .sw-track { outline: 2px solid var(--color-accent-text); o
 .sheet-pill .ico { width: 16px; height: 16px; }
 #sheet-body .sheet-sub { margin: 0; padding: 0 16px; font-size: var(--fs-sub); line-height: var(--lh-sub); color: var(--color-text-secondary); }
 #sheet-body .sheet-cause { margin: 0; padding: 0 16px 16px; font-size: var(--fs-body); line-height: var(--lh-body); }
-#sheet-body .sheet-primary { margin: 0; }
+#sheet-body .sheet-verdict { padding: 0 16px 16px; font-size: var(--fs-sub); line-height: var(--lh-sub); color: var(--color-text-secondary); }
+button.primary[aria-disabled="true"] { opacity: 0.45; cursor: default; }
 #sheet-body .sheet-note { margin: 0; padding: 8px 16px; background: var(--color-bg); font-size: var(--fs-foot); line-height: var(--lh-foot); color: var(--color-text-secondary); }
 .sheet-band { flex: none; height: 8px; background: var(--color-bg); }
 /* Les boutons d'un volet : trois cases égales pleine largeur, séparées par un trait vertical. */
@@ -784,8 +806,8 @@ dl.tech dd { margin: 0; overflow-wrap: anywhere; }
 .spark-slot { min-height: 140px; }
 .spark { display: block; width: 100%; height: auto; }
 .spark-grid { stroke: var(--color-line); stroke-width: 1; stroke-dasharray: 4 4; }
-.spark-line { fill: none; stroke: var(--color-series-2); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
-.spark-dot { fill: var(--color-series-2); } /* marqueur de fin, rond de 8 */
+.spark-line { fill: none; stroke: var(--series); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+.spark-dot { fill: var(--series); } /* marqueur de fin, rond de 8 ; même couleur que le capteur dans Températures */
 .spark-text { fill: var(--color-text-secondary); font-size: 12px; font-family: var(--font-family); }
 #sheet-body .spark-empty { margin: 0; padding: 48px 16px; text-align: center; font-size: var(--fs-sub); color: var(--color-text-secondary); }
 
@@ -893,7 +915,7 @@ button.secondary { border: var(--web-line) solid var(--color-line); }
   #topbar > .mode-chip { grid-column: 3; margin: 0 8px 0 0; }
   #events-open { grid-column: 4; }
   #settings-open { grid-column: 5; }
-  #back-row { grid-row: 2; grid-column: 1 / -1; }
+  #back-row { grid-row: 2; grid-column: 1 / -1; margin-left: 4px; }
   /* Titre de 26 px, qui ne se replie pas (la rangée défile avec le contenu). */
   #title, #topbar.collapsed #title {
     grid-row: 3; grid-column: 1; position: static; transform: none; max-width: none; align-self: center;
@@ -908,10 +930,13 @@ button.secondary { border: var(--web-line) solid var(--color-line); }
   /* Une carte par pièce en grille : 3 colonnes au plus (chaque colonne fait au moins le tiers), moins si c'est étroit. */
   .rooms { grid-template-columns: repeat(auto-fill, minmax(max(300px, calc((100% - 16px) / 3)), 1fr)); }
   /* Non groupé : la petite note d'étage à côté du nom (app.js, comme l'app de bureau). */
-  .room-head { flex-wrap: nowrap; }
-  .room-name { flex: 1 1 auto; min-width: 0; margin-right: 0; overflow-wrap: normal; white-space: nowrap; } /* le nom ne se coupe jamais : la note d'étage cède (…) */
-  .room-sensors { flex: none; flex-wrap: nowrap; }
-  .room-floor { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin-left: 8px; font-size: var(--fs-foot); line-height: var(--lh-foot); font-weight: var(--font-weight-normal); color: var(--color-text-secondary); }
+  .room-head { display: grid; grid-template-columns: minmax(0, 1fr) fit-content(65%); align-items: stretch; }
+  /* Les capteurs prennent au plus 65 % de la bande : au-delà, leurs noms se coupent (…) ou ils passent l'un sous
+     l'autre. La note d'étage cède (…) ; le nom de la pièce passe au pire à la ligne, jamais caché ni coupé. */
+  .room-name { min-width: 0; max-width: none; margin-right: 0; padding-right: 8px; overflow-wrap: break-word; }
+  .room-name:last-child { padding-right: 16px; }
+  .room-sensors { margin-left: 0; padding-left: 0; }
+  .room-floor { flex: 1 1 0; contain: inline-size; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin-left: 8px; font-size: var(--fs-foot); line-height: var(--lh-foot); font-weight: var(--font-weight-normal); color: var(--color-text-secondary); }
   /* La fiche d'un appareil : panneau de 360 px à droite, sous les onglets, non modal ; le reste se resserre à côté. */
   #sheet.panel {
     top: 42px; right: 0; bottom: 0; left: auto; width: 360px; max-width: none; max-height: none; margin: 0;

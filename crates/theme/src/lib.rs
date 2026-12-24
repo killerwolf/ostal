@@ -1085,7 +1085,7 @@ mod tests {
             for (fg, what) in [
                 (p.text_secondary, "valeur"),
                 (p.warn, "ouvert"),
-                (p.error, "injoignable"),
+                (p.error, "ne répond plus"),
                 (p.text, "nom"),
             ] {
                 let c = contrast(fg, p.surface);
