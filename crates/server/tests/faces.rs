@@ -519,7 +519,7 @@ fn contacts_without_an_account_end_to_end_and_the_question_screen_only_uses_guar
         }
 
         // L'écran de la question n'emploie que des routes gardées : changer le mode demande le droit
-        // « mode » (rien ne bouge sans lui), et « Ce n'est pas moi » celui des commandes.
+        // « mode » (rien ne bouge sans lui), et « Ce n'est pas moi » ne touche que son propre nom.
         let mode_before = rig.hub.mode();
         rig.hub.rights().deny(Capability::ChangeMode);
         let r = client

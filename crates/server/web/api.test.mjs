@@ -42,3 +42,13 @@ assert.equal(await loadAdmin(false, fails(404)), true);
 for (const known of [true, false]) assert.equal(await loadAdmin(known, fails(0), async () => {}), known);
 let asked = 0;
 assert.equal(await loadAdmin(true, async () => { if (!asked++) throw new Error("coupure"); return { admin: false }; }, async () => {}), false);
+// Un refus ne se redemande pas ; une déconnexion pendant l'attente arrête tout (le second essai partirait sans jeton).
+let calls = 0;
+const failing = (status) => async () => { calls += 1; throw Object.assign(new Error("x"), { status }); };
+await loadAdmin(true, failing(401), async () => {});
+assert.equal(calls, 1);
+let number = 1;
+await loadAdmin(true, failing(0), async () => { number += 1; }, () => number);
+assert.equal(calls, 2);
+await loadAdmin(true, failing(503), async () => {}, () => number);
+assert.equal(calls, 4);

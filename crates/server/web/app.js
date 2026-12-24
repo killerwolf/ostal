@@ -3399,7 +3399,8 @@ function renderEventFaces() {
       b.addEventListener("click", onClick);
       row.appendChild(b);
     };
-    if (state.admin && labels.not) act(labels.not, () => correctEventFace(ev, slot, null));
+    // Un membre ne retire que son propre nom.
+    if (labels.not && (state.admin || face.person === facesUi.status?.me)) act(labels.not, () => correctEventFace(ev, slot, null));
     if (state.admin) act(labels.pick, () => { eventSheet.menu = eventSheet.menu === slot ? null : slot; renderEventFaces(); }, "accent");
     list.appendChild(row);
     if (eventSheet.menu === slot) list.appendChild(accountMenu((person) => correctEventFace(ev, slot, person)));
@@ -4153,13 +4154,14 @@ function start() {
 }
 
 /** Les droits de ce compte, relus à chaque liaison (le serveur la coupe quand le rôle change) et après un refus. */
-let rightsAsked = false;
+let rightsAsked = null; // la session dont les droits sont en train d'être lus
 async function loadRights() {
-  if (rightsAsked || !api.hasToken()) return;
-  rightsAsked = true;
+  const session = api.sessionNumber();
+  if (rightsAsked === session || !api.hasToken()) return;
+  rightsAsked = session;
   const admin = await api.loadAdmin(state.admin);
-  rightsAsked = false;
-  if (admin === state.admin || !api.hasToken()) return;
+  if (rightsAsked === session) rightsAsked = null;
+  if (session !== api.sessionNumber() || admin === state.admin) return;
   state.admin = admin;
   if (!admin && facesUi.open) goPage("root");
   if (pushUi.open) renderPush();

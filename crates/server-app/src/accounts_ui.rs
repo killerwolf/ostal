@@ -332,6 +332,14 @@ impl AccountsUi {
                     .filter(|u| u.active && u.role == Role::Admin)
                     .count();
                 ui.label(format!("{admins} comptes sont administrateurs : chacun peut exporter les clés de la maison. La mise à jour n'a enlevé ce droit à personne. Ouvrez un compte pour en faire un membre."));
+                let asleep = self
+                    .users
+                    .iter()
+                    .filter(|u| !u.active && u.role == Role::Admin)
+                    .count();
+                if asleep > 0 {
+                    ui.label("Un compte désactivé garde son rôle : vérifiez aussi les comptes désactivés.");
+                }
                 ui.add_space(6.0);
                 reviewed = ui
                     .add_enabled(!busy, egui::Button::new("J'ai choisi"))
@@ -351,6 +359,8 @@ impl AccountsUi {
                     let n = self.rows.iter().filter(|r| r.user_id == user.id).count();
                     let state = if user.active {
                         user.role.label()
+                    } else if user.role == Role::Admin {
+                        "désactivé, administrateur"
                     } else {
                         "désactivé"
                     };

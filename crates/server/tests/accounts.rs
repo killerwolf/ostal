@@ -308,10 +308,10 @@ fn the_user_commands_give_and_show_the_roles() {
 }
 
 /// Un dossier de la 2.2.0 (données inventées) : trois comptes « admin » dont un désactivé, une session
-/// et des accès de chacun, à la forme écrite par cette version. Le vrai serveur démarre dessus :
+/// et des accès (raccourci, widget) de chacun, à la forme écrite par cette version. Le vrai serveur démarre dessus :
 /// personne n'est dehors, rien n'est à réinstaller. Puis un rôle choisi vaut aussitôt.
 #[test]
-fn a_2_2_0_data_folder_locks_nobody_out_and_keeps_every_access() {
+fn a_2_2_0_data_folder_locks_nobody_out_and_keeps_sessions_shortcuts_and_widgets() {
     let dir = legacy_dir("accounts-220");
     let serveur = dir.join("serveur");
     let hash = {

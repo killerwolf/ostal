@@ -256,7 +256,12 @@ async fn assign_event_face(
     ApiJson(request): ApiJson<FaceAssignRequest>,
 ) -> Result<Response, ApiErr> {
     // « Ce n'est pas moi » reste permis à chacun : retirer son propre nom, sans en mettre un autre.
-    let not_me = request.person.is_none()
+    let manages = state
+        .hub
+        .rights()
+        .can(&session.user_id, Capability::ManageFaces);
+    let not_me = !manages
+        && request.person.is_none()
         && wire::is_event_id(&id)
         && state
             .hub
@@ -265,7 +270,7 @@ async fn assign_event_face(
             .get(&id)
             .and_then(|e| e.faces.get(slot).and_then(|f| f.person.clone()))
             .is_some_and(|p| p == session.user_id);
-    if !not_me {
+    if !manages && !not_me {
         require(&state, &session.user_id, Capability::ManageFaces)?;
     }
     if !wire::is_event_id(&id) {
@@ -276,10 +281,13 @@ async fn assign_event_face(
     }
     let hub = state.hub.clone();
     blocking(move || {
-        hub.detection()
-            .faces()
-            .correct_event_face(&hub, &id, slot, request.person.as_deref())
-            .map_err(failed)
+        let faces = hub.detection().faces();
+        if not_me {
+            faces.not_me(&hub, &id, slot, &session.user_id)
+        } else {
+            faces.correct_event_face(&hub, &id, slot, request.person.as_deref())
+        }
+        .map_err(failed)
     })
     .await?;
     Ok(accepted())

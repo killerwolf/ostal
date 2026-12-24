@@ -38,7 +38,13 @@ export const hasToken = () => token !== null;
  *  connu (session ouverte avant cette version). Le serveur ne le renvoie pas : il reste ici. */
 export const account = () => accountName;
 
+let sessions = 0;
+/** Le numéro de la session ouverte ici : il change à chaque connexion et déconnexion. Une réponse demandée par une
+ *  session ne vaut plus pour la suivante. */
+export const sessionNumber = () => sessions;
+
 function save(value, account = "") {
+  sessions += 1;
   token = value;
   accountName = value ? account : "";
   try {
@@ -124,11 +130,18 @@ export const onForbidden = (fn) => forbiddenListeners.add(fn);
 
 /** Ce compte est-il administrateur ? (`GET /api/me`.) Un serveur d'avant les droits n'a pas la route : tout y est
  *  permis. Sans réponse, un second essai peu après, puis `known` reste vrai : c'est le serveur qui décide de toute façon. */
-export async function loadAdmin(known, get = (path) => request("GET", path), retry = () => new Promise((done) => setTimeout(done, 5000))) {
-  try { return (await get("/api/me")).admin !== false; }
-  catch (error) {
-    if (error?.status === 404) return true;
-    return retry ? retry().then(() => loadAdmin(known, get, null)) : known;
+export async function loadAdmin(known, get = (path) => request("GET", path), wait = () => new Promise((done) => setTimeout(done, 5000)), session = sessionNumber) {
+  const mine = session();
+  for (let left = 2; ; ) {
+    try { return (await get("/api/me")).admin !== false; }
+    catch (error) {
+      if (error?.status === 404) return true;
+      left -= 1;
+      // Seulement une coupure ou une panne du serveur, et jamais au nom d'une autre session.
+      if (!left || (error?.status > 0 && error.status < 500)) return known;
+      await wait();
+      if (session() !== mine) return known;
+    }
   }
 }
 

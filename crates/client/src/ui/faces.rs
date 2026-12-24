@@ -789,7 +789,10 @@ impl FacesView {
                     .color(p.text_secondary),
                 );
             });
-            if self.locked {
+            // Un membre ne retire que son propre nom.
+            let mine =
+                face.person.is_some() && face.person.as_ref() == st.status.as_ref().map(|s| &s.me);
+            if self.locked && !mine {
                 ui.add_space(2.0);
                 continue;
             }
@@ -802,6 +805,9 @@ impl FacesView {
                         if ui.add(button).clicked() {
                             self.send(Self::assign_request(path.clone(), None));
                         }
+                    }
+                    if self.locked {
+                        return;
                     }
                     ui.menu_button(RichText::new(pick).small(), |ui| {
                         if let Some(person) = self.account_menu(ui, &groups, st.busy) {
