@@ -7,14 +7,48 @@ const SHELL = [
   "charts.js", "temps.js", "cameras.js", "events.js", "plan.js", "mode.js", "push.js", "widgets.js", "connections.js", "presence.js", "extensions.js", "energie.js", "agents.js", "affichage.js", "faces.js", "manifest.webmanifest", "icon-192.png", "icon-512.png", "apple-touch-icon.png", "favicon.png",
 ];
 
-self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+/** L'empreinte de l'app, posée par le serveur à la place de « source » (net/webapp.rs) : un fichier changé, et le
+ *  navigateur installe un nouveau service worker, avec sa propre copie. */
+const BUILD = "source";
+const COPY = `${CACHE}-${BUILD}`;
+
+// Une copie est complète ou n'existe pas, et ne change jamais : une nouvelle version a la sienne, à côté. Le service
+// worker qui l'a faite n'en lit pas d'autre. Une page ne mélange donc jamais deux versions.
+self.addEventListener("install", (event) => { event.waitUntil(makeCopy()); });
+
+/** Un réseau qui se fige pendant la copie ne bloque pas les suivantes. */
+const COPY_LIMIT_MS = 60_000;
+
+async function makeCopy() {
+  const cache = await caches.open(COPY);
+  const limit = new AbortController();
+  const timer = setTimeout(() => limit.abort(), COPY_LIMIT_MS);
+  const options = { cache: "reload", signal: limit.signal };
+  try {
+    await cache.addAll(SHELL.map((path) => new Request(path, options))); // tout, ou une erreur
+    // Le serveur a pu changer de version pendant la lecture : la copie serait un mélange.
+    const now = await (await fetch("sw.js", options)).text();
+    if (!now.includes(`"${BUILD}"`)) throw new Error("version changée pendant la copie");
+  } catch (error) {
+    await caches.delete(COPY);
+    throw error; // le navigateur réessaiera à la prochaine ouverture ; l'ancienne version sert toujours
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Pas de prise de contrôle pendant qu'une page se charge avec l'ancienne version : la page le demande une fois chargée
+// (app.js), et seulement s'il n'y en a pas d'autre. Sinon, c'est pour la prochaine ouverture.
+self.addEventListener("message", (event) => {
+  if (event.data?.type !== "take-over") return;
+  event.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true })
+    .then((pages) => (pages.length <= 1 ? self.skipWaiting() : null)));
 });
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => k !== COPY).map((k) => caches.delete(k))))
       .then(() => self.clients.claim()),
   );
 });
@@ -26,56 +60,15 @@ self.addEventListener("fetch", (event) => {
   // Les raccourcis préparés pour l'iPhone (ils portent un jeton) ne sont jamais gardés, et un
   // téléchargement ne passe pas par le service worker.
   if (url.pathname.startsWith("/app/raccourcis/")) return;
-  event.respondWith(respond(event));
+  event.respondWith(respond(event.request));
 });
 
-// Réseau d'abord (une nouvelle version du serveur se voit tout de suite), copie locale en secours : quand le réseau
-// échoue, ou quand il ne dit rien (réseau figé). Un fichier attend plus longtemps que la page : une page venue du
-// réseau ne doit pas recevoir trop vite des fichiers d'une version plus ancienne.
-const PAGE_WAIT_MS = 2000;
-const FILE_WAIT_MS = 10_000;
-/** Les pages ouvertes depuis la copie : leurs fichiers en viennent aussi, sans attendre, donc de la même version. */
-const fromCopy = new Set();
-/** Un navigateur qui ne dit pas quelle page s'ouvre : pendant 30 s, les fichiers viennent d'abord de la copie. */
-const COPY_WINDOW_MS = 30_000;
-let copyFirstUntil = 0;
-
-const silence = (ms) => new Promise((resolve) => { setTimeout(() => resolve(null), ms); });
-
-async function respond(event) {
-  const { request } = event;
-  const page = request.mode === "navigate";
-  const copy = async () => (await caches.match(request)) || (page ? caches.match("index.html") : undefined);
-  if (!page && (fromCopy.has(event.clientId) || Date.now() < copyFirstUntil)) {
-    const hit = await copy();
-    if (hit) return hit;
-  }
-  const network = fetch(request);
-  const first = await Promise.race([network.catch(() => null), silence(page ? PAGE_WAIT_MS : FILE_WAIT_MS)]);
-  if (first) {
-    if (first.ok) {
-      const kept = first.clone();
-      event.waitUntil(caches.open(CACHE).then((c) => c.put(request, kept)).catch(() => {}));
-    }
-    return first;
-  }
-  const hit = await copy();
-  if (!hit) return network.catch(() => Response.error());
-  if (page) {
-    if (event.resultingClientId) fromCopy.add(event.resultingClientId);
-    else copyFirstUntil = Date.now() + COPY_WINDOW_MS;
-    // Dès que le réseau répond, la copie est refaite pour la prochaine ouverture : jamais une vieille version pour toujours.
-    event.waitUntil(network.then((response) => (response.ok ? refreshCopy() : null)).catch(() => {}));
-  }
-  return hit;
-}
-
-/** Refait toute la copie, ou rien : jamais une page d'une version avec les fichiers d'une autre. */
-async function refreshCopy() {
-  const files = await Promise.all(SHELL.map(async (path) => [path, await fetch(path, { cache: "no-cache" })]));
-  if (files.some(([, response]) => !response.ok)) return;
-  const cache = await caches.open(CACHE);
-  await Promise.all(files.map(([path, response]) => cache.put(path, response)));
+/** La page et ses fichiers : toujours la copie, sans attendre le réseau (qui peut être figé). Le réseau ne sert que si
+ *  le navigateur a jeté la copie, et alors pour tout. */
+async function respond(request) {
+  const cache = await caches.open(COPY);
+  const hit = (await cache.match(request)) || (request.mode === "navigate" ? await cache.match("index.html") : undefined);
+  return hit || fetch(request);
 }
 
 // ---------------------------------------------------------------------------

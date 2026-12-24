@@ -4101,7 +4101,23 @@ window.addEventListener("online", () => { if (!document.hidden) wake(); });
 setInterval(() => { if (tab === "devices" && !document.hidden) scheduleRender(false); }, 30_000);
 
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("sw.js", { scope: "/app/" }).catch(() => {});
+  // Une nouvelle version s'installe à côté, avec sa copie entière. Elle ne prend la main qu'une fois cette page
+  // chargée : une page ne mélange jamais deux versions (sw.js).
+  const loaded = new Promise((resolve) => { if (document.readyState === "complete") resolve(); else window.addEventListener("load", resolve, { once: true }); });
+  const takeOver = (registration) => loaded.then(() => registration.waiting?.postMessage({ type: "take-over" }));
+  navigator.serviceWorker.register("sw.js", { scope: "/app/" }).then((registration) => {
+    takeOver(registration);
+    registration.addEventListener("updatefound", () => {
+      registration.installing?.addEventListener("statechange", () => takeOver(registration));
+    });
+  }).catch(() => {});
+  // Prête dans les 10 s de l'ouverture, avant tout geste : la page se recharge avec elle. Sinon, à la prochaine ouverture.
+  let still = Boolean(navigator.serviceWorker.controller) && !location.hash;
+  for (const type of ["pointerdown", "keydown"]) window.addEventListener(type, () => { still = false; }, { once: true, capture: true });
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (still && !location.hash && performance.now() < 10_000) location.reload();
+    still = false;
+  });
   // Le toucher d'une notification alors que l'app est déjà ouverte (voir sw.js).
   navigator.serviceWorker.addEventListener("message", (e) => {
     if (e.data?.type === "open" && typeof e.data.url === "string" && api.hasToken()) openFromUrl(e.data.url);

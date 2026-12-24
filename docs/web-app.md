@@ -317,8 +317,12 @@ pas de framework, pas de nouvelle dépendance Rust.
   cache du service worker passe en `v4`.
 - Barre d'onglets en bas (style iOS), `safe-area-inset` respecté, thème clair ou sombre selon le
   système. Installable (manifeste + service worker qui garde la coquille ; **jamais** `/api/`).
-  Réseau d'abord ; sans réponse après 2 s, la page et ses fichiers s'ouvrent depuis la copie locale, refaite en entier
-  dès que le réseau répond. Essai : `node --test crates/server/web/sw.test.mjs`.
+  La page et ses fichiers viennent **toujours de la copie locale**, faite en entier à l'installation du service worker et
+  jamais modifiée : l'app s'ouvre sans attendre le réseau, et une page ne mélange jamais deux versions. Le serveur pose
+  dans `sw.js` l'empreinte de tous les fichiers (`service_worker`, `net/webapp.rs`) : un fichier changé, et le navigateur
+  prépare une autre copie à côté. Elle sert dès qu'elle est entière et que la page est chargée : l'app, si elle vient de
+  s'ouvrir et que personne n'y a touché, se recharge alors une fois ; sinon, la nouvelle version vient à la prochaine
+  ouverture. Essai : `node --test crates/server/web/sw.test.mjs`.
 - Hors périmètre : la **modification** du plan (elle reste dans l'application de bureau) et les automatisations.
 
 ## Widgets et raccourcis
