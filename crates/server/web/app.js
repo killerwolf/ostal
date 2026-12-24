@@ -78,11 +78,11 @@ function applySnapshot(s) {
   state.devices = new Map(s.devices.map((v) => { const d = deviceFrom(v); return [d.id, d]; }));
   state.plan = s.plan;
   state.cameras = s.cameras ?? [];
+  state.rules = s.rules?.rules ?? [];
+  state.ruleRuns = s.rule_runs ?? [];
   state.hasMode = isMode(s.mode);
   state.mode = state.hasMode ? s.mode : DEFAULT_MODE;
   state.loaded = true;
-  state.rules = s.rules?.rules ?? [];
-  state.ruleRuns = s.rule_runs ?? [];
   state.updatedAt = Date.now();
   orders.settleAll();
   staleDetections();
@@ -122,11 +122,11 @@ function applyEvent(e) {
     }
     case "cover_motion": if (d(e.node_id)) d(e.node_id).cover_motion = e.motion; break;
     case "plan_changed": state.plan = e.plan; scheduleRender(true); return;
+    case "rules_changed": state.rules = e.rules?.rules ?? []; scheduleRender(false); return;
+    case "rule_run": state.ruleRuns = [...state.ruleRuns, e].slice(-RULE_RUNS_KEPT); scheduleRender(false); return;
     case "cameras_changed": state.cameras = e.cameras; scheduleRender(true); return;
     case "mode_changed": {
       // Un changement venu d'ailleurs (raccourci, automatisation, autre app) : une notification
-    case "rules_changed": state.rules = e.rules?.rules ?? []; scheduleRender(false); return;
-    case "rule_run": state.ruleRuns = [...state.ruleRuns, e].slice(-RULE_RUNS_KEPT); scheduleRender(false); return;
       // brève dit d'où il vient. Pas pour celui que cette app vient de demander.
       const notice = e.mode !== state.mode ? modeChangeNotice(e.mode, e.source, modeRequested) : null;
       if (e.mode === modeRequested) modeRequested = null;
@@ -709,7 +709,9 @@ function deviceLink(className, id, label) {
 /** Une lecture de capteur, nue : une icône et un texte (charte v2 : pas de pastille), cible de 44 pt de haut. */
 function pillElement(p) {
   const a = deviceLink(`sensor${p.warn ? " warn" : ""}`, p.id, p.label);
-  a.append(icon(p.icon), document.createTextNode(p.text));
+  a.appendChild(icon(p.icon));
+  if (p.who) a.append(make("span", "sensor-who", p.who), make("span", "sensor-sep", "·"));
+  a.appendChild(make("span", "sensor-text", p.text));
   return a;
 }
 
@@ -1075,7 +1077,6 @@ function openAffichage() {
   closeSheet();
   affUi.open = true;
   $("#sheet-title").textContent = "Affichage";
-  $("#sheet-close").textContent = "OK";
   renderAffichage();
   showSheet("", "menu");
 }
@@ -1715,13 +1716,13 @@ function eventRow(ev) {
   canvas.hidden = true;
   thumb.append(pic, canvas);
   const text = make("span", "ev-text");
-  const meta = make("span", "ev-when", when);
+  const meta = make("span", "ev-meta");
   if (level) {
-    meta.append(" · ");
     const mark = make("span", `ev-level niv-${ev.niveau}`);
-    mark.append(icon(ev.niveau === 1 ? "alert" : "errorX"), level);
-    meta.appendChild(mark);
+    mark.append(icon(ev.niveau === 1 ? "alert" : "errorX"), level[0].toUpperCase() + level.slice(1));
+    meta.append(mark, make("span", "ev-sep", "·"));
   }
+  meta.appendChild(make("span", "ev-when", when));
   text.append(make("strong", "", title), meta);
   b.append(thumb, text, icon("chevron", "ico chev"));
   b.addEventListener("click", () => openEvent(ev));
@@ -1993,8 +1994,8 @@ window.addEventListener("popstate", () => {
 
 // ---------------------------------------------------------------------------
 // Feuille générique : une carte posée en bas, à la hauteur de son contenu (plafonnée : au-delà, le
-// contenu défile dans la feuille). Poignée, titre, « Fermer ». Elle se ferme par « Fermer », par le
-// voile, par Échap, ou en la tirant vers le bas par la poignée ou la barre de titre. Le fond devient
+// contenu défile dans la feuille). Poignée, titre, « OK » (jamais « Fermer » : c'est l'ordre d'un volet). Elle se
+// ferme par « OK », par le voile, par Échap, ou en la tirant vers le bas par la poignée ou la barre de titre. Le fond devient
 // inerte et le focus reste dans la feuille, puis revient à ce qui l'a ouverte. Contenus : la fiche d'un
 // appareil (LOT 3), un événement de caméra, le mode, Réglages et ses pages.
 // ---------------------------------------------------------------------------
@@ -2077,7 +2078,6 @@ function closeSheet() {
   extUi.open = false;
   energyUi.open = false;
   affUi.open = false;
-  $("#sheet-close").textContent = "Fermer";
   widgetsUi.open = false;
   extUi.page = null;
   settingsUi.open = false;
@@ -2379,10 +2379,10 @@ function renderSettings() {
   else if (page === "extensions") renderExtensions();
   else if (page === "account") renderAccount();
   else if (page === "faces") renderFaces();
+  else if (page === "rules") renderRules();
   else renderSettingsRoot();
 }
 
-  else if (page === "rules") renderRules();
 function goPage(page) {
   const from = settingsUi.page;
   settingsUi.page = page;
@@ -2426,10 +2426,10 @@ function renderSettingsRoot() {
   const first = make("div", "list");
   const add = (list, key, label, onClick) => { rows[key] = listRow({ id: `row-${key}`, label, onClick }); list.appendChild(rows[key]); };
   add(first, "notifications", "Notifications", () => goPage("notifications"));
+  add(first, "rules", "Automatismes", () => goPage("rules"));
   add(first, "phone", "Mon téléphone", () => { closeSheet(); loadPhones().then(() => openPhonePick(false)); });
   add(first, "widgets", "Raccourcis et widget", () => goPage("widgets"));
   add(first, "extensions", "Extensions", () => goPage("extensions"));
-  add(first, "rules", "Automatismes", () => goPage("rules"));
   add(first, "faces", "Visages", () => goPage("faces"));
   const second = make("div", "list");
   add(second, "account", "Compte", () => goPage("account"));
@@ -2452,11 +2452,11 @@ function refreshSettingsRoot() {
     version.hidden = !state.serverVersion;
   }
   set("notifications", push.notificationsValue(pushUi.status, Boolean(pushUi.mine)));
+  rows.rules.hidden = state.rules === null; // démarrage à froid : rien à dire encore
+  set("rules", rulesValue(state.rules));
   rows.phone.hidden = !state.phones?.linked; // sans box reliée, il n'y a rien à choisir
   set("phone", presence.phoneValue(state.phones));
   set("widgets", widgetsValue(state.tokens));
-  rows.rules.hidden = state.rules === null; // démarrage à froid : rien à dire encore
-  set("rules", rulesValue(state.rules));
   set("extensions", ext.activeValue(extUi.list));
   rows.faces.hidden = facesUi.loaded && !facesUi.status; // un serveur sans visages : rien à montrer
   set("faces", faces.statusValue(facesUi.status));
@@ -2464,9 +2464,6 @@ function refreshSettingsRoot() {
   set("account", countValue(connUi.list));
 }
 
-async function confirmLogout() {
-  if (!await askConfirm({ title: "Se déconnecter ?", text: "Il faudra saisir de nouveau l'identifiant et le mot de passe.", action: "Se déconnecter" })) return;
-  await api.logout();
 // ---- Automatismes, en lecture seule (rules.js) --------------------------------------------------------
 /** Ce que fait chaque automatisme, sa dernière exécution connue et ce qui l'empêche de tourner en ce moment. Rien ne se
  *  modifie ici : le serveur ne sait que remplacer toute la liste d'un coup, une pause depuis un téléphone pourrait donc
@@ -2497,6 +2494,9 @@ function renderRules() {
   body.replaceChildren(stack);
 }
 
+async function confirmLogout() {
+  if (!await askConfirm({ title: "Se déconnecter ?", text: "Il faudra saisir de nouveau l'identifiant et le mot de passe.", action: "Se déconnecter" })) return;
+  await api.logout();
   showLogin();
 }
 
@@ -3861,10 +3861,10 @@ function render() {
   patchAlert();
   patchRequests();
   if (modeUi.open && !modeUi.pending) renderModeSheet();
+  if (settingsUi.open && settingsUi.page === "rules") renderRules();
   if (!state.loaded) { renderUnloaded(); return; }
   view.removeAttribute("aria-busy");
   view.removeAttribute("aria-label");
-  if (settingsUi.open && settingsUi.page === "rules") renderRules();
   if (tab === "devices" && vueUi.vue === "plan" && !roomEdit.active) {
     structureDirty = false;
     renderPlan();

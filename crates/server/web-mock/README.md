@@ -61,6 +61,9 @@ Vérifier un comportement qui n'a pas de maquette : `--ecrans crates/server/web-
 (grand titre qui se replie à 17 pt après défilement et revient en haut, feuille plafonnée sous la zone sûre dont le corps
 défile). Une étape `{ verifier: "expression", message }` marque l'écran « non atteint » si l'expression est fausse.
 
+`ecrans-finitions.mjs` fait de même pour les noms longs, les petits écrans (320, 375 et 393 px, bureau) et les états rares,
+en sombre et en clair (scénario `noms-longs`).
+
 Mesurer deux images à part : `node crates/server/web-mock/ecart.mjs a.png b.png [ecart.png]`.
 
 ## Corriger la table des écrans

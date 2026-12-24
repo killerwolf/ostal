@@ -82,8 +82,8 @@ Caméras, Événements et Plan (lot 3).
   neuve. Toute requête a un délai (30 s, 8 s pour un ordre, plus pour un clip). Au retour, la liste des événements
   et les courbes ratées sont relues ; une lecture ratée ne vide pas une courbe déjà affichée.
 - **Feuille** (`showSheet` / `closeSheet` / `enableSheetDrag` dans `app.js`) : poignée de 16 pt, barre de 52
-  (titre centré, « Fermer »), **hauteur du contenu** plafonnée (au-delà, le contenu défile dans la feuille),
-  se ferme par « Fermer », le voile, Échap, ou **en la tirant vers le bas** (poignée et barre de titre) ; le
+  (titre centré, « OK » : jamais « Fermer », qui est l'ordre d'un volet), **hauteur du contenu** plafonnée (au-delà, le contenu défile dans la feuille),
+  se ferme par « OK », le voile, Échap, ou **en la tirant vers le bas** (poignée et barre de titre) ; le
   fond devient inerte, le focus reste dans la feuille puis revient à ce qui l'a ouverte. Les pages de Réglages
   prennent presque tout l'écran (`#sheet.tall`).
 - **Mode** : la pastille ouvre une feuille avec la présence en une ligne (« Hamdi est là · Léa n'est pas là

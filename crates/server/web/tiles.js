@@ -459,8 +459,9 @@ function rowOf(d, expect, room = null) {
   return row;
 }
 
-/** Les pastilles de capteur de l'en-tête, dans l'ordre : alertes (pile faible, ne répond plus), portes,
- *  humidité (ou, s'il y a plusieurs thermomètres, un relevé nommé par thermomètre). */
+/** Les lectures de capteur de l'en-tête, dans l'ordre : alertes (pile faible, ne répond plus), portes,
+ *  humidité (ou, s'il y a plusieurs thermomètres, un relevé nommé par thermomètre). `who` : le nom du capteur,
+ *  donné seulement s'il lève un doute ; c'est lui qui se coupe (…) si la place manque, jamais `text`. */
 function pillsOf(sensors, { named }) {
   const alerts = [];
   const doors = [];
@@ -472,7 +473,7 @@ function pillsOf(sensors, { named }) {
     const icon = door ? (symbolOf(d) === "Window" ? "rowWindow" : "rowDoor") : "rowThermo";
     if (isStale(d)) {
       const text = d.status?.state === "connecting" ? "Connexion…" : NOT_RESPONDING;
-      alerts.push({ id: d.id, kind: "stale", icon, text: `${d.info.name} · ${text}`, warn: true, label: `${d.info.name} : ${text.toLowerCase().replace("…", "")}` });
+      alerts.push({ id: d.id, kind: "stale", icon, who: sensors.length > 1 ? d.info.name : "", text, warn: true, label: `${d.info.name} : ${text.toLowerCase().replace("…", "")}` });
       continue;
     }
     if (batteryLow(d)) alerts.push({ id: d.id, kind: "battery", icon: "rowBattery", text: "Pile faible", warn: true, label: `${d.info.name}, pile faible` });
@@ -481,7 +482,7 @@ function pillsOf(sensors, { named }) {
       if (open == null) continue;
       const word = openLabel(open);
       doors.push({
-        id: d.id, kind: "door", icon: open ? "rowDoorOpen" : icon, text: doorCount > 1 ? `${d.info.name} · ${word}` : word, warn: open,
+        id: d.id, kind: "door", icon: open ? "rowDoorOpen" : icon, who: doorCount > 1 ? d.info.name : "", text: word, warn: open,
         label: `${d.info.name}, ${word.toLowerCase()}`,
       });
       continue;
@@ -490,7 +491,7 @@ function pillsOf(sensors, { named }) {
     const h = metric(d, "humidity");
     if (named || thermoCount > 1) {
       const bits = [t == null ? null : temperatureText(t), h ? percentText(h.value) : null].filter(Boolean);
-      if (bits.length) reads.push({ id: d.id, kind: "thermo", icon: "rowThermo", text: `${d.info.name} : ${bits.join(" · ")}`, warn: false, label: `${d.info.name}, ${bits.join(", ").replace(NBSP, " ")}` });
+      if (bits.length) reads.push({ id: d.id, kind: "thermo", icon: "rowThermo", who: d.info.name, text: bits.join(" · "), warn: false, label: `${d.info.name}, ${bits.join(", ").replace(NBSP, " ")}` });
     } else if (h && !batteryLow(d)) {
       // Pile faible : le mot remplace l'humidité dans l'en-tête (elle reste dans la fiche), comme sur la maquette.
       reads.push({ id: d.id, kind: "humidity", icon: "rowHumidity", text: percentText(h.value), warn: false, label: `${d.info.name}, humidité ${Math.round(h.value)} pour cent` });

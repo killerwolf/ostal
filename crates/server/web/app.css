@@ -560,9 +560,9 @@ button.row:active, a.row:active { background-color: var(--color-state-hover); }
 #topbar.sub .mode-chip { display: none; }
 .ev-list { list-style: none; margin: 0; padding: 0; background: var(--color-bg); }
 .ev-list > * + * { border-top: 0; }
-/* Les rangées d'événements font 72 pt trait compris ; le trait va de bord à bord. */
+/* Les rangées d'événements font 72 pt trait compris (plus si le texte est agrandi) ; le trait va de bord à bord. */
 .ev {
-  width: 100%; height: 72px; display: flex; align-items: center; gap: 16px; padding: 0 16px; border: 0; border-top: var(--web-line) solid var(--color-line); border-radius: 0;
+  width: 100%; min-height: 72px; display: flex; align-items: center; gap: 16px; padding: 0 16px; border: 0; border-top: var(--web-line) solid var(--color-line); border-radius: 0;
   background-color: transparent; color: var(--color-text); text-align: left; font: inherit;
 }
 button.ev:active { background-color: var(--color-state-hover); }
@@ -570,9 +570,13 @@ button.ev:active { background-color: var(--color-state-hover); }
 .ev .thumb .ico { width: 18px; height: 18px; }
 .ev canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .ev-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.ev-text strong { font-weight: var(--font-weight-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ev-when { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-sub); line-height: var(--lh-sub); color: var(--color-text-secondary); }
-.ev-level { display: inline-flex; align-items: center; gap: 4px; vertical-align: top; }
+/* Le titre tient sur deux lignes au plus (le lieu est à la fin : sur un petit écran, une ligne le cachait). */
+.ev-text strong { font-weight: var(--font-weight-strong); overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+/* Le niveau d'alerte passe avant la date et ne se coupe jamais : c'est la date qui cède. */
+.ev-meta { display: flex; align-items: center; gap: 4px; min-width: 0; font-size: var(--fs-sub); line-height: var(--lh-sub); color: var(--color-text-secondary); }
+.ev-when { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ev-sep { flex: none; }
+.ev-level { flex: none; display: inline-flex; align-items: center; gap: 4px; }
 .ev-level .ico { width: 16px; height: 16px; }
 .ev-level.niv-1 { color: var(--color-warn); }
 .ev-level.niv-2 { color: var(--color-error); }
@@ -658,13 +662,16 @@ button.ev:active { background-color: var(--color-state-hover); }
 /* La bande d'en-tête (44 pt) en aplat « surface » ; une lampe allumée : l'aplat « allumée » (surface + 16 % de lueur), sans bord. */
 .room-head { min-height: var(--h-band); display: flex; flex-wrap: wrap; align-items: center; padding: 0; background: var(--color-surface); }
 .room.lit .room-head { background: color-mix(in srgb, var(--color-lueur) calc(var(--tile-on-tint-alpha) * 100%), var(--color-surface)); }
-.room-name { flex: 1 0 auto; max-width: 100%; min-height: var(--h-band); margin: 0; margin-right: 8px; padding: 0 16px; display: flex; align-items: center; overflow-wrap: anywhere; font-size: var(--fs-body); line-height: var(--lh-body); font-weight: var(--font-weight-strong); }
-.room-sensors { display: flex; flex-wrap: wrap; align-items: stretch; justify-content: flex-end; margin-left: auto; }
+.room-name { flex: 1 0 auto; max-width: 100%; min-height: var(--h-band); margin: 0; margin-right: 8px; padding: 4px 16px; display: flex; align-items: center; overflow-wrap: anywhere; font-size: var(--fs-body); line-height: var(--lh-body); font-weight: var(--font-weight-strong); }
+.room-sensors { min-width: 0; display: flex; flex-wrap: wrap; align-items: stretch; justify-content: flex-end; margin-left: auto; }
 /* Chaque lecture est nue (icône + texte) et un lien de 44 pt de haut ; le bloc de température est collé au bord droit, sur toute la bande. */
-a.sensor { flex: none; min-width: var(--h-ctl); min-height: var(--h-band); margin-right: 16px; display: inline-flex; align-items: center; gap: 4px; color: var(--color-text); text-decoration: none; font-size: var(--fs-sub); line-height: var(--lh-sub); }
+a.sensor { flex: 0 1 auto; min-width: var(--h-ctl); max-width: calc(100% - 32px); min-height: var(--h-band); margin-right: 16px; display: inline-flex; align-items: center; gap: 4px; color: var(--color-text); text-decoration: none; font-size: var(--fs-sub); line-height: var(--lh-sub); }
 a.sensor .ico { flex: none; width: calc(16px + (1rem - 17px) * 2 / 3); height: calc(16px + (1rem - 17px) * 2 / 3); color: var(--color-text-secondary); }
+/* Le nom d'un capteur se coupe (…) ; ce qu'il dit (« Ne répond plus », « Ouverte », « 46 % ») jamais. */
+.sensor-who { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sensor-sep, .sensor-text { flex: none; white-space: nowrap; }
 a.sensor.warn, a.sensor.warn .ico { color: var(--color-warn); }
-a.sensor.temp { margin-right: 0; padding: 0 16px; font-size: var(--fs-title2); line-height: var(--lh-title2); font-weight: var(--font-weight-strong); }
+a.sensor.temp { flex: none; margin-right: 0; padding: 0 16px; font-size: var(--fs-title2); line-height: var(--lh-title2); font-weight: var(--font-weight-strong); }
 /* Le bloc de température : le palier à 28 %, le texte reste en couleur de texte. */
 a.sensor.temp.t16 { background: color-mix(in srgb, var(--temp-16) calc(var(--temp-fill-alpha) * 100%), transparent); }
 a.sensor.temp.t18 { background: color-mix(in srgb, var(--temp-18) calc(var(--temp-fill-alpha) * 100%), transparent); }
@@ -915,10 +922,12 @@ button.secondary { border: var(--web-line) solid var(--color-line); }
   /* Une carte par pièce en grille : 3 colonnes au plus (chaque colonne fait au moins le tiers), moins si c'est étroit. */
   .rooms { grid-template-columns: repeat(auto-fill, minmax(max(300px, calc((100% - 16px) / 3)), 1fr)); }
   /* Non groupé : la petite note d'étage à côté du nom (app.js, comme l'app de bureau). */
-  .room-head { flex-wrap: nowrap; }
-  .room-name { flex: 1 1 auto; min-width: 0; margin-right: 0; overflow-wrap: normal; white-space: nowrap; } /* le nom ne se coupe jamais : la note d'étage cède (…) */
-  .room-sensors { flex: none; flex-wrap: nowrap; }
-  .room-floor { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin-left: 8px; font-size: var(--fs-foot); line-height: var(--lh-foot); font-weight: var(--font-weight-normal); color: var(--color-text-secondary); }
+  .room-head { display: grid; grid-template-columns: minmax(0, 1fr) fit-content(65%); align-items: stretch; }
+  /* Les capteurs prennent au plus 65 % de la bande : au-delà, leurs noms se coupent (…) ou ils passent l'un sous
+     l'autre. La note d'étage cède (…) ; le nom de la pièce passe au pire à la ligne, jamais caché ni coupé. */
+  .room-name { min-width: 0; margin-right: 0; overflow-wrap: break-word; }
+  .room-sensors { margin-left: 0; }
+  .room-floor { flex: 1 1 0; contain: inline-size; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin-left: 8px; font-size: var(--fs-foot); line-height: var(--lh-foot); font-weight: var(--font-weight-normal); color: var(--color-text-secondary); }
   /* La fiche d'un appareil : panneau de 360 px à droite, sous les onglets, non modal ; le reste se resserre à côté. */
   #sheet.panel {
     top: 42px; right: 0; bottom: 0; left: auto; width: 360px; max-width: none; max-height: none; margin: 0;

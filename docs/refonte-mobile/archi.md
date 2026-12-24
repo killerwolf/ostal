@@ -58,7 +58,7 @@ est **fusionnée** avec la rangée des boutons (bloc de mode et « ⋯ » sur la
 ```
 
 Règles : un second toucher sur l'onglet actif remonte en haut (M-06) ; chaque onglet garde son défilement ;
-une feuille se ferme par **glisser vers le bas**, par « Fermer » (ou « Annuler ») ou en choisissant, selon
+une feuille se ferme par **glisser vers le bas**, par « OK » (ou « Annuler ») ou en choisissant, selon
 son rôle (Mode se ferme au choix, M-09). Le plein écran caméra se quitte par le geste retour du système.
 Pas d'URL par onglet aujourd'hui (§ 0) : à l'implémentation, un `#hash` par onglet pour le retour système.
 
@@ -98,8 +98,8 @@ Pas d'URL par onglet aujourd'hui (§ 0) : à l'implémentation, un `#hash` par o
 - **Contenu** : grand titre « Caméras » ; une vignette 16:9 par caméra (393 × 221, 0 de marge, séparées par un trait de 1 px), nom et état posés sur
   l'image (En direct · Surveillance · Arrêtée), un seul flux vivant lu à la fois quand deux sont visibles ;
   icône Événements dans la rangée de titre. Caméra en grand : plein écran paysage possible, « ‹ Caméras ».
-  Événements : liste de rangées de 72 pt (miniature 64 × 36, « Personne · Garage », « aujourd'hui 14:05 », gravité
-  en mot et icône), 20 chargés puis « Afficher plus » ; la rangée ouvre une feuille (capture, clip, « Supprimer
+  Événements : liste de rangées de 72 pt (miniature 64 × 36, « Personne · Garage » sur deux lignes au plus, puis la gravité en icône et en mot,
+  **toujours entière et avant la date** : « Suspect · aujourd'hui 14:05 » ; si la place manque, c'est la date qui se coupe), 20 chargés puis « Afficher plus » ; la rangée ouvre une feuille (capture, clip, « Supprimer
   l'événement » avec confirmation).
 - **Retiré** : « Éteinte en mode Présent » → « Arrêtée » (décision 2) ; 11 messages centraux de `cameras.js` ramenés
   à 4 (« Connexion… », « Reconnexion… », « Ne répond plus », « Arrêtée ») ; « flux » (R5) ; la note « Détection
@@ -124,7 +124,7 @@ Pas d'URL par onglet aujourd'hui (§ 0) : à l'implémentation, un `#hash` par o
   indicateur), « Mode : » devant le nom, la carte Présence (M-09, M-26).
 
 ### 4.6 Fiches d'appareil (feuille à la hauteur de son contenu)
-Structure commune : poignée fonctionnelle (zone 16), barre de 44 (titre = nom 17/600, « Fermer » à droite à 16 px, trait bas), grande valeur
+Structure commune : poignée fonctionnelle (zone 16), barre de 44 (titre = nom 17/600, « OK » à droite à 16 px, trait bas ; jamais « Fermer », qui est l'ordre d'un volet), grande valeur
 (34/700), ligne « Pièce · détail » (15), commandes en boutons de 48 pt, rangée « Informations techniques » **qui suit
 directement le contenu** (après une bande d'aplat de 8 px ; c'est un `<button>` à chevron bas, car elle n'a pas de planche cible), « Exposé
 par {pont} » en pied si besoin. **Hauteur de la feuille (v2) = bord 1 + poignée 16 + barre 44 + contenu + zone sûre 34**, posée en
@@ -183,7 +183,9 @@ bord de boîte** : l'écran est le conteneur (`charte-v2.md`). Le texte et les i
 1. **Bande d'en-tête (44 pt, fixe)** en aplat `surface` (pièce allumée : aplat « bande allumée », `surface` mêlé à 16 % de
    `lueur` : `#383a32` sombre, `#fdf3e0` clair ; pas de bord). Nom Headline 17/600 à gauche ; à droite les **lectures de capteur
    nues** (icône 16 + texte 15, sans pastille ni fond), dans cet ordre : alerte (« Pile faible » en warn), porte (« Fermée » /
-   « Ouverte » avec son icône ; le nom de la porte seulement s'il y en a plusieurs), humidité (« 46 % »), espacées de 16 px, chacune
+   « Ouverte » avec son icône ; le nom de la porte seulement s'il y en a plusieurs), humidité (« 46 % »), « Ne répond plus » à la place
+   de la lecture d'un capteur muet (avec son nom s'il n'est pas le seul capteur), espacées de 16 px. **Un nom de capteur se coupe (…),
+   jamais ce qu'il dit ; le nom de la pièce passe à la ligne, jamais coupé.** Chacune est
    un lien de 44 pt de haut vers la fiche du capteur ; puis le **bloc de température** : aplat teinté du palier de `tokens.json`
    (`temperature.stops`, 28 %), coins droits, **collé au bord droit sur les 44 pt de la bande**, texte `text` Title 2 22/600, lien
    vers Températures. Pas de boîte flottante ni de marge à droite. À xxxLarge seulement, la grappe passe sur une deuxième ligne.
@@ -297,7 +299,7 @@ qu'elles ne tiennent plus à côté du nom (planche « grand texte »), rangées
 | Températures : pastille ronde de couleur, pas d'extérieur | case carrée = légende + commande ; courbe « À l'extérieur » en tirets si Météo |
 | Fiche par appui long de 500 ms | toucher la rangée |
 | Prise : 3 touchers | interrupteur sur la rangée |
-| Feuille de 80 dvh, poignée décorative, « Fermer » | feuille à hauteur de contenu, glisser, « Fermer » |
+| Feuille de 80 dvh, poignée décorative, « Fermer » | feuille à hauteur de contenu, glisser, « OK » |
 | 7 boutons de réglages au bas de Maison | « ⋯ » → liste groupée |
 | « Mes agents », jeton, `.mcp.json` | « dans l'app de bureau » |
 | Feuille de mode 4 × 72 px, ne se ferme pas | 4 × 44 px, se ferme au choix |

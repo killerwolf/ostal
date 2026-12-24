@@ -321,6 +321,25 @@ function seedState(scenario, nowMs = Date.now()) {
       plan.floors[0].items.push(item(100 + i, id, 5, 18.4 + i * 3));
     });
   }
+  const events = scenario === "sans-evenement" ? [] : seedEvents(now, scenario);
+  if (scenario === "noms-longs") {
+    const by = (id) => devices.find((d) => d.device.node_id === id);
+    const rename = { 2: "Thermomètre à côté de la bibliothèque du grand salon", 6: "Détecteur de la porte d'entrée principale", 7: "Thermomètre de la chambre des parents", 4: "Réfrigérateur et congélateur de la cuisine", 5: "Volet de la fenêtre au-dessus de l'évier", 8: "Volet de la baie vitrée côté jardin" };
+    for (const [id, name] of Object.entries(rename)) by(id).device.name = name;
+    for (const id of ["2", "6"]) { by(id).status = { state: "unreachable", code: "device_unreachable", detail: null, retry_in_s: 30 }; by(id).last_seen = parisClock(nowMs, 2, 18, 2); }
+    // Un volet qui reçoit les ordres mais ne dit pas où il est (Somfy RTS).
+    by("8").device.caps.cover_position = false;
+    by("8").latest = [];
+    const rooms = plan.floors[0].rooms;
+    rooms[0].name = "Grand salon et salle à manger du rez-de-chaussée";
+    rooms[3].name = "Chambre des parents";
+    plan.floors[0].items.find((i) => i.kind.node_id === "6").x = 1.5; // la porte d'entrée est dans le salon
+    plan.floors[0].items.find((i) => i.kind.node_id === "6").y = 4.6;
+    cameras[1].name = "Portail du jardin côté rue des Lilas";
+    cameras[1].status = { state: "unreachable", problem: "unreachable", detail: null };
+    for (const e of events) if (e.camera_name === "Garage") e.camera_name = cameras[1].name;
+    Object.assign(events[0], { niveau: 2, in_progress: true, classes: ["personne", "chien"] });
+  }
   if (scenario === "etages") ({ devices, plan } = seedEtages(devices, now));
   if (scenario === "sans-plan") plan ={ version: 1, floors: [{ id: "1", name: "Rez-de-chaussée", rooms: [], items: [] }], shutters: [] };
   if (scenario === "vide-temperatures") {

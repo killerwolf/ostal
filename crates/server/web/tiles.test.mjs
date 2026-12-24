@@ -264,7 +264,7 @@ const home = (...list) => new Map(list);
   assert.equal(m.temp, null);
   // deux portes : chacune porte son nom ; une ouverte est en warn
   const two = roomModel(["1", "2"], home(door("1", "Porte", false), door("2", "Fenêtre", true)));
-  assert.deepEqual(two.pills.map((p) => [p.text, p.warn]), [["Fenêtre · Ouverte", true], ["Porte · Fermée", false]]);
+  assert.deepEqual(two.pills.map((p) => [p.who, p.text, p.warn]), [["Fenêtre", "Ouverte", true], ["Porte", "Fermée", false]]);
 }
 
 // Chambre : pile faible puis température ; l'humidité cède la place au mot ; pas de bord warn.
@@ -280,7 +280,7 @@ const home = (...list) => new Map(list);
 {
   const h = home(thermo("1", "Bureau", 21.4, 46), thermo("2", "Salon", 22, null));
   const m = roomModel(["1", "2"], h, { average: 21.7 });
-  assert.deepEqual(m.pills.map((p) => p.text), ["Bureau : 21,4\u00a0°C · 46\u00a0%", "Salon : 22,0\u00a0°C"]);
+  assert.deepEqual(m.pills.map((p) => [p.who, p.text]), [["Bureau", "21,4\u00a0°C · 46\u00a0%"], ["Salon", "22,0\u00a0°C"]]);
   assert.equal(m.temp.text, "21,7\u00a0°C");
   const loose = roomModel(["1"], home(thermo("1", "Bureau", 21.4, 46)), { named: true });
   assert.equal(loose.temp, null);
@@ -303,7 +303,10 @@ const home = (...list) => new Map(list);
   assert.equal(v.label, "Volet, ne répond plus : ouvrir la fiche");
   assert.equal(m.alert, true);
   assert.equal(m.lit, true, "le bord warn l'emporte à l'écran, mais la teinte reste calculée");
-  assert.deepEqual(m.pills.map((p) => [p.kind, p.text]), [["stale", "Thermomètre · Ne répond plus"]]);
+  assert.deepEqual(m.pills.map((p) => [p.kind, p.who, p.text]), [["stale", "", "Ne répond plus"]], "un seul capteur : son nom n'apprend rien");
+  assert.equal(m.pills[0].label, "Thermomètre : ne répond plus", "le lecteur d'écran, lui, dit le nom");
+  const two = home(thermo("3", "Thermomètre", 20, 40, { state: "unreachable" }), door("4", "Porte", false));
+  assert.deepEqual(roomModel(["3", "4"], two).pills.map((p) => [p.who, p.text]), [["Thermomètre", "Ne répond plus"], ["", "Fermée"]], "plusieurs capteurs : on dit lequel");
   assert.equal(m.temp, null, "pas de moyenne : roomAverages ignore les capteurs muets");
   assert.ok(!JSON.stringify(m).includes("injoignable"));
 }
