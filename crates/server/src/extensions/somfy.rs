@@ -1818,7 +1818,8 @@ mod tests {
         for id in ids {
             Somfy::order(&somfy, id, Order::Close, 50.0).unwrap();
         }
-        for _ in 0..15 {
+        // Environ 9 s ; sur une machine chargée, bien plus. Passé la limite, un ordre serait abandonné.
+        for _ in 0..ORDER_LIMIT.as_secs() + 10 {
             if !somfy.lock().worker_running {
                 break;
             }
