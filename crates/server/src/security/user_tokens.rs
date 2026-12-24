@@ -76,6 +76,10 @@ struct Entry {
     hash: String,
     /// Secondes Unix.
     created: f64,
+    /// Époque d'accès de la personne à la création (0 pour les jetons d'avant ce champ) : un
+    /// nouveau mot de passe la change, et le jeton ne vaut plus.
+    #[serde(default)]
+    epoch: u64,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -212,6 +216,7 @@ impl UserTokens {
             changing: Mutex::new(()),
         };
         tokens.ensure_migrated(&mut tokens.lock());
+        tokens.purge_stale();
         Ok(tokens)
     }
 
@@ -282,6 +287,7 @@ impl UserTokens {
                     installation_id: None,
                     hash: old.hash,
                     created: old.created,
+                    epoch: 0,
                 })
             })
             .collect();
@@ -300,6 +306,42 @@ impl UserTokens {
             }
             Err(e) => log::error!("migration des jetons : {e:#}"),
         }
+    }
+
+    /// Ce jeton vaut-il encore (mot de passe pas changé depuis) ?
+    fn is_current(&self, e: &Entry) -> bool {
+        self.dir
+            .as_ref()
+            .is_none_or(|dir| account::access_is_current(dir, &e.user_id, e.epoch))
+    }
+
+    /// Ce jeton est-il à coup sûr périmé ? (Voir [`account::access_is_stale`].)
+    fn is_stale(&self, e: &Entry) -> bool {
+        self.dir
+            .as_ref()
+            .is_some_and(|dir| account::access_is_stale(dir, &e.user_id, e.epoch))
+    }
+
+    /// Efface les jetons périmés par un nouveau mot de passe (déjà refusés par
+    /// [`UserTokens::verify`]) ; rend les personnes touchées. Un échec d'écriture est au journal et
+    /// se reprend au prochain passage.
+    pub fn purge_stale(&self) -> Vec<String> {
+        let mut users: Vec<String> = Vec::new();
+        {
+            let state = self.lock();
+            for e in state.entries.iter().filter(|e| self.is_stale(e)) {
+                if !users.contains(&e.user_id) {
+                    users.push(e.user_id.clone());
+                }
+            }
+        }
+        if !users.is_empty() {
+            let _ = self.commit(|entries| {
+                entries.retain(|e| !self.is_stale(e));
+                Ok(())
+            });
+        }
+        users
     }
 
     /// Le droit de créer ou révoquer des jetons, en attendant son tour.
@@ -331,7 +373,7 @@ impl UserTokens {
         let mut out: Vec<TokenInfo> = state
             .entries
             .iter()
-            .filter(|e| e.user_id == user_id)
+            .filter(|e| e.user_id == user_id && !self.is_stale(e))
             .map(TokenInfo::from)
             .collect();
         out.sort_by(|a, b| b.created.total_cmp(&a.created));
@@ -353,17 +395,17 @@ impl UserTokens {
         let wanted = hash_of(token);
         // Tous les jetons du type sont comparés, sans sortie anticipée : le temps de réponse ne
         // trahit ni la position du jeton trouvé ni un préfixe.
-        let mut found: Option<TokenInfo> = None;
+        let mut found: Option<&Entry> = None;
         for e in state.entries.iter().filter(|e| e.kind == kind) {
             let same = match hex::decode(&e.hash) {
                 Ok(bytes) if bytes.len() == 32 => bool::from(bytes.ct_eq(wanted.as_slice())),
                 _ => false,
             };
             if same {
-                found = Some(TokenInfo::from(e));
+                found = Some(e);
             }
         }
-        found
+        found.filter(|e| self.is_current(e)).map(TokenInfo::from)
     }
 
     fn persist(&self, entries: &[Entry]) -> Result<()> {
@@ -434,13 +476,42 @@ impl Change<'_> {
         hex::encode(raw)
     }
 
+    /// L'époque d'accès actuelle de cette personne, à lire **avant** de vérifier que la demande
+    /// tient toujours, puis à donner à [`Change::install_at`] : un mot de passe changé entre-temps
+    /// rend le jeton caduc au lieu de le laisser passer.
+    pub fn epoch_of(&self, user_id: &str) -> Result<u64, InstallError> {
+        let Some(dir) = &self.store.dir else {
+            return Ok(0);
+        };
+        account::access_epoch_of(dir, user_id)
+            .map(Option::unwrap_or_default)
+            .map_err(|e| {
+                log::error!("jetons : {e:#}");
+                InstallError::Storage
+            })
+    }
+
+    /// Comme [`Change::install_at`], à l'époque du moment.
+    pub fn install(
+        &self,
+        user_id: &str,
+        kind: Kind,
+        label: &str,
+        installation_id: Option<&str>,
+        token: &str,
+    ) -> Result<TokenInfo, InstallError> {
+        let epoch = self.epoch_of(user_id)?;
+        self.install_at(epoch, user_id, kind, label, installation_id, token)
+    }
+
     /// Le jeton tiré devient celui de cette personne pour cette connexion. Remplacé : le jeton de
     /// même personne, de même type et de même `installation_id` (le même téléphone qui
     /// réinstalle). Sans connexion connue, le libellé sert de repli, mais seulement face aux
     /// jetons eux aussi sans connexion (jeton d'origine, session inconnue) : deux téléphones qui
     /// s'appellent « iPhone » ne se remplacent jamais. Les autres restent.
-    pub fn install(
+    pub fn install_at(
         &self,
+        epoch: u64,
         user_id: &str,
         kind: Kind,
         label: &str,
@@ -456,9 +527,12 @@ impl Change<'_> {
             installation_id: installation_id.map(str::to_string),
             hash: hex::encode(hash_of(token)),
             created: now(),
+            epoch,
         };
         let info = TokenInfo::from(&entry);
         self.store.commit(|entries| {
+            // Les jetons morts ne prennent pas de place.
+            entries.retain(|e| !self.store.is_stale(e));
             entries.retain(|e| {
                 let same_phone = match (&e.installation_id, &entry.installation_id) {
                     (Some(a), Some(b)) => a == b,

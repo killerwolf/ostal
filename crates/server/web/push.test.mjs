@@ -80,7 +80,29 @@ test("s'abonner : la permission d'abord, puis l'abonnement, puis le serveur", as
   const [method, path, body] = calls[2];
   assert.equal(method, "POST");
   assert.equal(path, "/api/push/subscriptions");
-  assert.deepEqual(body, { endpoint: "https://web.push.apple.com/abc", keys: { p256dh: KEY, auth: "BTBZMqHH6r4Tts7J_aSIgg" }, label: "iPhone" });
+  assert.deepEqual(body, { endpoint: "https://web.push.apple.com/abc", keys: { p256dh: KEY, auth: "BTBZMqHH6r4Tts7J_aSIgg" }, label: "iPhone", explicit: true });
+});
+
+test("accès retiré : le renvoi automatique ne dit pas « explicit », et un refus désabonne le navigateur", async () => {
+  const { deps, calls, make } = fakeBrowser();
+  let sub = make(urlBase64ToUint8Array(KEY).buffer);
+  const undo = sub.unsubscribe;
+  sub.unsubscribe = async () => { await undo(); sub = null; return true; };
+  deps.registration.pushManager.getSubscription = async () => sub;
+  const sent = [];
+  deps.request = async (method, path, body) => { sent.push(body); throw Object.assign(new Error("retiré"), { status: 403, code: "forbidden" }); };
+  assert.equal(await syncOnStart("granted", async () => deps), null);
+  assert.equal("explicit" in sent[0], false);
+  assert.ok(calls.includes("unsubscribe"));
+  assert.equal(await syncOnStart("granted", async () => deps), null, "plus d'abonnement : plus rien n'est renvoyé");
+  assert.equal(sent.length, 1);
+
+  // Une panne n'est pas un refus : l'abonnement reste.
+  const down = fakeBrowser();
+  down.deps.registration.pushManager.getSubscription = async () => down.make(urlBase64ToUint8Array(KEY).buffer);
+  down.deps.request = async () => { throw Object.assign(new Error("injoignable"), { status: 0 }); };
+  await assert.rejects(currentSubscription(down.deps));
+  assert.ok(!down.calls.includes("unsubscribe"));
 });
 
 test("permission refusée : rien n'est abonné ni envoyé", async () => {

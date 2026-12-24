@@ -117,7 +117,7 @@ commandes (`Command::SetCover`, actions des règles) passent par la session du p
 - Nom affiché : nom choisi, sinon NodeLabel, ProductName, nom mDNS, ou l'identifiant.
 - Notifications : le serveur les envoie aux clients connectés (WebSocket, voir
   [protocole](protocole.md)), plus de `osascript` sur le Mac du serveur. Webhooks par `curl` :
-  présent sur macOS, arguments passés sans shell, aucune dépendance HTTP.
+  présent sur macOS, adresse et corps par l'entrée standard (jamais dans la liste des processus), aucune dépendance HTTP.
 - Graphique de puissance en escalier, avec `allow_band(false)` : sinon egui_plot remplace les
   marches verticales par une bande remplie.
 - Historique : JSON Lines par appareil, rétention 7 jours, 5 Mo maximum

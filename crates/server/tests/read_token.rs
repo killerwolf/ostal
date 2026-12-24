@@ -1,5 +1,5 @@
 //! Le jeton de lecture (widget Scriptable de l'iPhone) : il ouvre `GET /api/state` et
-//! `GET /api/events`, rien d'autre. Chaque groupe de routes est essayé : API, WebSocket (en-tête et
+//! `GET /api/events` (toujours vide pour lui), rien d'autre. Chaque groupe de routes est essayé : API, WebSocket (en-tête et
 //! sous-protocole), caméras (image et direct), événements (fiche, capture, clip, suppression),
 //! notifications, export, import, mode, jetons. Un vrai serveur HTTPS dans le processus, une fausse
 //! caméra locale, un dossier jetable, 127.0.0.1.
@@ -13,7 +13,10 @@ mod in_process;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use protocol::wire::{camera_snapshot_path, camera_stream_path, StreamKind, PROTOCOL_VERSION};
+use protocol::wire::{
+    camera_snapshot_path, camera_stream_path, DetectedClass, DetectionEventView, StreamKind,
+    PROTOCOL_VERSION,
+};
 use serde_json::json;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
@@ -66,22 +69,67 @@ async fn ws_status(client: &Client, path: &str, token: &str, subprotocol: bool) 
 }
 
 #[test]
-fn the_read_token_reads_state_and_events_and_nothing_else() {
+fn the_read_token_reads_a_short_state_and_nothing_else() {
     let rig = rig("read-token-scope");
     let client = Client::new(rig.server.addr, &rig.fingerprint);
     let read = rig.hub.generate_read_token(&rig.user_id, "iPhone").unwrap();
     let mode = rig.hub.generate_mode_token(&rig.user_id, "iPhone").unwrap();
     let camera = rig.main_only;
     common::runtime().block_on(async {
+        // Un passage reconnu et décrit, que seule une session peut lire.
+        rig.hub
+            .detection()
+            .store()
+            .save(
+                DetectionEventView {
+                    id: format!("1763500000000-{camera}"),
+                    camera_id: camera,
+                    camera_name: "Jardin".into(),
+                    classes: vec![DetectedClass::Personne],
+                    score: 0.9,
+                    start: 1_763_500_000.0,
+                    end: 1_763_500_012.0,
+                    has_clip: false,
+                    clip_s: 0.0,
+                    in_progress: false,
+                    description: Some("Une personne en manteau rouge.".into()),
+                    niveau: None,
+                    faces: Vec::new(),
+                },
+                Some(b"\xff\xd8jpeg"),
+                None,
+            )
+            .unwrap();
         // Les deux portes qu'il ouvre (la requête `?…` ne change rien).
         for path in ["/api/state", "/api/events", "/api/events?limit=1"] {
             let r = client.get(path, &read).await;
             assert_eq!(r.status, 200, "{path} : {}", r.text());
         }
-        assert!(client.get("/api/state", &read).await.json()["devices"].is_array());
+        // Les événements : la forme attendue par les anciens widgets, mais rien dedans.
+        for path in ["/api/events", "/api/events?limit=1"] {
+            let r = client.get(path, &read).await;
+            assert_eq!(r.json()["events"], json!([]), "{path}");
+            assert_eq!(r.json()["detection"]["engine"], "", "{path}");
+        }
+        // L'état réduit : les appareils et le mode, rien de plus (la liste exacte des champs).
+        let state = client.get("/api/state", &read).await.json();
+        assert!(state["devices"].is_array());
+        let fields: Vec<&String> = state.as_object().unwrap().keys().collect();
+        assert_eq!(fields, ["devices", "mode", "seq", "server_time"], "{state}");
+        // Une session, elle, reçoit toujours tout.
+        let session = login(&client).await;
+        let full = client.get("/api/state", &session).await.json();
+        for field in ["plan", "rules", "rule_runs", "cameras", "pairing_busy"] {
+            assert!(!full[field].is_null(), "{field} : {full}");
+        }
+        let events = client.get("/api/events?limit=1", &session).await.json();
+        assert_eq!(events["events"][0]["camera_name"], "Jardin");
+        assert_eq!(state["devices"], full["devices"]);
+        assert_eq!(state["mode"], full["mode"]);
 
         // Toutes les autres : 401, comme sans jeton.
-        let event = "/api/events/20261120T101010Z-0000000000000001";
+        let event = format!("/api/events/1763500000000-{camera}");
+        let event = event.as_str();
         let snapshot = camera_snapshot_path(camera);
         let stream = camera_stream_path(camera, StreamKind::Main);
         let routes: Vec<(&str, String)> = vec![
@@ -97,6 +145,12 @@ fn the_read_token_reads_state_and_events_and_nothing_else() {
             ("DELETE", event.into()),
             ("GET", format!("{event}/snapshot")),
             ("GET", format!("{event}/clip")),
+            ("GET", protocol::wire::FACES_STATUS_PATH.into()),
+            ("GET", protocol::wire::FACES_GROUPS_PATH.into()),
+            ("GET", "/api/faces/thumb/abc".into()),
+            ("GET", protocol::presence::PEOPLE_PATH.into()),
+            ("GET", protocol::presence::PHONES_PATH.into()),
+            ("GET", "/api/me/installations".into()),
             ("GET", "/api/push".into()),
             ("PUT", "/api/push".into()),
             ("POST", "/api/push/subscriptions".into()),

@@ -3346,6 +3346,7 @@ fn the_cameras_decide_and_a_request_reaches_the_phones_of_its_owner_only() {
         },
         label: "iPhone".into(),
         categories: None,
+        explicit: false,
     }
     };
     let dir = common::temp_dir("mcp-e3-cameras");

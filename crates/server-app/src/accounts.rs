@@ -195,31 +195,24 @@ pub fn clock() -> (f64, i64) {
 }
 
 /// Coupe la connexion `id` (n'importe quelle personne : c'est la fenêtre du serveur) : sa session,
-/// et ses raccourcis et son widget (le jeton d'un téléphone perdu ne doit plus rien pouvoir).
-/// Rend `true` si elle existait encore ou si elle avait encore des jetons. Peut attendre quelques
+/// ses raccourcis, son widget et les agents d'IA qu'elle a créés (un téléphone perdu ne doit plus
+/// rien pouvoir). Rend `true` si elle existait encore ou si quelque chose venait encore d'elle. Peut attendre quelques
 /// secondes si une préparation de raccourcis est en cours.
 pub fn cut_connection(auth: &Auth, hub: Option<&Hub>, id: &str) -> Result<bool, String> {
-    // Son nom, pris avant la coupure, pour le journal d'audit.
-    let name = auth
-        .sessions
-        .connections()
-        .into_iter()
-        .find(|c| c.id == id)
-        .map(|c| c.name);
-    let cut = auth.sessions.cut_connection(None, id);
-    let revoked = match hub {
-        Some(hub) => hub
-            .revoke_installation_tokens(None, id)
-            .map_err(|e| e.detail.unwrap_or_else(|| "écriture impossible".into()))?,
-        None => 0,
+    ostal_server::net::cut::cut_connection(auth, hub, None, id, &Who::server_app())
+        .map_err(|e| e.detail.unwrap_or_else(|| "écriture impossible".into()))
+}
+
+/// Les appareils abonnés aux notifications avant la mise à jour et jamais rouverts depuis, chez la
+/// personne de cette connexion : la coupure les oublie aussi, il faudra y rouvrir Ostal.
+pub fn to_reopen(auth: &Auth, hub: &Hub, id: &str) -> Vec<String> {
+    let connections = auth.sessions.connections();
+    let Some(c) = connections.iter().find(|c| c.id == id) else {
+        return Vec::new();
     };
-    let done = cut > 0 || revoked > 0;
-    if let (true, Some(hub)) = (done, hub) {
-        hub.audit().record(
-            Entry::new(Action::ConnectionCut, &Who::server_app()).target(name.unwrap_or_default()),
-        );
-    }
-    Ok(done)
+    let status = hub.push().status_for(&c.user_id);
+    let unlinked = status.subscriptions.iter().filter(|s| s.unlinked);
+    unlinked.map(|s| format!("« {} »", s.label)).collect()
 }
 
 /// « 3 connexions », « 1 connexion », « aucune connexion ».

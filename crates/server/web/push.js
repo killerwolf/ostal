@@ -9,7 +9,11 @@
 //   **première** attente du gestionnaire (Safari refuse sinon : il faut un geste de l'utilisateur) ;
 //   la clé publique du serveur est donc chargée avant (à l'ouverture des réglages) ;
 // - un abonnement fait avec une autre clé (clé du serveur recréée) est remplacé ;
-// - le serveur garde l'abonnement par appareil ; le même abonnement renvoyé garde le même `id`.
+// - le serveur garde l'abonnement par appareil ; le même abonnement renvoyé garde le même `id` ;
+// - il s'arrête à la déconnexion, à la coupure et au nouveau mot de passe, pas quand la session expire :
+//   il reste alors dans la liste, et se rattache à la reconnexion ;
+// - l'accès retiré ne revient pas tout seul : le renvoi automatique est alors refusé (403) et le
+//   navigateur se désabonne ; seul un toucher sur « Autoriser » (`explicit`) le remet.
 
 export const SUBSCRIPTIONS_PATH = "/api/push/subscriptions";
 
@@ -152,18 +156,31 @@ export async function subscribe(deps) {
   if (!subscription) {
     subscription = await manager.subscribe({ userVisibleOnly: true, applicationServerKey: urlBase64ToUint8Array(deps.publicKey) });
   }
-  const view = await deps.request("POST", SUBSCRIPTIONS_PATH, subscriptionBody(subscription, deps.label));
+  const view = await deps.request("POST", SUBSCRIPTIONS_PATH, { ...subscriptionBody(subscription, deps.label), explicit: true });
   return { status: "subscribed", view };
 }
 
 /**
  * L'abonnement de cet appareil tel que le serveur le connaît, sans rien demander à l'utilisateur :
- * renvoyé au serveur s'il existe (il le retrouve, ou le reprend s'il l'avait perdu). `null` sinon.
+ * renvoyé au serveur s'il existe (il le retrouve, ou le reprend s'il l'avait perdu). `null` sinon, ou
+ * si l'accès de cet appareil a été retiré : le navigateur se désabonne alors aussi.
  */
 export async function currentSubscription(deps) {
   const subscription = await deps.registration.pushManager.getSubscription();
   if (!subscription || !sameKey(subscription, deps.publicKey)) return null;
-  return deps.request("POST", SUBSCRIPTIONS_PATH, subscriptionBody(subscription, deps.label));
+  try {
+    return await deps.request("POST", SUBSCRIPTIONS_PATH, subscriptionBody(subscription, deps.label));
+  } catch (error) {
+    if (error?.code !== "forbidden") throw error;
+    await forgetHere(deps.registration);
+    return null;
+  }
+}
+
+/** Désabonne le navigateur, sans le serveur. */
+export async function forgetHere(registration) {
+  const subscription = await registration.pushManager.getSubscription();
+  if (subscription) await subscription.unsubscribe();
 }
 
 /**
@@ -182,8 +199,7 @@ export async function syncOnStart(permission, loadDeps) {
 /** Désabonne cet appareil : sur le serveur d'abord, puis dans le navigateur. */
 export async function unsubscribe(deps, id) {
   if (id) await deps.request("DELETE", `${SUBSCRIPTIONS_PATH}/${encodeURIComponent(id)}`);
-  const subscription = await deps.registration.pushManager.getSubscription();
-  if (subscription) await subscription.unsubscribe();
+  await forgetHere(deps.registration);
 }
 
 /** La page à ouvrir au toucher d'une notification : même origine, sous `/app/`, sinon l'accueil.

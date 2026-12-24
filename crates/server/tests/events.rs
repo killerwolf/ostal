@@ -16,6 +16,20 @@ use common::Client;
 
 const PASSWORD: &str = "mot-de-passe-jetable-du-test";
 
+/// Les lignes du journal d'activité qui portent cette action.
+fn audit_lines(dir: &std::path::Path, action: &str) -> Vec<serde_json::Value> {
+    let mut lines = Vec::new();
+    for file in std::fs::read_dir(dir.join("serveur/audit")).unwrap() {
+        let text = std::fs::read_to_string(file.unwrap().path()).unwrap();
+        lines.extend(
+            text.lines()
+                .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+                .filter(|l| l["action"] == action),
+        );
+    }
+    lines
+}
+
 #[test]
 fn events_are_listed_served_with_ranges_and_deleted_under_the_session() {
     let dir = common::temp_dir("events");
@@ -165,6 +179,12 @@ fn events_are_listed_served_with_ranges_and_deleted_under_the_session() {
             )
             .await;
         assert_eq!(again.status, 404);
+        // L'effacement laisse une trace, avec le nom de la caméra ; un événement inconnu, rien.
+        let lines = audit_lines(&dir, "event_deleted");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["target"], "Entrée");
+        assert_eq!(lines[0]["result"], "ok");
+        assert_eq!(lines[0]["user"], rig.user_id.as_str());
         assert_eq!(
             client
                 .get(&format!("/api/events/{}/clip", event.id), &token)

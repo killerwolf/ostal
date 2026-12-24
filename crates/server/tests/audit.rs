@@ -629,3 +629,71 @@ fn a_lockout_is_written_once_per_minute_not_once_per_request() {
     );
     drop(server);
 }
+
+/// Effacer un historique et changer le plan laissent une trace. Un plan renvoyé à l'identique
+/// n'écrit rien, et une série de retouches ne fait qu'une ligne.
+#[test]
+fn clearing_a_history_and_changing_the_plan_are_written() {
+    let dir = temp_dir("audit-erase");
+    let server = Server::start(&dir);
+    let client = server.client();
+    let lines = |action: &str| -> Vec<Value> {
+        raw(&dir)
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .filter(|l| l["action"] == action)
+            .collect()
+    };
+    runtime().block_on(async {
+        let phone = token_of(
+            &login_with(
+                &client,
+                USER,
+                PASSWORD,
+                Some(installation("iphone-0001", "iPhone de Hamdi")),
+            )
+            .await,
+        );
+        let clear = |id: u64| {
+            let (client, phone) = (&client, &phone);
+            async move {
+                client
+                    .request(
+                        "DELETE",
+                        &format!("/api/devices/{id}/history"),
+                        Some(phone),
+                        None,
+                    )
+                    .await
+                    .status
+            }
+        };
+        assert_eq!(clear(PLUG).await, 202);
+        assert_eq!(clear(999_999).await, 404);
+        let cleared = lines("history_cleared");
+        assert_eq!(cleared.len(), 2, "{cleared:?}");
+        assert!(cleared[0]["target"].as_str().is_some_and(|t| !t.is_empty()));
+        assert_eq!(cleared[0]["result"], "ok");
+        assert_eq!(cleared[0]["connection"]["name"], "iPhone de Hamdi");
+        assert_eq!(cleared[1]["result"], "error");
+
+        let mut plan = client.get("/api/plan", &phone).await.json();
+        let r = client.send_json("PUT", "/api/plan", &phone, &plan).await;
+        assert_eq!(r.status, 200, "{}", r.text());
+        assert_eq!(lines("plan_changed").len(), 0, "plan inchangé");
+        for name in ["Rez-de-jardin", "Rez-de-cour"] {
+            plan["floors"][0]["name"] = json!(name);
+            let r = client.send_json("PUT", "/api/plan", &phone, &plan).await;
+            assert_eq!(r.status, 200, "{}", r.text());
+        }
+        let changed = lines("plan_changed");
+        assert_eq!(changed.len(), 1, "{changed:?}");
+        assert_eq!(changed[0]["result"], "ok");
+        assert_eq!(changed[0]["connection"]["name"], "iPhone de Hamdi");
+        // Un plan refusé est une autre ligne.
+        plan["floors"] = json!([]);
+        let r = client.send_json("PUT", "/api/plan", &phone, &plan).await;
+        assert_eq!(r.status, 400, "{}", r.text());
+        assert_eq!(lines("plan_changed").len(), 2);
+    });
+}

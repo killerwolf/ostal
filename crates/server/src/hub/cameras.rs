@@ -16,18 +16,26 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use tokio::sync::mpsc;
 
+use protocol::mode::HomeMode;
 use protocol::wire::{
     CameraBehavior, CameraStatus, CameraView, DetectionEventView, DetectionSettings, StreamInfo,
     WireEvent,
 };
 
 use crate::cameras::{
-    self, CameraAdmin, CameraBook, CameraDraft, CameraError, CameraTest, ProbeError, StreamKind,
-    StreamTest, Target, ViewerLease, Wake,
+    self, CameraAdmin, CameraBook, CameraDraft, CameraError, CameraTest, ProbeError, StoredCamera,
+    StreamKind, StreamTest, Target, ViewerLease, Wake,
 };
 use crate::persistence;
+use crate::push::CameraWatch;
 
 use super::{Hub, HubState};
+
+/// La caméra est-elle à analyser dans ce mode ? En Surveillance, avec au moins une classe suivie (sinon
+/// il n'y a rien à détecter : pas de connexion pour rien).
+fn is_watched(camera: &StoredCamera, mode: HomeMode) -> bool {
+    camera.behavior(mode) == CameraBehavior::Surveillance && !camera.detection.classes.is_empty()
+}
 
 impl Hub {
     /// Les caméras vues par les clients : sans adresse ni mot de passe.
@@ -181,11 +189,46 @@ impl Hub {
         st.cameras
             .cameras()
             .iter()
-            .filter(|c| c.behavior(st.mode) == CameraBehavior::Surveillance)
-            // Aucune classe suivie : rien à détecter, pas de connexion pour rien.
-            .filter(|c| !c.detection.classes.is_empty())
+            .filter(|c| is_watched(c, st.mode))
             .map(|c| (c.id, c.name.clone(), c.preferred_kind()))
             .collect()
+    }
+
+    /// Démarre le fil des notifications, qui annonce aussi les pannes : celles des appareils lui
+    /// arrivent par les événements, celles des caméras se relisent ici.
+    pub fn start_notifications(self: &Arc<Self>) {
+        let hub = Arc::downgrade(self);
+        self.push().set_camera_source(Arc::new(move || {
+            hub.upgrade().map(|hub| hub.camera_watch())
+        }));
+        self.push().start();
+    }
+
+    /// Toutes les caméras, pour l'annonce des pannes (voir `push/`). L'état est celui du dernier essai :
+    /// une caméra éteinte garde le sien.
+    pub(crate) fn camera_watch(&self) -> Vec<CameraWatch> {
+        let mut cameras: Vec<CameraWatch> = {
+            let st = self.lock();
+            let cameras = st.cameras.cameras().iter();
+            cameras
+                .map(|c| CameraWatch {
+                    id: c.id,
+                    name: c.name.clone(),
+                    watched: is_watched(c, st.mode),
+                    status: st
+                        .cameras
+                        .status(c.id)
+                        .cloned()
+                        .unwrap_or(CameraStatus::Unknown),
+                })
+                .collect()
+        };
+        // Le nettoyage reprend le verrou de l'état.
+        let clean = self.push_cleaner();
+        for camera in &mut cameras {
+            camera.name = clean(&camera.name);
+        }
+        cameras
     }
 
     /// Les réglages de détection d'une caméra et son nom (`None` : caméra inconnue).

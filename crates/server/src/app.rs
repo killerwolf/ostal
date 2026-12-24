@@ -140,8 +140,8 @@ impl Server {
             commands: backend.sender(),
         }));
 
-        // Le fil des notifications web push : il surveille aussi les appareils injoignables.
-        hub.push().start();
+        // Les notifications web push, et la surveillance des appareils et caméras injoignables.
+        hub.start_notifications();
         // Les volets des extensions (Somfy) reviennent depuis leur dernier état connu, sans appel
         // réseau.
         hub.sync_extension_devices();

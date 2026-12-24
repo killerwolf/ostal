@@ -24,8 +24,9 @@ use protocol::wire::{
     self, ApiError, ErrorCode, EventsResponse, EVENTS_DEFAULT_LIMIT, EVENTS_MAX_LIMIT,
 };
 
-use super::routes::{require, ApiErr};
+use super::routes::{audit, require, ApiErr, Ctx, ReadOnly};
 use super::AppState;
+use crate::audit::{Action, Entry};
 use crate::detection::Part;
 use crate::rights::Capability;
 use crate::security::sessions::SessionInfo;
@@ -64,10 +65,19 @@ fn checked(id: &str) -> Result<&str, ApiErr> {
     }
 }
 
+/// Un jeton de lecture reçoit une liste vide : le widget ne lit plus les événements, mais les
+/// anciens demandent `?limit=1` et casseraient sur un refus. Ni nom, ni visage, ni description.
 async fn list(
     State(state): State<AppState>,
+    read_only: Option<Extension<ReadOnly>>,
     q: Result<Query<ListQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Result<Json<EventsResponse>, ApiErr> {
+    if read_only.is_some() {
+        return Ok(Json(EventsResponse {
+            events: Vec::new(),
+            detection: Default::default(),
+        }));
+    }
     let Query(q) = q.map_err(|_| bad("paramètres invalides"))?;
     let camera = match q.camera.as_deref() {
         None | Some("") => None,
@@ -102,16 +112,29 @@ async fn one(State(state): State<AppState>, Path(id): Path<String>) -> Result<Re
 
 async fn remove(
     State(state): State<AppState>,
+    Ctx(who): Ctx,
     Extension(session): Extension<SessionInfo>,
     Path(id): Path<String>,
 ) -> Result<Response, ApiErr> {
     require(&state, &session.user_id, Capability::ControlDevices)?;
     let id = checked(&id)?.to_string();
     let detection = state.hub.detection().clone();
-    let removed = tokio::task::spawn_blocking(move || detection.store().delete(&id))
-        .await
-        .map_err(|_| ApiErr(ApiError::new(ErrorCode::Internal)))?;
-    if removed {
+    let removed = tokio::task::spawn_blocking(move || {
+        // Le nom de la caméra, lu avant : après, l'événement n'existe plus.
+        let camera = detection.store().get(&id).map(|e| e.camera_name);
+        detection
+            .store()
+            .delete(&id)
+            .then(|| camera.unwrap_or_default())
+    })
+    .await
+    .map_err(|_| ApiErr(ApiError::new(ErrorCode::Internal)))?;
+    if let Some(camera) = removed {
+        audit(
+            &state,
+            Entry::new(Action::EventDeleted, &who).target(camera),
+        )
+        .await;
         Ok((
             StatusCode::ACCEPTED,
             Json(wire::Accepted { accepted: true }),

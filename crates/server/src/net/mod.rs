@@ -8,6 +8,7 @@ mod agents;
 mod body;
 mod camera_snapshot;
 mod camera_stream;
+pub mod cut;
 mod events;
 mod extensions;
 mod faces;
@@ -33,6 +34,7 @@ use tokio::sync::{watch, Semaphore};
 use tower::ServiceExt;
 
 use crate::hub::Hub;
+use crate::push::links::Link;
 use crate::security::account::AccountStore;
 use crate::security::limiter::LoginLimiter;
 pub use crate::security::network::ClientIp;
@@ -137,7 +139,9 @@ impl Auth {
             Some(info)
         } else {
             // Coupée : on la retire pour de bon.
-            self.sessions.revoke(&info.id);
+            if let Err(e) = self.sessions.revoke(&info.id) {
+                log::error!("session coupée non effacée du disque : {e:#}");
+            }
             None
         }
     }
@@ -147,6 +151,23 @@ impl Auth {
     pub fn is_live(&self, session: &SessionInfo) -> bool {
         self.sessions.is_live(&session.id)
             && self.accounts.is_current(&session.user_id, session.epoch)
+    }
+
+    /// L'état d'un abonnement aux notifications, d'après sa personne et l'époque de la session qui l'a
+    /// envoyé (`None` : abonnement d'avant ce lien ; il vaut tant que le mot de passe n'a pas changé).
+    /// Une session expirée n'y change rien ; une coupure retire l'abonnement (`net/cut.rs`).
+    pub fn push_link(&self, user_id: &str, epoch: Option<u64>) -> Link {
+        // Sans aucun compte (liste illisible ou vide), rien n'est jugé fini.
+        if !self.accounts.exists() {
+            return Link::Paused;
+        }
+        match (epoch, self.accounts.user(user_id)) {
+            (Some(epoch), Some(u)) if u.active && u.session_epoch == epoch => Link::Alive,
+            (Some(_), _) => Link::Dead,
+            (None, Some(u)) if u.access_epoch != 0 => Link::Dead,
+            (None, Some(u)) if u.active => Link::Alive,
+            (None, _) => Link::Paused,
+        }
     }
 }
 
@@ -235,13 +256,13 @@ pub fn start(
         signer: config.shortcut_signer,
         listen: addr,
     };
-    // Les appareils d'une personne désactivée ne reçoivent plus de notifications.
+    // Un téléphone coupé, déconnecté, ou d'une personne désactivée ne reçoit plus de notifications.
     {
         let auth = state.auth.clone();
         state
             .hub
             .push()
-            .set_owner_filter(Arc::new(move |user| auth.accounts.is_active(user)));
+            .set_link_filter(Arc::new(move |user, epoch| auth.push_link(user, epoch)));
     }
     // Une demande d'agent que l'app ne montre plus (traitée, agent révoqué, accès des agents coupé) ne
     // donne plus de notification.
@@ -338,6 +359,14 @@ async fn sweep_agent_reads(hub: Arc<Hub>, auth: Arc<Auth>, mut shutdown: watch::
                 write(&hub, auth.agent_reads.flush_due(crate::events::now_unix())).await;
                 // Les demandes d'agent restées sans réponse : une ligne « expirée » chacune.
                 write(&hub, auth.confirmations.sweep()).await;
+                // Un mot de passe changé en ligne de commande ou depuis la fenêtre ; les
+                // appareils à prévenir ou à oublier.
+                let hub = hub.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    hub.purge_stale_tokens();
+                    hub.push().sweep_links();
+                })
+                .await;
             }
             _ = shutdown.changed() => return,
         }

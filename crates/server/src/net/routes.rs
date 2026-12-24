@@ -727,8 +727,9 @@ async fn require_session(
         return next.run(request).await;
     }
     // Le jeton de lecture (widget de l'iPhone) : seulement sur les deux routes de lecture, et
-    // seulement dans `Authorization` (jamais par le sous-protocole d'un WebSocket). Les deux
-    // gestionnaires ne lisent pas la session : aucune extension n'est posée.
+    // seulement dans `Authorization` (jamais par le sous-protocole d'un WebSocket). Aucune session
+    // n'est posée ; [`ReadOnly`] dit au gestionnaire de l'état de n'en donner que l'essentiel, et
+    // à celui des événements de n'en donner aucun.
     if is_read_route(request.method(), request.uri().path()) {
         if let Some(token) = bearer(request.headers()) {
             // Le jeton d'une personne désactivée ne vaut plus rien.
@@ -737,6 +738,7 @@ async fn require_session(
                 .verify_read_token(token)
                 .is_some_and(|t| state.auth.accounts.is_active(&t.user_id))
             {
+                request.extensions_mut().insert(ReadOnly);
                 return next.run(request).await;
             }
             // Ni session ni jeton de lecture. Rien ne distingue une session expirée d'un essai :
@@ -757,6 +759,21 @@ async fn require_session(
         }
     }
     ApiErr(ApiError::new(ErrorCode::Unauthorized)).into_response()
+}
+
+/// La requête est acceptée par un jeton de lecture (widget), pas par une session.
+#[derive(Clone, Copy)]
+pub(super) struct ReadOnly;
+
+/// L'état que reçoit un jeton de lecture : ce dont le widget se sert, rien d'autre. Le jeton est en
+/// clair dans le script de l'iPhone : ni règles (leurs webhooks portent des clés), ni exécutions,
+/// ni plan, ni caméras.
+#[derive(serde::Serialize)]
+struct ReadState {
+    seq: u64,
+    server_time: f64,
+    devices: Vec<wire::DeviceView>,
+    mode: Option<protocol::mode::HomeMode>,
 }
 
 /// Les seules routes qu'ouvre le jeton de lecture (le chemin exact, sans la requête `?…`).
@@ -1167,8 +1184,28 @@ async fn logout(
     State(state): State<AppState>,
     Ctx(who): Ctx,
     Extension(session): Extension<SessionInfo>,
-) -> StatusCode {
-    state.auth.sessions.revoke(&session.id);
+) -> ApiResult<StatusCode> {
+    let (auth, hub) = (state.auth.clone(), state.hub.clone());
+    let result = blocking(move || {
+        let connection = auth.sessions.connection_of(&session.id);
+        let revoked = auth.sessions.revoke(&session.id);
+        // Ses notifications s'arrêtent avec elle (ses raccourcis, son widget et ses agents, non :
+        // c'est « Retirer l'accès » depuis un autre appareil qui les coupe).
+        let silenced = connection.map_or(Ok(0), |connection| {
+            hub.push()
+                .drop_connection(Some(&session.user_id), &connection, &[])
+        });
+        revoked
+            .and_then(|_| silenced.map_err(|_| anyhow::anyhow!("abonnement non oublié")))
+            .map_err(|e| {
+                log::error!("déconnexion non enregistrée : {e:#}");
+                ApiError::with_detail(
+                    ErrorCode::Internal,
+                    "la déconnexion n'a pas pu être enregistrée sur le serveur (disque plein ?)",
+                )
+            })
+    })
+    .await;
     let name = who
         .connection
         .as_ref()
@@ -1177,10 +1214,12 @@ async fn logout(
         &state,
         Entry::new(Action::ConnectionCut, &who)
             .target(name)
-            .detail("logout"),
+            .detail("logout")
+            .outcome(&result),
     )
     .await;
-    StatusCode::NO_CONTENT
+    result?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `GET /api/me/installations` : les connexions ouvertes sur le compte de la personne (jamais
@@ -1210,42 +1249,23 @@ async fn my_connections(
 }
 
 /// `DELETE /api/me/installations/{id}` : coupe une connexion de la personne. Son jeton de session,
-/// ses raccourcis et son widget cessent de marcher tout de suite ; ses flux ouverts se ferment. Les connexions des
-/// autres comptes ne se coupent pas d'ici (404, comme si elles n'existaient pas).
+/// ses raccourcis, son widget et les agents d'IA qu'elle a créés cessent de marcher tout de suite ;
+/// ses flux ouverts se ferment (voir `net::cut`). Les connexions des autres comptes ne se coupent
+/// pas d'ici (404, comme si elles n'existaient pas).
 async fn cut_connection(
     State(state): State<AppState>,
     Ctx(who): Ctx,
     Extension(session): Extension<SessionInfo>,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
-    // Son nom, pris avant la coupure : après, la connexion n'existe plus.
-    let name = state
-        .auth
-        .sessions
-        .connections()
-        .into_iter()
-        .find(|c| c.id == id && c.user_id == session.user_id)
-        .map(|c| c.name);
-    // Les sessions d'abord : plus aucune ne peut préparer de nouveaux raccourcis pour cette
-    // connexion. Puis ses raccourcis et son widget, même si la session avait déjà expiré :
-    // couper un téléphone perdu le coupe vraiment.
-    let cut = state
-        .auth
-        .sessions
-        .cut_connection(Some(&session.user_id), &id);
-    let hub = state.hub.clone();
-    let user_id = session.user_id.clone();
-    let connection = id.clone();
-    let revoked =
-        blocking(move || hub.revoke_installation_tokens(Some(&user_id), &connection)).await?;
-    if cut == 0 && revoked == 0 {
+    let (auth, hub) = (state.auth.clone(), state.hub.clone());
+    let cut = blocking(move || {
+        super::cut::cut_connection(&auth, Some(&hub), Some(&session.user_id), &id, &who)
+    })
+    .await?;
+    if !cut {
         return Err(ApiError::new(ErrorCode::NotFound).into());
     }
-    audit(
-        &state,
-        Entry::new(Action::ConnectionCut, &who).target(name.unwrap_or_default()),
-    )
-    .await;
     log::info!("connexion coupée par son propriétaire");
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1254,8 +1274,22 @@ async fn cut_connection(
 // État, plan, règles
 // ---------------------------------------------------------------------------
 
-async fn full_state(State(state): State<AppState>) -> Json<Snapshot> {
-    Json(state.hub.current_snapshot())
+/// L'état complet pour une session, réduit ([`ReadState`]) pour un jeton de lecture.
+async fn full_state(
+    State(state): State<AppState>,
+    read_only: Option<Extension<ReadOnly>>,
+) -> Response {
+    let full: Snapshot = state.hub.current_snapshot();
+    if read_only.is_none() {
+        return Json(full).into_response();
+    }
+    Json(ReadState {
+        seq: full.seq,
+        server_time: full.server_time,
+        devices: full.devices,
+        mode: full.mode,
+    })
+    .into_response()
 }
 
 async fn rule_runs(State(state): State<AppState>) -> Json<Vec<wire::RuleRunView>> {
@@ -1274,15 +1308,34 @@ async fn get_plan(State(state): State<AppState>) -> Json<TextIds<HomePlan>> {
     Json(TextIds(state.hub.plan()))
 }
 
+/// Le client Mac enregistre le plan à chaque retouche : une ligne au journal par connexion et par
+/// tranche de ce délai (la première), pas une par meuble déplacé.
+const PLAN_LOG_WINDOW_S: f64 = 300.0;
+
 async fn put_plan(
     State(state): State<AppState>,
+    Ctx(who): Ctx,
     Extension(session): Extension<SessionInfo>,
     ApiJson(TextIds(plan)): ApiJson<TextIds<HomePlan>>,
 ) -> ApiResult<Json<TextIds<HomePlan>>> {
     require(&state, &session.user_id, Capability::EditPlan)?;
     let hub = state.hub.clone();
-    blocking(move || hub.set_plan(plan)).await?;
-    Ok(Json(TextIds(state.hub.plan())))
+    let before = state.hub.plan();
+    let result = blocking(move || hub.set_plan(plan)).await;
+    let after = state.hub.plan();
+    // Un plan renvoyé à l'identique n'est pas un changement.
+    if result.is_err() || after != before {
+        let word = if result.is_ok() { "ok" } else { "error" };
+        audit_throttled(
+            &state,
+            format!("plan:{word}:{}", session.id),
+            PLAN_LOG_WINDOW_S,
+            Entry::new(Action::PlanChanged, &who).outcome(&result),
+        )
+        .await;
+    }
+    result?;
+    Ok(Json(TextIds(after)))
 }
 
 async fn get_rules(State(state): State<AppState>) -> Json<TextIds<RuleSet>> {
@@ -1582,11 +1635,22 @@ async fn history_csv(
 
 async fn clear_history(
     State(state): State<AppState>,
+    Ctx(who): Ctx,
     Extension(session): Extension<SessionInfo>,
     Path(id): Path<String>,
 ) -> ApiResult<Response> {
     require(&state, &session.user_id, Capability::ControlDevices)?;
-    state.hub.clear_history(parse_id(&id)?)?;
+    let id = parse_id(&id)?;
+    let name = state.hub.device_name(id);
+    let result = state.hub.clear_history(id);
+    audit(
+        &state,
+        Entry::new(Action::HistoryCleared, &who)
+            .target(name.unwrap_or_default())
+            .outcome(&result),
+    )
+    .await;
+    result?;
     Ok(accepted())
 }
 

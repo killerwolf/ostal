@@ -10,12 +10,15 @@ dans cette version.
 |---|---|
 | `login` | connexion réussie, ou refusée (`result: refused`) ; « trop d'essais » porte `detail: lockout` |
 | `new_connection` | première connexion depuis un téléphone ou un ordinateur |
-| `connection_cut` | connexion coupée (par son propriétaire, par Ostal Server) ou déconnexion (`detail: logout`) |
-| `password_changed`, `user_created`, `user_disabled`, `user_enabled` | comptes, depuis la ligne de commande ou Ostal Server |
+| `connection_cut` | connexion coupée (par son propriétaire, par Ostal Server) ou déconnexion (`detail: logout`) ; `result: error` si cela n'a pas pu être enregistré |
+| `password_changed`, `user_created`, `user_disabled`, `user_enabled` | comptes, depuis la ligne de commande ou Ostal Server. `password_changed` dit aussi que tous les accès du compte sont coupés (raccourcis, widget, agents), sans une ligne pour chacun |
 | `mode_changed` | seulement quand le mode change vraiment ; `target` est le mode, `source` dit d'où il vient |
 | `device_command` | marche/arrêt d'une prise, volet ; `target` est le nom de l'équipement, `detail` la commande. Un agent d'IA écrit la sienne avec `source: "agent"` et son libellé |
 | `automation_changed`, `automation_tested` | automatisations |
 | `device_paired`, `device_removed` | appairage (le code n'est jamais écrit) et suppression d'un équipement |
+| `event_deleted` | un événement de caméra effacé ; `target` est le nom de la caméra |
+| `history_cleared` | l'historique d'un équipement effacé ; `target` est son nom |
+| `plan_changed` | le plan de la maison changé pour de bon (un plan renvoyé à l'identique n'écrit rien) ; une ligne au plus par connexion et par 5 minutes, car l'app Mac enregistre à chaque retouche |
 | `export`, `import` | sauvegarde (un `import` n'est écrit que s'il est vraiment lancé, pas pour sa vérification) |
 | `presence` | « Je pars » et « Je rentre » |
 | `agent_created`, `agent_revoked`, `agent_switch`, `agent_lists` | un agent d'IA créé (`target` : son libellé, `detail` : la personne) ou révoqué, depuis la fenêtre d'Ostal Server (« Créer un agent », « Révoquer », « Tout couper » ; la création porte le compte de l'agent dans `detail`), la route de l'app web (la ligne porte la personne) ou la ligne de commande ; l'interrupteur de l'accès des agents allumé ou éteint (`detail: on` ou `off`) ; les listes « jamais » et « sensible » réécrites (`detail: N:M`, le nombre d'appareils de chaque liste, jamais leurs noms). Jamais le jeton. Voir [Agents d'IA](agents-ia.md) |

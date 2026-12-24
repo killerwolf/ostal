@@ -192,6 +192,12 @@ fn check_rules(set: &RuleSet) -> Result<(), ApiError> {
                             "adresse de webhook invalide (http:// ou https:// attendu, sans espace)",
                         ));
                     }
+                    // `curl` ne peut pas l'envoyer : l'appel échouerait à chaque fois.
+                    if rule.enabled && body.contains('\0') {
+                        return Err(bad(
+                            "le corps du webhook contient un caractère nul : effacez-le et retapez le texte",
+                        ));
+                    }
                 }
                 // Anti-boucle : une règle « quand le mode devient X » qui change le mode garde un
                 // délai minimal (deux règles se renvoyant la balle sont bornées par ce délai).

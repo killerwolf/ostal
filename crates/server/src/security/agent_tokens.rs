@@ -104,6 +104,14 @@ struct Entry {
     created: f64,
     /// Secondes Unix.
     expires: f64,
+    /// Époque d'accès de la personne à la création (0 pour les agents d'avant ce champ) : un
+    /// nouveau mot de passe la change, et le jeton ne vaut plus.
+    #[serde(default)]
+    epoch: u64,
+    /// La connexion (téléphone, ordinateur) qui a créé l'agent depuis l'app web : la couper le
+    /// révoque. Absent : créé depuis Ostal Server ou en ligne de commande, ou avant ce champ.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    connection_id: Option<String>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -311,11 +319,19 @@ pub fn add(dir: &Path, user_id: &str, label: &str, days: u32) -> Result<(AgentIn
     add_with(dir, user_id, label, days, &[Scope::Read], &[])
 }
 
-/// Crée un jeton d'agent avec les droits demandés (fenêtre d'Ostal Server ou route de l'app web). **L'appelant a déjà
-/// vérifié** que la personne a elle-même chacun de ces droits et que les appareils existent ; ici
-/// on garde ce qui tient au fichier : durée, droits normalisés, appareils en identifiants décimaux
-/// canoniques (20 au plus, seulement avec le droit « commandes », aucun dans la liste « jamais »),
-/// 16 agents par personne, un libellé par personne.
+/// D'où vient un agent créé par une session de l'app web.
+pub struct Origin<'a> {
+    /// La connexion à laquelle le rattacher (voir `sessions::ConnectionRecord::id`).
+    pub connection_id: &'a str,
+    /// Cette session vit-elle encore ? Vérifié **sous le verrou du fichier**, juste avant
+    /// d'écrire : une connexion coupée entre-temps ne laisse pas un agent neuf derrière elle.
+    pub still_live: &'a dyn Fn() -> bool,
+}
+
+/// Le refus d'une création dont la connexion vient d'être coupée.
+pub const ORIGIN_GONE: &str = "cette connexion vient d'être coupée";
+
+/// Comme [`add_from`], sans connexion : la fenêtre d'Ostal Server et la ligne de commande.
 pub fn add_with(
     dir: &Path,
     user_id: &str,
@@ -323,6 +339,23 @@ pub fn add_with(
     days: u32,
     scopes: &[Scope],
     devices: &[u64],
+) -> Result<(AgentInfo, String)> {
+    add_from(dir, user_id, label, days, scopes, devices, None)
+}
+
+/// Crée un jeton d'agent avec les droits demandés (fenêtre d'Ostal Server ou route de l'app web). **L'appelant a déjà
+/// vérifié** que la personne a elle-même chacun de ces droits et que les appareils existent ; ici
+/// on garde ce qui tient au fichier : durée, droits normalisés, appareils en identifiants décimaux
+/// canoniques (20 au plus, seulement avec le droit « commandes », aucun dans la liste « jamais »),
+/// 16 agents par personne, un libellé par personne.
+pub fn add_from(
+    dir: &Path,
+    user_id: &str,
+    label: &str,
+    days: u32,
+    scopes: &[Scope],
+    devices: &[u64],
+    origin: Option<Origin<'_>>,
 ) -> Result<(AgentInfo, String)> {
     if days == 0 || days > MAX_DAYS {
         bail!("la durée va de 1 à {MAX_DAYS} jours");
@@ -338,6 +371,12 @@ pub fn add_with(
         bail!("{MAX_DEVICES_PER_AGENT} appareils permis au plus par agent");
     }
     edit(dir, |file| {
+        // L'époque avant la sonde : un mot de passe changé après elle rend l'agent caduc.
+        let epoch = super::account::access_epoch_of(dir, user_id)?.unwrap_or_default();
+        if origin.as_ref().is_some_and(|o| !(o.still_live)()) {
+            bail!("{ORIGIN_GONE}");
+        }
+        file.agents.retain(|e| !is_stale(dir, e));
         if file.agents.iter().filter(|e| e.user_id == user_id).count() >= MAX_PER_USER {
             bail!("{MAX_PER_USER} agents au plus par personne : révoquez-en un d'abord");
         }
@@ -366,6 +405,8 @@ pub fn add_with(
             hash: hex::encode(hash_of(&token)),
             created,
             expires: created + f64::from(days) * 86_400.0,
+            epoch,
+            connection_id: origin.map(|o| o.connection_id.to_string()),
         };
         let info = AgentInfo::from(&entry);
         file.agents.push(entry);
@@ -410,6 +451,57 @@ pub fn revoke_owned(dir: &Path, user_id: &str, agent_id: &str) -> Result<Option<
             .iter()
             .position(|e| e.id == agent_id && e.user_id == user_id)
             .map(|i| AgentInfo::from(&file.agents.remove(i))))
+    })
+}
+
+/// Révoque les agents créés depuis cette connexion (couper un téléphone perdu coupe les agents
+/// qu'il a créés). `user_id` : limite à une personne ; `None` pour la fenêtre du serveur. Rend les
+/// agents retirés.
+pub fn revoke_connection(
+    dir: &Path,
+    user_id: Option<&str>,
+    connection_id: &str,
+) -> Result<Vec<AgentInfo>> {
+    match std::fs::read_to_string(path_of(dir)) {
+        // Un fichier illisible vaut « aucun agent » : il ne doit pas empêcher de couper un téléphone.
+        Ok(text) => {
+            if let Err(e) = serde_json::from_str::<File>(&text) {
+                log::error!("agents.json illisible (accès des agents déjà coupé) : {e}");
+                return Ok(Vec::new());
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => {}
+    }
+    edit(dir, |file| {
+        let mut gone = Vec::new();
+        file.agents.retain(|e| {
+            let hit = e.connection_id.as_deref() == Some(connection_id)
+                && user_id.is_none_or(|u| u == e.user_id);
+            if hit {
+                gone.push(AgentInfo::from(e));
+            }
+            !hit
+        });
+        Ok(gone)
+    })
+}
+
+/// Cet agent est-il à coup sûr périmé par un nouveau mot de passe ?
+fn is_stale(dir: &Path, e: &Entry) -> bool {
+    super::account::access_is_stale(dir, &e.user_id, e.epoch)
+}
+
+/// Efface les agents périmés par un nouveau mot de passe (déjà refusés par
+/// [`AgentStore::verify`]) ; rend leur nombre. Sans fichier d'agents, rien n'est créé.
+pub fn purge_stale(dir: &Path) -> Result<usize> {
+    if !path_of(dir).exists() {
+        return Ok(0);
+    }
+    edit(dir, |file| {
+        let before = file.agents.len();
+        file.agents.retain(|e| !is_stale(dir, e));
+        Ok(before - file.agents.len())
     })
 }
 
@@ -479,7 +571,12 @@ pub fn lists(dir: &Path) -> Result<(Vec<String>, Vec<String>)> {
 /// L'interrupteur général et les agents, le plus récent d'abord. Jamais un jeton ni une empreinte.
 pub fn list(dir: &Path) -> Result<(bool, Vec<AgentInfo>)> {
     let file = read_for_edit(dir)?;
-    let mut agents: Vec<AgentInfo> = file.agents.iter().map(AgentInfo::from).collect();
+    let mut agents: Vec<AgentInfo> = file
+        .agents
+        .iter()
+        .filter(|e| !is_stale(dir, e))
+        .map(AgentInfo::from)
+        .collect();
     agents.sort_by(|a, b| b.created.total_cmp(&a.created));
     Ok((file.enabled, agents))
 }
@@ -578,6 +675,11 @@ impl AgentStore {
         f(&cache.file)
     }
 
+    /// Le mot de passe de la personne n'a-t-il pas changé depuis la création de cet agent ?
+    fn is_current(&self, e: &Entry) -> bool {
+        super::account::access_is_current(&self.dir, &e.user_id, e.epoch)
+    }
+
     /// L'interrupteur général : tant qu'il est éteint, `/mcp` n'existe pas.
     pub fn enabled(&self) -> bool {
         self.with_file(|file| file.enabled)
@@ -601,8 +703,13 @@ impl AgentStore {
 
     /// Tous les agents, le plus récent d'abord (la fenêtre d'Ostal Server).
     pub fn all_agents(&self) -> Vec<AgentInfo> {
-        let mut agents =
-            self.with_file(|file| file.agents.iter().map(AgentInfo::from).collect::<Vec<_>>());
+        let mut agents = self.with_file(|file| {
+            file.agents
+                .iter()
+                .filter(|e| !is_stale(&self.dir, e))
+                .map(AgentInfo::from)
+                .collect::<Vec<_>>()
+        });
         agents.sort_by(|a, b| b.created.total_cmp(&a.created));
         agents
     }
@@ -669,17 +776,17 @@ impl AgentStore {
         }
         let wanted = hash_of(token);
         let found = self.with_file(|file| {
-            let mut found: Option<AgentInfo> = None;
+            let mut found: Option<&Entry> = None;
             for entry in &file.agents {
                 let same = match hex::decode(&entry.hash) {
                     Ok(bytes) if bytes.len() == 32 => bool::from(bytes.ct_eq(wanted.as_slice())),
                     _ => false,
                 };
                 if same {
-                    found = Some(AgentInfo::from(entry));
+                    found = Some(entry);
                 }
             }
-            found
+            found.filter(|e| self.is_current(e)).map(AgentInfo::from)
         })?;
         (!found.is_expired()).then_some(found)
     }
@@ -730,7 +837,7 @@ impl AgentStore {
         let found = self.with_file(|file| {
             file.agents
                 .iter()
-                .find(|e| e.id == agent_id)
+                .find(|e| e.id == agent_id && self.is_current(e))
                 .map(AgentInfo::from)
         })?;
         (!found.is_expired()).then_some(found)

@@ -159,9 +159,19 @@ async fn create(
         state.auth.accounts.display_name(&session.user_id),
     );
     let dir = state.auth.accounts.dir().to_path_buf();
-    let created = tokio::task::spawn_blocking(move || agent_create::commit(&dir, &user_id, &plan))
-        .await
-        .map_err(|_| ApiErr(ApiError::new(ErrorCode::Internal)))?;
+    let auth = state.auth.clone();
+    let created = tokio::task::spawn_blocking(move || {
+        // La connexion qui le crée : la couper le révoquera.
+        let connection = auth.sessions.connection_of(&session.id);
+        let origin = agent_tokens::Origin {
+            connection_id: connection.as_deref().unwrap_or_default(),
+            // Une session déjà coupée n'a plus de connexion : la sonde dit non.
+            still_live: &|| connection.is_some() && auth.is_live(&session),
+        };
+        agent_create::commit(&dir, &user_id, &plan, Some(origin))
+    })
+    .await
+    .map_err(|_| ApiErr(ApiError::new(ErrorCode::Internal)))?;
     let (agent, token) = created.map_err(refusal)?;
     let log = state.hub.audit().clone();
     let entry = agent_create::audit_entry(&who, &agent, user_name.as_deref());

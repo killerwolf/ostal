@@ -253,7 +253,11 @@ impl AccountsUi {
         if self.cutting.is_some() {
             return;
         }
-        if !confirm::ask(&Confirmation::CutConnection { name: name.into() }) {
+        let reopen = hub.map_or_else(Vec::new, |hub| accounts::to_reopen(auth, hub, id));
+        if !confirm::ask(&Confirmation::CutConnection {
+            name: name.into(),
+            reopen,
+        }) {
             return;
         }
         let (auth, hub, ctx) = (auth.clone(), hub.cloned(), ctx.clone());
@@ -264,9 +268,7 @@ impl AccountsUi {
             let notice = match accounts::cut_connection(&auth, hub.as_deref(), &id) {
                 Ok(true) => Notice::Ok(format!("Connexion « {name} » coupée.")),
                 Ok(false) => Notice::Err("Cette connexion était déjà fermée.".into()),
-                Err(e) => Notice::Err(format!(
-                    "Connexion « {name} » fermée, mais ses raccourcis n'ont pas pu être coupés : {e}"
-                )),
+                Err(e) => Notice::Err(format!("Connexion « {name} » : {e}.")),
             };
             let _ = tx.send(notice);
             ctx.request_repaint();
@@ -502,7 +504,7 @@ impl AccountsUi {
             new_password = widgets::value_row(
                 ui,
                 "Mot de passe",
-                "Ses connexions ouvertes se ferment quand il change.",
+                "Quand il change, ses connexions se ferment ; les raccourcis, le widget et les agents seront à réinstaller.",
                 Some("Changer le mot de passe…"),
             ) && !busy;
             if user.active {
@@ -587,7 +589,7 @@ impl AccountsUi {
             }
             widgets::hint(
                 ui,
-                "Ses connexions ouvertes se ferment : il faudra se reconnecter.",
+                "Ses connexions ouvertes se ferment : il faudra se reconnecter. Les raccourcis, le widget et les agents seront à réinstaller.",
             );
         });
         match event {

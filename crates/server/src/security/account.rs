@@ -67,6 +67,11 @@ struct StoredUser {
     /// Augmenté pour couper toutes les sessions de cet utilisateur.
     #[serde(default)]
     session_epoch: u64,
+    /// Augmenté quand le mot de passe change : les jetons de raccourci et de widget et les agents
+    /// d'IA portent la valeur de leur création, et ne valent plus dès qu'elle diffère. À part de
+    /// `session_epoch`, qui bouge aussi à la désactivation (elle, réversible pour ces accès).
+    #[serde(default)]
+    access_epoch: u64,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -96,6 +101,7 @@ pub struct User {
     pub active: bool,
     pub created: f64,
     pub session_epoch: u64,
+    pub access_epoch: u64,
 }
 
 impl From<&StoredUser> for User {
@@ -112,6 +118,7 @@ impl From<&StoredUser> for User {
             active: u.active,
             created: u.created,
             session_epoch: u.session_epoch,
+            access_epoch: u.access_epoch,
         }
     }
 }
@@ -285,6 +292,7 @@ fn read_users(dir: &Path) -> Result<UsersFile> {
                 active: true,
                 created: old.created,
                 session_epoch: 0,
+                access_epoch: 0,
             }],
         };
         write_users_if_absent(dir, &migrated)?;
@@ -357,6 +365,48 @@ pub fn first_user_id(dir: &Path) -> Option<String> {
         .map(|old| old.id)
 }
 
+/// L'époque d'accès actuelle de cette personne (augmentée par un nouveau mot de passe), **en
+/// lecture seule**. `Ok(None)` : ce compte n'existe pas ; `Err` : les comptes ne se lisent pas, on
+/// ne sait donc rien.
+pub fn access_epoch_of(dir: &Path, user_id: &str) -> Result<Option<u64>> {
+    let path = users_path(dir);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            let file: UsersFile = serde_json::from_str(&text)
+                .with_context(|| format!("comptes illisibles dans {}", path.display()))?;
+            Ok(file
+                .users
+                .iter()
+                .find(|u| u.id == user_id)
+                .map(|u| u.access_epoch))
+        }
+        // Pas encore migré : l'ancien compte unique n'a jamais changé d'époque.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Ok((first_user_id(dir).as_deref() == Some(user_id)).then_some(0))
+        }
+        Err(e) => Err(e).with_context(|| format!("lecture de {}", path.display())),
+    }
+}
+
+/// Un accès créé à l'époque `epoch` vaut-il encore ? Non si le mot de passe a changé depuis, et non
+/// si les comptes ne se lisent pas. Un compte inconnu relève de [`AccountStore::is_active`].
+pub fn access_is_current(dir: &Path, user_id: &str, epoch: u64) -> bool {
+    match access_epoch_of(dir, user_id) {
+        Ok(Some(now)) => now == epoch,
+        Ok(None) => true,
+        Err(e) => {
+            log::error!("accès refusé, comptes non lus : {e:#}");
+            false
+        }
+    }
+}
+
+/// Cet accès est-il **à coup sûr** périmé (comptes lus, compte trouvé, autre époque) ? Seule cette
+/// preuve permet de l'effacer : un fichier illisible n'efface rien.
+pub fn access_is_stale(dir: &Path, user_id: &str, epoch: u64) -> bool {
+    matches!(access_epoch_of(dir, user_id), Ok(Some(now)) if now != epoch)
+}
+
 /// Un compte existe-t-il (comptes nominatifs ou ancien compte) ? Lecture seule.
 pub fn any_account_file(dir: &Path) -> bool {
     users_path(dir).is_file() || legacy_path(dir).is_file()
@@ -383,6 +433,7 @@ pub fn add(dir: &Path, username: &str, display_name: Option<&str>, password: &st
             active: true,
             created: now(),
             session_epoch: 0,
+            access_epoch: 0,
         };
         let out = User::from(&user);
         file.version = 1;
@@ -393,19 +444,26 @@ pub fn add(dir: &Path, username: &str, display_name: Option<&str>, password: &st
 }
 
 /// Définit un nouveau mot de passe (`key` : identifiant de connexion ou identifiant interne) et
-/// coupe toutes les sessions de cet utilisateur.
+/// coupe tout ce qui avait été ouvert avec l'ancien : ses sessions, ses raccourcis, son widget et
+/// ses agents d'IA. Une seule écriture coupe tout (les époques) ; le ménage des entrées mortes suit.
 pub fn set_password(dir: &Path, key: &str, password: &str) -> Result<User> {
     check_password(password)?;
     let hash = hash_password(password)?;
-    with_users_lock(dir, || {
+    let user = with_users_lock(dir, || {
         let mut file = read_users(dir)?;
         let i = find_index(&file, key).with_context(|| format!("aucun compte « {key} »"))?;
         file.users[i].password_hash = hash;
         file.users[i].session_epoch += 1;
+        file.users[i].access_epoch += 1;
         let out = User::from(&file.users[i]);
         write_users(dir, &file)?;
         Ok(out)
-    })
+    })?;
+    // Les jetons de `jetons.json`, eux, sont effacés par le serveur (il les garde en mémoire).
+    if let Err(e) = super::agent_tokens::purge_stale(dir) {
+        log::warn!("agents d'IA périmés (déjà refusés) non effacés : {e:#}");
+    }
+    Ok(user)
 }
 
 /// Désactive ou réactive un compte. Désactiver coupe toutes ses sessions ; le dernier compte
@@ -458,6 +516,7 @@ pub fn create(dir: &Path, username: &str, password: &str, replace: bool) -> Resu
                 active: true,
                 created: now(),
                 session_epoch: 0,
+                access_epoch: 0,
             }],
         };
         write_users(dir, &file)?;
@@ -564,6 +623,11 @@ impl AccountStore {
     /// Les utilisateurs, mots de passe exclus.
     pub fn users(&self) -> Vec<User> {
         self.with_users(|users| users.iter().map(User::from).collect())
+    }
+
+    /// Ce compte, s'il existe.
+    pub fn user(&self, user_id: &str) -> Option<User> {
+        self.with_users(|users| users.iter().find(|u| u.id == user_id).map(User::from))
     }
 
     /// Ce compte existe-t-il et est-il actif ? (Les jetons de raccourci d'un compte désactivé

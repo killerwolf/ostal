@@ -35,7 +35,7 @@ Chaque appareil choisit ses catégories (toutes cochées au départ) :
 | **Règles « Notifier »** | une règle d'automatisation exécute « Notifier » | le titre et le message de la règle (variables remplacées) |
 | **Détections caméra** | un passage détecté sur une caméra en **Surveillance** ([Détection](detection.md)) : **un seul message par événement** (voir plus bas), à la fin du passage ; si une [description](descriptions.md) est attendue, avec elle (45 s au plus après la fin) | « Personne · Entrée » ; la description et le niveau de menace, ou « Passage détecté à 14:05. » ; le toucher ouvre la fiche de l'événement |
 | **Pile faible** | une pile passe sous **15 %** ; un seul message, jusqu'à ce qu'elle remonte à 20 % ou plus (retenu même après un redémarrage du serveur). Si aucun appareil n'a pu le recevoir, l'alerte revient à la mesure suivante. Un appareil qui ne donne pas de pourcentage : son signal « pile faible » (un message, jusqu'à ce qu'il redevienne correct). Dès qu'un pourcentage a été lu, c'est lui qui fait foi | « Capteur salon : pile à 12 %. » |
-| **Appareil injoignable** | un appareil ne répond plus depuis **10 minutes** ; un message par panne | « Prise du four ne répond plus depuis 10 minutes. » |
+| **Appareil injoignable** | un appareil, ou une **caméra en Surveillance**, ne répond plus depuis **10 minutes** ; un message par panne, **un seul pour une panne commune** (voir plus bas) | « Prise du four ne répond plus depuis 10 minutes. » ; « La caméra Entrée ne répond plus depuis 10 minutes : elle ne surveille plus. » ; « 6 appareils ne répondent plus : caméra Entrée, Prise du four, Lampe, Volet et 2 autres. La caméra ne surveille plus. » |
 | **Demandes d'un agent d'IA à valider** | un [agent d'IA](agents-ia.md#les-confirmations-e3) demande une action sensible (changer le mode, commander un appareil sensible…) ; **seulement les appareils de la personne à qui appartient l'agent**, jamais ceux des autres ; urgence haute, valable 5 minutes (la durée de la demande) | « Demande à valider : « Claude Code » attend votre accord dans l'app Ostal. » **Rien de plus** : ni le mode demandé, ni l'appareil, car le texte s'affiche sur l'écran verrouillé et « Vacances » dit que la maison est vide. Le toucher ouvre l'accueil, où la carte « Demandes à valider » attend |
 
 - **Un seul message par événement et par caméra** : tant que les passages s'enchaînent devant une même
@@ -66,6 +66,25 @@ Chaque appareil choisit ses catégories (toutes cochées au départ) :
   maison en Présent », « Ce n'est pas moi ») : **la notification ne porte aucun jeton et rien ne change sans
   un appui** dans une session connectée, avec les droits habituels. Le texte ne dit pas le mode de la maison
   (écran verrouillé).
+- **Panne commune** (box, routeur Thread, disjoncteur) : quand un appareil atteint les 10 minutes, le même
+  message annonce aussi les appareils et caméras qui ne répondent plus depuis **4 minutes** ou plus (une coupure
+  commune n'est vue qu'au bout de 5 minutes par certains appareils branchés). Il les compte et en nomme quatre
+  au plus, caméras d'abord ; rien n'est retardé. Le texte est refait au moment d'envoyer : ce qui répond de
+  nouveau n'y est plus. Les capteurs à pile, dont le silence se voit jusqu'à 15 minutes après la coupure,
+  peuvent faire un ou deux messages de plus.
+- **Caméra injoignable** : seulement si elle doit surveiller, c'est-à-dire en **Surveillance** dans le mode du
+  moment avec au moins une chose à détecter. Rien pour une caméra éteinte ou en simple diffusion, ni avant son
+  premier essai au démarrage du serveur. Les 10 minutes comptent à partir du moment où elle devrait surveiller
+  et ne répond pas : une caméra débranchée le matin est annoncée 10 minutes après le passage en Absent. Une
+  fois l'annonce reçue, elle n'est refaite qu'après un vrai retour (ou une adresse modifiée), même si le mode
+  change. Une caméra qui répond mais refuse le mot de passe ou le chemin : « refuse la connexion ».
+- **Panne que personne n'a reçue** (Internet coupé plus de 6 heures, refus du service de push) : elle est
+  annoncée de nouveau, une fois par heure au plus, jusqu'à ce qu'un appareil la reçoive ou qu'elle finisse. Une
+  fois reçue par un appareil, elle n'est pas refaite pour un autre qui l'aurait manquée (son service de push
+  était coupé et le mode a changé entre-temps). Si
+  personne ne voulait cette catégorie, elle s'annonce dès que quelqu'un la coche. Ce qui est déjà annoncé
+  n'est pas retenu sur le disque : **un redémarrage du serveur annonce de nouveau**, après 10 minutes, une
+  panne toujours en cours.
 - Pour une alerte plus fine (seulement en mode Absent, seulement la porte d'entrée…), décochez
   « Détections caméra » et faites une règle « Quand une détection… seulement si le mode est Absent →
   Notifier » : elle arrive par la catégorie « Règles ».
@@ -92,13 +111,15 @@ de push refuse pour l'instant (429, 5xx), **attend et repart** :
   une fois, à son tour, et les suivants attendent jusqu'à 15 secondes pour chacun ;
 - un message attend au plus **sa durée de vie** : 1 heure pour les règles et les détections (comptée
   depuis le dernier passage de l'événement), 24 heures pour une pile, 6 heures pour un appareil
-  injoignable, 5 minutes pour une demande d'agent, 10 minutes pour un essai. **32 messages** au plus par
+  injoignable, 5 minutes pour une demande d'agent, 10 minutes pour un essai, 5 jours pour « Ouvrez Ostal… ». **32 messages** au plus par
   appareil : au-delà, sont abandonnés d'abord ceux dont un autre message en attente dit déjà
   l'événement, puis les moins urgents (piles, appareils injoignables), puis les plus anciens ;
 - parti avec plus d'une minute de retard, il **dit l'heure de l'événement** : « À 14:05 : … » (« Le 22/12
   à 14:05 : … » un autre jour), sauf si son texte la donne déjà ;
 - un message **devenu faux** ne part pas : l'appareil répond de nouveau, la pile a été changée, la demande
   de l'agent a été traitée ou a expiré. Les choix de l'appareil sont relus avant chaque essai ;
+- un appareil **coupé, retiré, d'une personne désactivée ou passé à une autre personne** pendant l'attente ne
+  reçoit rien de ce qui l'attendait ;
 - **toujours un seul message par événement et par caméra** : les passages qui suivent pendant la coupure
   s'ajoutent au message qui attend ; un passage plus grave le remplace. Une autre caméra a son propre
   message. Si une règle et la détection parlent du même passage, une seule part ; décocher « Règles » ou
@@ -120,6 +141,17 @@ prochain envoi réussi.
 Le service de push renouvelle parfois un abonnement : le service worker se réabonne de lui-même,
 et l'app web renvoie l'abonnement au serveur **à chaque démarrage** (sans rien demander). Le nom
 d'un appareil abonné n'est donné qu'à la création : un renvoi ne l'écrase pas.
+
+**Un abonnement est rattaché à la connexion qui l'a créé.** Il s'arrête tout de suite, et il est oublié dans
+la minute, dans ces cas : déconnexion, « Retirer l'accès » à la connexion depuis un autre écran, nouveau mot
+de passe, compte désactivé. Quand le même appareil se reconnecte, l'app renvoie son abonnement et il retrouve
+son nom et ses choix.
+
+**Une connexion qui expire n'arrête pas les notifications** (30 jours sans ouvrir l'app, ou 180 jours en
+tout) : ce serait perdre les alertes sans le savoir. L'appareil n'est plus dans les connexions ouvertes, mais
+il reste dans « Appareils abonnés », où on peut lui retirer l'accès, et il se rattache à la nouvelle connexion
+quand la personne se reconnecte. Si l'app a été supprimée du téléphone, le service de push le dit et
+l'abonnement est oublié.
 
 ## Ce qui sort du serveur
 
@@ -150,6 +182,10 @@ envoyé.
   le service de push répond alors « abonnement inconnu » (404 ou 410) au prochain envoi, et le
   serveur l'oublie de lui-même.
 
+Un accès retiré **ne revient pas tout seul** : l'app renvoie son abonnement à chaque ouverture, mais le
+serveur refuse ce renvoi (403) tant que personne n'a touché **« Autoriser »** sur l'appareil, même après
+une reconnexion. Il retrouve alors les choix qu'il avait.
+
 ## Fichiers
 
 Dans `serveur/` (dossier 0700, fichiers 0600), **jamais exportés** dans une sauvegarde
@@ -160,7 +196,9 @@ Dans `serveur/` (dossier 0700, fichiers 0600), **jamais exportés** dans une sau
   à l'ancienne) : rouvrez la feuille Notifications sur chaque appareil et touchez « Activer ».
   Après l'import d'une sauvegarde sur un autre Mac, il faut aussi réabonner les appareils.
 - `push.json` : le réglage général, les abonnements (adresse, clés de l'appareil, nom, date,
-  catégories, dernier envoi) et les appareils déjà signalés pour leur pile.
+  catégories, dernier envoi, connexion qui l'a créé) et les appareils déjà signalés pour leur pile. Il
+  garde aussi les 64 derniers abonnements partis (personne, connexion, **empreinte** de l'adresse, nom,
+  catégories, accès retiré ou non), pour reconnaître un appareil qui revient.
 
 ## Limites
 
@@ -168,9 +206,18 @@ Dans `serveur/` (dossier 0700, fichiers 0600), **jamais exportés** dans une sau
 - Le Mac du serveur doit être allumé et joindre Internet (le service d'Apple) ; l'iPhone, lui, n'a
   pas besoin d'être sur le tailnet pour **recevoir** une notification, seulement pour ouvrir la
   fiche ensuite.
+- **Appareils abonnés avant cette règle** (jusqu'à la 2.1.0) : rien ne dit de quelle connexion ils viennent.
+  Ils reçoivent comme avant et se rattachent en ouvrant l'app. Cinq jours avant la fin d'un délai de 30 jours,
+  ceux qui ne l'ont pas fait reçoivent une fois « Ouvrez Ostal pour continuer à recevoir les alertes. » ;
+  sans réponse, ils s'arrêtent. Tant que ce message n'a pas pu partir (serveur éteint, réseau ou notifications
+  coupés), rien ne s'arrête : il est retenté, et laisse cinq jours. Entre-temps, **couper une connexion** ou changer le mot de passe
+  oublie aussi ceux de la personne : la confirmation les nomme, et ils reviennent en ouvrant l'app.
 - 20 appareils abonnés au plus. Un message trop long est coupé (80 caractères de titre, 240 de corps).
 - Une coupure d'Internet plus longue que la durée de vie d'un message, ou un redémarrage du serveur
   pendant la coupure, le fait perdre ([détails](#internet-coupé-ou-service-saturé)).
+- **Une détection suspendue ne prévient pas** : si la caméra répond mais que le Mac est trop chaud ou trop
+  chargé pour l'analyser, ou que le moteur de détection manque, aucune notification ne le dit (l'app et la
+  fenêtre du serveur l'affichent).
 - Les seuils (15 % de pile, 10 minutes d'absence) ne se règlent pas : pour d'autres valeurs, faites
   une règle (« Quand la pile passe sous… », « Quand l'appareil ne répond plus depuis N minutes ») avec
   « Notifier ».
@@ -182,8 +229,10 @@ Dans `serveur/` (dossier 0700, fichiers 0600), **jamais exportés** dans une sau
 Chaque appareil abonné appartient à la personne qui l'a abonné : elle ne voit, ne règle, n'essaie et ne
 révoque que les siens (`404` pour celui d'un autre), et il reçoit selon **ses** catégories. Les messages
 de la maison (règles, détections, piles, injoignables) partent vers les appareils de **toutes** les
-personnes actives ; ceux d'une personne désactivée ne reçoivent plus rien. Un téléphone qui s'abonne
-depuis un autre compte passe à la nouvelle personne (avec les choix par défaut). Au démarrage, les
+personnes actives ; ceux d'une personne désactivée ne reçoivent plus rien (réactivée, elle se
+reconnecte et ils reprennent). Un téléphone qui s'abonne
+depuis un autre compte passe à la nouvelle personne (avec les choix par défaut ; ce qui attendait pour
+l'ancienne est abandonné). Au démarrage, les
 abonnements d'avant les comptes nominatifs sont rattachés au premier utilisateur (le champ `user_id`
 s'ajoute dans `push.json`, rien d'autre ne change). La fenêtre du serveur voit tous les appareils. Le
 réglage général « activé » reste commun à la maison.

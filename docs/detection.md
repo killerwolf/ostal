@@ -133,8 +133,9 @@ collée en haut à gauche, bordure grise (114). Un autre modèle s'ajoute dans
   - l'analyse d'une image prend plus que son budget (500 ms à 2 images/s) 10 fois d'affilée ;
 - elle se suspend aussi tant que macOS juge le Mac **trop chaud** (`ProcessInfo.thermalState`
   « sérieux » ou « critique »), relu toutes les 10 s.
-- La fenêtre du serveur et les clients disent quelles caméras sont suspendues et pourquoi. Le
-  pré-enregistrement, lui, continue. L'écriture des clips (MP4, disque) se fait dans un fil à part.
+- La fenêtre du serveur et les clients disent quelles caméras sont suspendues et pourquoi ; aucune
+  notification ne le dit. (Une caméra en Surveillance qui **ne répond plus**, elle, prévient après
+  10 minutes : voir [Notifications](notifications.md#ce-que-lon-reçoit).) Le pré-enregistrement continue. L'écriture des clips (MP4, disque) se fait dans un fil à part.
 
 ## Ce qui est enregistré
 

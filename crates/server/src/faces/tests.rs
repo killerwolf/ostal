@@ -978,6 +978,7 @@ fn house(tag: &str) -> (Fixture, Arc<CountingPush>) {
                 },
                 label: "iPhone de test".into(),
                 categories: None,
+        explicit: false,
             },
             "",
         )
@@ -1207,6 +1208,7 @@ fn two_people(tag: &str) -> (Fixture, Arc<RecordingPush>) {
                     },
                     label: "téléphone de test".into(),
                     categories: None,
+        explicit: false,
                 },
                 "",
             )

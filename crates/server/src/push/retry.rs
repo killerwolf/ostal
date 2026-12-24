@@ -20,6 +20,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::episode::Passage;
+use super::store::Subscription;
 use super::Job;
 
 /// Messages en attente au plus pour un appareil.
@@ -34,6 +35,8 @@ const RETRY_AFTER_MAX: Duration = Duration::from_secs(10 * 60);
 #[derive(Clone)]
 pub(super) struct Item {
     pub job: Arc<Job>,
+    /// La personne de l'appareil quand le message lui a été destiné (`None` : personne).
+    user: Option<String>,
     /// Le passage du message, prolongé par ceux qu'il couvre.
     pub passage: Option<Passage>,
     /// Au-delà (secondes Unix), le message ne sert plus à rien.
@@ -44,9 +47,24 @@ impl Item {
     pub fn new(job: &Arc<Job>) -> Item {
         Item {
             job: job.clone(),
+            user: None,
             passage: job.passage.clone(),
             expires: job.expires(),
         }
+    }
+
+    /// Ce message, pour cet appareil.
+    pub fn for_device(&self, sub: &Subscription) -> Item {
+        Item {
+            user: sub.user_id.clone(),
+            ..self.clone()
+        }
+    }
+
+    /// L'appareil veut-il encore ce message ? Jamais s'il est passé à une autre personne depuis :
+    /// elle ne reçoit pas ce qui attendait pour la précédente.
+    pub fn is_wanted(&self, sub: &Subscription) -> bool {
+        (self.user.is_none() || self.user == sub.user_id) && self.job.is_for(sub)
     }
 
     /// Sur le même événement, ce message dit-il déjà ce que dit `other` ?
@@ -105,12 +123,12 @@ impl Lines {
         device: &str,
         item: Item,
         now: Instant,
-        wanted: impl Fn(&Job) -> bool,
+        wanted: impl Fn(&Item) -> bool,
     ) -> bool {
         let Some(line) = self.0.get_mut(device) else {
             return false;
         };
-        line.items.retain(|i| wanted(&i.job));
+        line.items.retain(&wanted);
         if line.items.is_empty() {
             return false;
         }
@@ -156,7 +174,13 @@ impl Lines {
         }
     }
 
-    /// Cet appareil n'est plus abonné.
+    /// Un message que `which` désigne attend-il pour cet appareil ?
+    pub fn waits_for(&self, device: &str, which: impl Fn(&Job) -> bool) -> bool {
+        let line = self.0.get(device);
+        line.is_some_and(|l| l.items.iter().any(|i| which(&i.job)))
+    }
+
+    /// Cet appareil n'est plus abonné, ou ne reçoit plus.
     pub fn forget(&mut self, device: &str) {
         self.0.remove(device);
     }
@@ -182,9 +206,9 @@ impl Lines {
     }
 
     /// Le message à envoyer à cet appareil, parmi ceux qu'il veut encore (les autres sont oubliés).
-    pub fn take(&mut self, device: &str, wanted: impl Fn(&Job) -> bool) -> Option<Item> {
+    pub fn take(&mut self, device: &str, wanted: impl Fn(&Item) -> bool) -> Option<Item> {
         let line = self.0.get_mut(device)?;
-        line.items.retain(|i| wanted(&i.job));
+        line.items.retain(&wanted);
         if line.items.is_empty() {
             return None;
         }

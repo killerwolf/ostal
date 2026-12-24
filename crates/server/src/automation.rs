@@ -16,10 +16,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{bail, Context as _, Result};
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use protocol::mode::{HomeMode, ModeSource};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
+use crate::curl;
 use crate::events::{now_unix, Event, EventSink, MeasureKind, NodeStatus, StateKind};
 
 mod runs;
@@ -1236,83 +1238,83 @@ fn with_description(
 }
 
 pub fn render(template: &str, f: &Firing) -> String {
+    render_with(template, f, |value| value.to_string())
+}
+
+/// L'adresse d'un webhook : chaque valeur est encodée (« Porte d'entrée » devient
+/// `Porte%20d%27entr%C3%A9e`), donc un espace, `&`, `#`, `/` ou un accent dans un nom ne change
+/// jamais l'adresse. Ce que la personne a tapé autour des variables ne bouge pas.
+fn render_url(template: &str, f: &Firing) -> String {
+    /// Tout sauf les lettres, les chiffres et `-._~` (RFC 3986, caractères non réservés).
+    const VALUE: &AsciiSet = &NON_ALPHANUMERIC
+        .remove(b'-')
+        .remove(b'.')
+        .remove(b'_')
+        .remove(b'~');
+    render_with(template, f, |value| {
+        utf8_percent_encode(value, VALUE).to_string()
+    })
+}
+
+fn render_with(template: &str, f: &Firing, value: impl Fn(&str) -> String) -> String {
     template
-        .replace("{appareil}", &f.device)
-        .replace("{valeur}", &f.value)
-        .replace("{heure}", &f.time)
-        .replace("{regle}", &f.rule.name)
-        .replace("{description}", &f.description)
-        .replace("{niveau}", &f.niveau)
-        .replace("{qui}", &f.who)
-        .replace("{source}", &f.source)
+        .replace("{appareil}", &value(&f.device))
+        .replace("{valeur}", &value(&f.value))
+        .replace("{heure}", &value(&f.time))
+        .replace("{regle}", &value(&f.rule.name))
+        .replace("{description}", &value(&f.description))
+        .replace("{niveau}", &value(&f.niveau))
+        .replace("{qui}", &value(&f.who))
+        .replace("{source}", &value(&f.source))
 }
 
 // Même contrôle que celui du client, qui ne doit pas envoyer une adresse que le serveur refuse.
 pub use protocol::automation::is_webhook_url;
 
-/// Arguments de `curl` pour un webhook. Rien ici n'est interprété par curl comme une option ou
-/// un fichier :
-/// - `-q` en tout premier ignore `~/.curlrc` (il ne serait pas lu s'il venait après) ;
-/// - `--data-raw` envoie le corps tel quel (`--data-binary` lirait un fichier du Mac si le
-///   corps commençait par `@`) ;
-/// - l'adresse suit `--url` (jamais lue comme une option) et `-g` désactive les `{}` et `[]` ;
-/// - seuls http et https, y compris après une redirection (qui n'est de toute façon pas suivie).
-fn curl_args(url: &str, body: &str) -> Vec<String> {
-    let mut args: Vec<String> = [
-        "-q",
-        "-sS",
-        "-o",
-        "/dev/null",
-        "-w",
-        "%{http_code}",
-        "-m",
-        "10",
-        "--proto",
-        "=http,https",
-        "--proto-redir",
-        "=http,https",
-        "-g",
-    ]
-    .map(String::from)
-    .to_vec();
-    if !body.is_empty() {
-        let content_type = if body.trim_start().starts_with('{') {
-            "application/json"
-        } else {
-            "text/plain"
-        };
-        args.extend([
-            "-X".to_string(),
-            "POST".to_string(),
-            "-H".to_string(),
-            format!("Content-Type: {content_type}"),
-            "--data-raw".to_string(),
-            body.to_string(),
-        ]);
+/// L'appel d'un webhook, pour `curl -K -` (voir `curl.rs`) : l'adresse, qui porte souvent une clé,
+/// et le corps passent par l'entrée standard, jamais en argument (visibles dans `ps`). Rien n'est
+/// interprété comme une option ni comme un fichier : tout est entre guillemets, et `data-raw`
+/// envoie le corps tel quel (même s'il commence par `@`). `None` : un caractère de contrôle dans
+/// l'adresse, ou un caractère nul dans le corps (refusé à l'enregistrement : `validate.rs`).
+fn webhook_config(url: &str, body: &str) -> Option<String> {
+    let content_type = if body.trim_start().starts_with('{') {
+        "application/json"
+    } else {
+        "text/plain"
+    };
+    let headers = [format!("Content-Type: {content_type}")];
+    let (method, headers, body) = if body.is_empty() {
+        ("GET", &headers[..0], None)
+    } else {
+        ("POST", &headers[..], Some(body))
+    };
+    curl::Call {
+        method,
+        url,
+        headers,
+        body,
     }
-    args.extend(["--url".to_string(), url.to_string()]);
-    args
+    .config()
 }
 
-/// Appel HTTP via `curl` (présent sur macOS), arguments passés sans shell.
+/// Appel HTTP via `curl` (présent sur macOS), sans shell. Seuls http et https, et une redirection
+/// n'est pas suivie.
 async fn webhook(url: String, body: String) -> Result<String> {
     if !is_webhook_url(&url) {
         bail!("adresse invalide (http:// ou https:// attendu, sans espace)");
     }
-    let output = tokio::task::spawn_blocking(move || {
-        std::process::Command::new("curl")
-            .args(curl_args(&url, &body))
-            .output()
+    let Some(config) = webhook_config(&url, &body) else {
+        bail!("caractère interdit dans l'adresse ou le corps");
+    };
+    let code = tokio::task::spawn_blocking(move || {
+        curl::run_status(&config, Duration::from_secs(10), "=http,https")
     })
-    .await??;
-    let code = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if !output.status.success() {
-        bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
-    }
-    if !code.starts_with('2') {
+    .await?
+    .map_err(|why| anyhow::anyhow!(why))?;
+    if !(200..300).contains(&code) {
         bail!("réponse HTTP {code}");
     }
-    Ok(code)
+    Ok(code.to_string())
 }
 
 /// Attente maximale de la réponse d'un ordre de volet d'extension : la file de Somfy envoie un
@@ -1645,7 +1647,7 @@ async fn run(
                 }
             }
             Action::Webhook { url, body } => {
-                webhook(render(url, &job.firing), render(body, &job.firing))
+                webhook(render_url(url, &job.firing), render(body, &job.firing))
                     .await
                     .map(|code| format!("webhook : HTTP {code}"))
                     .context("webhook")
@@ -1878,22 +1880,25 @@ mod tests {
     use crate::events::NodeInfo;
 
     #[test]
-    fn curl_ignores_curlrc_and_never_reads_files() {
-        let args = curl_args("http://127.0.0.1/", "@/etc/hosts");
-        assert_eq!(args[0], "-q", "-q doit être le premier argument");
-        assert!(args.contains(&"--data-raw".to_string()));
-        assert!(!args.iter().any(|a| a.starts_with("--data-binary")
-            || a == "-K"
-            || a == "--config"
-            || a == "-d"
-            || a == "--data"));
-        assert!(args.windows(2).any(|w| w == ["--proto", "=http,https"]));
-        assert!(args
-            .windows(2)
-            .any(|w| w == ["--proto-redir", "=http,https"]));
-        // L'adresse suit toujours `--url`, même si elle ressemble à une option.
-        let args = curl_args("http://a/ -K /etc/passwd", "");
-        assert_eq!(args[args.len() - 2], "--url");
+    fn the_webhook_call_is_quoted_and_never_reads_files() {
+        let config = webhook_config("http://127.0.0.1/?a=\"b", "@/etc/hosts\nurl = \"x\"").unwrap();
+        // Une ligne par réglage : ni l'adresse ni le corps ne peuvent en ajouter une.
+        assert_eq!(
+            config.lines().collect::<Vec<_>>(),
+            [
+                r#"url = "http://127.0.0.1/?a=\"b""#,
+                r#"request = "POST""#,
+                r#"header = "Content-Type: text/plain""#,
+                r#"header = "Expect:""#,
+                r#"data-raw = "@/etc/hosts\nurl = \"x\"""#,
+            ]
+        );
+        let get = webhook_config("http://a/", "").unwrap();
+        assert!(get.contains("request = \"GET\"") && !get.contains("data"));
+        assert!(webhook_config("http://a/", "{\"a\":1}")
+            .unwrap()
+            .contains("application/json"));
+        assert!(webhook_config("http://a/", "\u{0}").is_none());
         assert!(!is_webhook_url("http://a/ -K /etc/passwd"));
         assert!(!is_webhook_url("-K http://a/"));
         assert!(!is_webhook_url("file:///etc/passwd"));
@@ -2207,6 +2212,11 @@ mod tests {
             "[normal] Un livreur dépose un colis."
         );
         assert_eq!(render("Mode ({source})", &f), "Mode (raccourci iPhone)");
+        // Dans une adresse, seules les valeurs sont encodées.
+        assert_eq!(
+            render_url("https://exemple.fr/a%20b?q={appareil}&h={heure}#x", &f),
+            "https://exemple.fr/a%20b?q=Porte%20d%27entr%C3%A9e&h=22%3A14#x"
+        );
     }
 
     #[test]

@@ -82,7 +82,7 @@ jeton appartient à une personne et à un téléphone (son libellé, « iPhone d
 | Jeton | Ouvre seulement | Sert à |
 |---|---|---|
 | **jeton de mode** | `PUT /api/mode`, `PUT /api/presence` | les raccourcis « Je pars », « Je rentre », « Mode nuit », « Mode vacances », les automatisations Raccourcis |
-| **jeton de lecture** | `GET /api/state`, `GET /api/events` | le widget Scriptable |
+| **jeton de lecture** | `GET /api/state` (état réduit : appareils et mode, sans règles, webhooks, plan ni caméras) ; `GET /api/events` répond toujours une liste **vide** (les anciens widgets l'appelaient) : ni noms, ni descriptions, ni visages, ni images | le widget Scriptable |
 
 Ils vivent dans `serveur/jetons.json` (le serveur n'en garde que l'**empreinte** SHA-256, droits 0600,
 jamais exportée ni importée avec les sauvegardes ; un jeton n'est jamais écrit dans le journal). Toute
@@ -100,7 +100,9 @@ ne change pas le mode et le jeton de mode ne lit rien. Des tests l'essaient rout
 - **Révoquer** : l'app web (`DELETE /api/tokens/{id}`, un jeton à la fois) ; la fenêtre du serveur
   gère le code secret et le widget du **premier compte** (« Supprimer le code » pour le code secret,
   « Révoquer » pour le widget). Un compte **désactivé** perd ses raccourcis et son widget (ils
-  reviennent s'il est réactivé). Pendant une préparation (quelques secondes de signature), tout autre
+  reviennent s'il est réactivé). Un **nouveau mot de passe** révoque pour de bon tous les jetons du
+  compte : les raccourcis et le widget sont à réinstaller. Couper une connexion révoque ceux qui ont
+  été préparés depuis elle. Pendant une préparation (quelques secondes de signature), tout autre
   changement répond « préparation en cours, réessayez ».
 - **Le code secret de la fenêtre du serveur** (onglet Connexion, « Changer de mode automatiquement ») se
   crée aussi : « Créer le code secret » ; il s'affiche **une seule fois** (bouton « Copier »), pour les

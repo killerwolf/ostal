@@ -594,6 +594,146 @@ fn a_disabled_rule_may_keep_an_incomplete_webhook_but_never_calls_it() {
     });
 }
 
+/// Un petit serveur HTTP local : rend la première requête reçue, et ce que montrait `ps` pendant
+/// l'appel.
+fn webhook_receiver() -> (u16, std::thread::JoinHandle<(String, String)>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let thread = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut received = Vec::new();
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = stream.read(&mut buf) {
+            received.extend_from_slice(&buf[..n]);
+            if n == 0 || String::from_utf8_lossy(&received).contains("FIN-DU-CORPS") {
+                break;
+            }
+        }
+        let ps = std::process::Command::new("/bin/ps")
+            .args(["-axww", "-o", "args="])
+            .output()
+            .unwrap();
+        let _ =
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        (
+            String::from_utf8_lossy(&received).into_owned(),
+            String::from_utf8_lossy(&ps.stdout).into_owned(),
+        )
+    });
+    (port, thread)
+}
+
+/// Un webhook : les valeurs mises dans l'adresse sont encodées (espace, `&`, `#`, accent), le corps
+/// part tel quel, et ni l'un ni l'autre n'apparaît dans la liste des processus du Mac.
+#[test]
+fn a_webhook_encodes_the_values_of_its_address_and_stays_out_of_the_process_list() {
+    let dir = temp_dir("webhook-url");
+    let server = Server::start(&dir);
+    let client = server.client();
+    let (port, receiver) = webhook_receiver();
+    runtime().block_on(async {
+        let token = client.login().await;
+        let mut rules = client.get("/api/rules", &token).await.json();
+        let id = rules["rules"][0]["id"].as_str().unwrap().to_string();
+        rules["rules"][0]["name"] = json!("Entrée & cour #1/2");
+        rules["rules"][0]["enabled"] = json!(true);
+        rules["rules"][0]["actions"] = json!([{
+            "type": "Webhook",
+            "url": format!("http://127.0.0.1:{port}/CLE-SECRETE/a%20b?regle={{regle}}&quoi={{description}}"),
+            "body": "{\"regle\": \"{regle}\", \"chemin\": \"C:\\\\x\"}\nFIN-DU-CORPS",
+        }]);
+        let r = client.send_json("PUT", "/api/rules", &token, &rules).await;
+        assert_eq!(r.status, 200, "{}", r.text());
+        let r = client
+            .request("POST", &format!("/api/rules/{id}/test"), Some(&token), None)
+            .await;
+        assert_eq!(r.status, 202, "{}", r.text());
+        let mut detail = String::new();
+        for _ in 0..200 {
+            let runs = client.get("/api/rule-runs", &token).await.json();
+            if let Some(found) = runs
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["rule_id"] == id.as_str() && r["detail"].as_str().is_some_and(|d| d.contains("webhook")))
+            {
+                detail = found["detail"].as_str().unwrap().to_string();
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(detail.contains("webhook : HTTP 200"), "{detail}");
+    });
+    let (request, ps) = receiver.join().unwrap();
+    let first = request.lines().next().unwrap();
+    assert_eq!(
+        first,
+        "POST /CLE-SECRETE/a%20b?regle=Entr%C3%A9e%20%26%20cour%20%231%2F2\
+         &quoi=Une%20personne%20se%20tient%20devant%20la%20porte. HTTP/1.1"
+    );
+    assert!(request
+        .to_ascii_lowercase()
+        .contains("content-type: application/json"));
+    assert!(
+        request.ends_with(
+            "{\"regle\": \"Entrée & cour #1/2\", \"chemin\": \"C:\\\\x\"}\nFIN-DU-CORPS"
+        ),
+        "{request}"
+    );
+    assert!(ps.contains("curl"), "curl tourne pendant l'appel");
+    assert!(!ps.contains("CLE-SECRETE"), "adresse visible");
+    assert!(!ps.contains("FIN-DU-CORPS"), "corps visible");
+}
+
+/// Un corps avec un caractère de contrôle (texte collé) part tel quel ; un caractère nul, que `curl` ne
+/// sait pas envoyer, est refusé à l'enregistrement plutôt qu'à chaque appel.
+#[test]
+fn a_webhook_body_with_control_characters_is_sent_or_refused_when_saved() {
+    let dir = temp_dir("webhook-controle");
+    let server = Server::start(&dir);
+    let client = server.client();
+    let (port, receiver) = webhook_receiver();
+    let body = "a\u{1}b\u{1b}[0m\u{7f}\u{85}\tc\r\nFIN-DU-CORPS";
+    runtime().block_on(async {
+        let token = client.login().await;
+        let mut rules = client.get("/api/rules", &token).await.json();
+        let id = rules["rules"][0]["id"].as_str().unwrap().to_string();
+        rules["rules"][0]["enabled"] = json!(true);
+        let mut with_body = |body: &str| {
+            rules["rules"][0]["actions"] = json!([{
+                "type": "Webhook", "url": format!("http://127.0.0.1:{port}/"), "body": body,
+            }]);
+            rules.clone()
+        };
+        let r = client
+            .send_json("PUT", "/api/rules", &token, &with_body("a\u{0}b"))
+            .await;
+        assert_eq!(r.status, 400, "{}", r.text());
+        assert!(r.text().contains("caractère nul"), "{}", r.text());
+        let r = client
+            .send_json("PUT", "/api/rules", &token, &with_body(body))
+            .await;
+        assert_eq!(r.status, 200, "{}", r.text());
+        let r = client
+            .request("POST", &format!("/api/rules/{id}/test"), Some(&token), None)
+            .await;
+        assert_eq!(r.status, 202, "{}", r.text());
+        for _ in 0..200 {
+            if receiver.is_finished() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    });
+    assert!(receiver.is_finished(), "le webhook n'est jamais parti");
+    let (request, _) = receiver.join().unwrap();
+    assert!(request.ends_with(&format!("\r\n\r\n{body}")), "{request:?}");
+}
+
 /// `POST /api/import?dry_run=1` nomme les règles que l'import désactiverait (brouillons de la
 /// v0.2.1), sans rien mettre de côté ni arrêter le serveur.
 #[test]

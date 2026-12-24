@@ -11,7 +11,7 @@
 //! 4. les chemins locaux sont masqués (`Scrubber`, comme pour les clients) ;
 //! 5. titre et corps sont coupés (80 et 240 caractères).
 
-use protocol::wire::{DetectionEventView, PushPayload};
+use protocol::wire::{CameraProblem, DetectionEventView, PushPayload};
 
 pub const TITLE_MAX: usize = 80;
 pub const BODY_MAX: usize = 240;
@@ -305,20 +305,123 @@ pub fn battery(
     payload(clean, "Pile faible", &body, HOME_URL.into(), None)
 }
 
-/// Un appareil injoignable depuis `minutes`.
-pub fn unreachable(
-    clean: &dyn Fn(&str) -> String,
-    name: Option<&str>,
-    minutes: u64,
-) -> PushPayload {
-    let name = display_name(name);
-    payload(
-        clean,
-        "Appareil injoignable",
-        &format!("{name} ne répond plus depuis {minutes} minutes."),
-        HOME_URL.into(),
-        None,
-    )
+/// Un appareil ou une caméra qui ne répond plus.
+pub struct Unreachable<'a> {
+    pub name: Option<&'a str>,
+    /// Une caméra en Surveillance (elle ne surveille plus), et pourquoi.
+    pub camera: Option<CameraProblem>,
+    pub minutes: u64,
+}
+
+impl Unreachable<'_> {
+    /// Une caméra qui répond, mais ne donne pas d'image.
+    fn answers(&self) -> bool {
+        self.camera.is_some_and(|p| p != CameraProblem::Unreachable)
+    }
+}
+
+/// « 10 minutes », « 7 heures », « 3 jours ».
+fn duration(minutes: u64) -> String {
+    match minutes {
+        0..=119 => format!("{minutes} minutes"),
+        120..=2879 => format!("{} heures", minutes / 60),
+        _ => format!("{} jours", minutes / 1440),
+    }
+}
+
+/// Dans un message groupé : noms cités au plus, et leur longueur. Le tout, avec la phrase des caméras
+/// et l'heure d'un message en retard, tient dans [`BODY_MAX`].
+const GROUP_NAMES: usize = 4;
+const GROUP_NAME_MAX: usize = 22;
+
+/// Ce qui ne répond plus : un message seul, ou un seul message pour une panne commune.
+pub fn unreachable(clean: &dyn Fn(&str) -> String, down: &[Unreachable<'_>]) -> PushPayload {
+    let cameras = down.iter().filter(|d| d.camera.is_some()).count();
+    let (title, body) = match down {
+        [Unreachable {
+            name,
+            camera: Some(problem),
+            minutes,
+        }] => {
+            // La cause sans détail : ni adresse, ni identifiant.
+            let what = match problem {
+                CameraProblem::Unreachable => "ne répond plus",
+                CameraProblem::Unauthorized | CameraProblem::NotFound => "refuse la connexion",
+                CameraProblem::Protocol | CameraProblem::Failed => "ne donne plus d'image",
+            };
+            let name = name.map_or("Une caméra".into(), |n| format!("La caméra {n}"));
+            let since = duration(*minutes);
+            (
+                "Caméra injoignable",
+                format!("{name} {what} depuis {since} : elle ne surveille plus."),
+            )
+        }
+        [one] => (
+            "Appareil injoignable",
+            format!(
+                "{} ne répond plus depuis {}.",
+                display_name(one.name),
+                duration(one.minutes)
+            ),
+        ),
+        _ => {
+            let only_cameras = cameras == down.len();
+            // Les caméras d'abord : c'est la surveillance qui manque.
+            let (first, then): (Vec<_>, Vec<_>) = down.iter().partition(|d| d.camera.is_some());
+            let names: Vec<String> = first
+                .into_iter()
+                .chain(then)
+                .filter_map(|d| {
+                    Some((d.camera.is_some(), d.name.filter(|n| !n.trim().is_empty())?))
+                })
+                .take(GROUP_NAMES)
+                .map(|(camera, name)| {
+                    let name = truncate(name, GROUP_NAME_MAX);
+                    if camera && !only_cameras {
+                        format!("caméra {name}")
+                    } else {
+                        name
+                    }
+                })
+                .collect();
+            let others = match down.len() - names.len() {
+                _ if names.is_empty() => String::new(),
+                0 => String::new(),
+                1 => " et 1 autre".into(),
+                n => format!(" et {n} autres"),
+            };
+            let names = match names.is_empty() {
+                true => String::new(),
+                false => format!(" : {}{others}", names.join(", ")),
+            };
+            let what = if only_cameras {
+                "caméras"
+            } else {
+                "appareils"
+            };
+            // Vrai aussi pour une caméra qui répond, mais refuse.
+            let state = if down.iter().any(Unreachable::answers) {
+                "ne sont plus accessibles"
+            } else {
+                "ne répondent plus"
+            };
+            let watch = match cameras {
+                0 => String::new(),
+                _ if only_cameras => " Elles ne surveillent plus.".into(),
+                1 => " La caméra ne surveille plus.".into(),
+                n => format!(" Les {n} caméras ne surveillent plus."),
+            };
+            (
+                if only_cameras {
+                    "Caméras injoignables"
+                } else {
+                    "Appareils injoignables"
+                },
+                format!("{} {what} {state}{names}.{watch}", down.len()),
+            )
+        }
+    };
+    payload(clean, title, &body, HOME_URL.into(), None)
 }
 
 /// La notification d'essai.
@@ -328,6 +431,16 @@ pub fn test_message() -> PushPayload {
         body: "Cet appareil recevra les alertes de la maison.".into(),
         url: HOME_URL.into(),
         tag: Some("essai".into()),
+    }
+}
+
+/// Pour un appareil abonné avant la mise à jour et jamais rouvert depuis (voir [`super::links`]).
+pub fn reopen_message() -> PushPayload {
+    PushPayload {
+        title: "Ostal".into(),
+        body: "Ouvrez Ostal pour continuer à recevoir les alertes.".into(),
+        url: HOME_URL.into(),
+        tag: Some("rouvrir".into()),
     }
 }
 

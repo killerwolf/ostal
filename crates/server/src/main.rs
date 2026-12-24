@@ -703,7 +703,8 @@ fn run_user(args: &[String]) -> ExitCode {
                 let user = account::set_password(&dir, &username, &password)?;
                 record_account(&dir, Action::PasswordChanged, &user.display_name);
                 println!(
-                    "Mot de passe de « {} » changé : ses sessions ouvertes sont fermées.",
+                    "Mot de passe de « {} » changé : ses sessions ouvertes sont fermées.\n\
+                     Les raccourcis, le widget et les agents seront à réinstaller.",
                     user.username
                 );
             }

@@ -434,7 +434,7 @@ real_apple_signature`. Les autres essais remplacent la signature par le plist te
 (`OSTAL_TEST_UNSIGNED_SHORTCUTS=1` pour le binaire) : ils ne dépendent ni d'iCloud ni d'Apple.
 
 **Le widget.** `ostal.js` n'a plus de connexion par mot de passe ni de jeton de session dans le
-trousseau : il lit `GET /api/state` et `GET /api/events?limit=1` avec le jeton de lecture écrit dedans.
+trousseau : il lit `GET /api/state` avec le jeton de lecture écrit dedans, et n'en reçoit que les appareils et le mode.
 Un 401 affiche « Jeton révoqué : recopie le widget depuis l'app web ». Ses boutons ouvrent les
 raccourcis par leur nom (`shortcuts://run-shortcut?name=Mode%20present`). L'en-tête est posé d'un
 bloc (`req.headers = headers`) : Scriptable ignore une clé ajoutée après coup.
@@ -463,7 +463,8 @@ Sources : `crates/server/web/` (`index.html`, `app.css`, `app.js` et ses modules
   mêmes limites d'essais, argon2). Le **mot de passe n'est jamais gardé**. Le **jeton** (révocable,
   expire côté serveur) est gardé dans le `localStorage` de l'origine de l'app, l'équivalent de
   `connexion.json` du client ; la CSP sans script en ligne en réduit l'exposition. « Se
-  déconnecter » appelle `POST /api/logout` (jeton révoqué) puis l'efface.
+  déconnecter » appelle `POST /api/logout` (jeton révoqué, notifications de l'appareil arrêtées) puis
+  l'efface ; si le serveur n'a pas pu l'enregistrer, l'app désabonne elle-même le navigateur.
 - **WebSocket d'un navigateur** : un `WebSocket` ne peut pas poser d'en-tête `Authorization`, et le
   jeton ne va jamais dans l'URL. L'app propose donc
   `Sec-WebSocket-Protocol: ostal.v1, bearer.<jeton>`. Le serveur ne lit cette entrée que sur

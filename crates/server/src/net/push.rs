@@ -15,7 +15,7 @@ use protocol::wire::{
 
 use super::routes::{blocking, require, ApiErr, ApiJson};
 use super::AppState;
-use crate::push::PushError;
+use crate::push::{links, PushError};
 use crate::rights::Capability;
 use crate::security::sessions::SessionInfo;
 
@@ -40,6 +40,10 @@ fn error(e: PushError) -> ApiErr {
             "notifications coupées sur le serveur",
         ),
         PushError::Storage => ApiError::new(ErrorCode::Internal),
+        PushError::Refused => ApiError::with_detail(
+            ErrorCode::Forbidden,
+            "l'accès de cet appareil aux notifications a été retiré : touchez « Autoriser » pour les remettre",
+        ),
     })
 }
 
@@ -88,11 +92,27 @@ async fn subscribe(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
+    // L'abonnement est rattaché à la connexion qui le demande.
+    let gone = || ApiError::new(ErrorCode::Unauthorized);
+    let auth = state.auth.clone();
     let push = state.hub.push().clone();
     Ok(Json(
         blocking(move || {
-            push.subscribe_for(&session.user_id, request, &user_agent)
-                .map_err(|e| error(e).0)
+            let connection = auth.sessions.connection_of(&session.id).ok_or_else(gone)?;
+            let from = links::Origin {
+                connection_id: &connection,
+                epoch: session.epoch,
+            };
+            let view = push
+                .subscribe_from(&session.user_id, from, request, &user_agent)
+                .map_err(|e| error(e).0)?;
+            // Coupée pendant l'enregistrement : la coupure refuse la session **puis** retire ses
+            // abonnements ; celui-ci a pu arriver après.
+            if !auth.sessions.is_valid(&session.id) {
+                let _ = push.drop_connection(Some(&session.user_id), &connection, &[]);
+                return Err(gone());
+            }
+            Ok(view)
         })
         .await?,
     ))
