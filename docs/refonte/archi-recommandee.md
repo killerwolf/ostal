@@ -439,7 +439,8 @@ Règles :
 4. **Un seul schéma de navigation** : les lignes d'état, plus deux sous-menus de tâches, `Ajouter ▸`
    et `Connecter ▸` *(repris de B)*. Le « Aller à ▸ » de 13 entrées de A est abandonné : la
    barre latérale fait ce travail.
-5. ⌘, et ⌘Q restent affichés (ils ne marchent que menu ouvert : écart déjà assumé).
+5. ⌘, et ⌘Q restent affichés. ⌘, ne marche que menu ouvert (écart déjà assumé) ; ⌘Q marche aussi
+   fenêtre au premier plan et pose la même question que « Quitter ».
 
 Icône : 4 formes ; la forme « à regarder » est redessinée (fin du cercle barré, B3), et la
 silhouette du serveur se distingue mieux de celle du client (G15) *(ajout)*.

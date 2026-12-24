@@ -1,6 +1,6 @@
 //! Les confirmations avant un geste qu'on ne peut pas défaire (voir `docs/ux-serveur.md`).
 //!
-//! Une alerte native (rfd), sur le modèle de « Quitter Ostal Server ? » : le texte dit ce qui va
+//! Une alerte native (rfd), comme « Quitter Ostal Server ? » : le texte dit ce qui va
 //! cesser de marcher, le bouton destructif porte le verbe (« Supprimer », « Révoquer »…) et
 //! **Annuler est le bouton par défaut**. Sur macOS le premier bouton est celui qui répond à
 //! Entrée et se place le plus à droite : Annuler est donc passé en premier, et seule la réponse
@@ -8,12 +8,18 @@
 
 use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 
+use crate::status::Phase;
+
 /// Le bouton qui annule.
 pub const CANCEL: &str = "Annuler";
 
 /// Les gestes destructeurs de la fenêtre qui se confirment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Confirmation {
+    /// Quitter l'application : le serveur s'arrête (menu « Quitter » et ⌘Q).
+    Quit,
+    /// Quitter pendant la première installation : le serveur ne tourne pas encore.
+    QuitSetup,
     /// Supprimer le code secret (jeton de mode).
     DeleteModeToken,
     /// Révoquer le jeton de lecture (widget de l'iPhone).
@@ -73,6 +79,16 @@ impl Confirmation {
     /// Le titre, le texte et le verbe du bouton (textes de `Serveur-Confirmer.dc.html`).
     pub fn dialog(&self) -> Dialog {
         let (title, body, action): (String, String, &'static str) = match self {
+            Confirmation::Quit => (
+                "Quitter Ostal Server ?".into(),
+                "Si vous quittez, les automatismes (règles) ne s'exécutent plus, les capteurs ne sont plus lus et l'app Ostal ne peut plus se connecter, jusqu'à la prochaine ouverture d'Ostal Server.".into(),
+                "Quitter",
+            ),
+            Confirmation::QuitSetup => (
+                "Quitter avant la fin de l'installation ?".into(),
+                "Le serveur de la maison ne démarrera pas tant que l'installation n'est pas terminée. Les étapes déjà validées sont gardées : vous reprendrez à la prochaine ouverture d'Ostal Server.".into(),
+                "Quitter",
+            ),
             Confirmation::DeleteModeToken => (
                 "Supprimer le code ?".into(),
                 "Les raccourcis et les automatismes qui changent le mode cesseront de marcher. Le code ne se réaffiche pas : il faudra en créer un nouveau.".into(),
@@ -200,6 +216,16 @@ impl Confirmation {
     }
 }
 
+/// La question à poser avant de quitter, selon ce qui serait interrompu. `None` : le serveur est
+/// à l'arrêt, il n'y a rien à perdre.
+pub fn quit_question(phase: &Phase) -> Option<Confirmation> {
+    match phase {
+        Phase::Starting | Phase::Running | Phase::Stopping => Some(Confirmation::Quit),
+        Phase::NeedsSetup => Some(Confirmation::QuitSetup),
+        Phase::Blocked(_) | Phase::Problem(_) => None,
+    }
+}
+
 /// `true` seulement si la réponse est le bouton destructif.
 pub fn is_confirmed(result: &MessageDialogResult, action: &str) -> bool {
     matches!(result, MessageDialogResult::Custom(clicked) if clicked == action)
@@ -211,12 +237,13 @@ fn show_native(dialog: &Dialog) -> MessageDialogResult {
         .set_level(MessageLevel::Warning)
         .set_title(&dialog.title)
         .set_description(&dialog.body)
-        // Annuler d'abord : c'est lui le bouton par défaut.
-        .set_buttons(MessageButtons::OkCancelCustom(
-            CANCEL.into(),
-            dialog.action.into(),
-        ))
+        .set_buttons(buttons(dialog))
         .show()
+}
+
+/// Les deux boutons, dans l'ordre de l'alerte : Annuler d'abord, c'est lui le bouton par défaut.
+fn buttons(dialog: &Dialog) -> MessageButtons {
+    MessageButtons::OkCancelCustom(CANCEL.into(), dialog.action.into())
 }
 
 /// Pose la question avec `show` (l'alerte réelle, ou un double dans les tests) ; `true` si on
@@ -280,6 +307,8 @@ mod tests {
 
     fn all() -> Vec<Confirmation> {
         vec![
+            Confirmation::Quit,
+            Confirmation::QuitSetup,
             Confirmation::DeleteModeToken,
             Confirmation::RevokeReadToken,
             Confirmation::RevokeSubscription {
@@ -347,6 +376,34 @@ mod tests {
                 assert!(!ask_with(&what, |_| other.clone()), "{what:?} {other:?}");
             }
         }
+    }
+
+    #[test]
+    fn cancel_is_the_default_button_of_every_alert() {
+        // Sur macOS, le premier bouton répond à Entrée.
+        for what in all() {
+            let d = what.dialog();
+            assert!(
+                matches!(buttons(&d), MessageButtons::OkCancelCustom(first, second)
+                    if first == CANCEL && second == d.action),
+                "{what:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn quitting_only_asks_when_something_would_be_lost() {
+        use crate::startup::{Blocker, Failure};
+        assert_eq!(quit_question(&Phase::Running), Some(Confirmation::Quit));
+        assert_eq!(quit_question(&Phase::Starting), Some(Confirmation::Quit));
+        assert_eq!(
+            quit_question(&Phase::NeedsSetup),
+            Some(Confirmation::QuitSetup)
+        );
+        assert_eq!(quit_question(&Phase::Blocked(Blocker::Service)), None);
+        assert_eq!(quit_question(&Phase::Problem(Failure::stopped())), None);
+        let setup = Confirmation::QuitSetup.dialog();
+        assert!(!setup.body.contains("automatismes"), "{}", setup.body);
     }
 
     #[test]

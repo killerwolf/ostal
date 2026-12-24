@@ -43,6 +43,9 @@ fn empty_folder_goes_through_identity_then_account_then_runs() {
         },
         lock,
     );
+    // Jamais libérée : sans elle, le contrôleur quitte le processus (code 0), et un test raté
+    // passerait pour réussi.
+    let handle = std::mem::ManuallyDrop::new(handle);
 
     // Aucune identité : jamais créée toute seule, la configuration la demande.
     wait_for(&handle, "choix de l'identité", |s| {

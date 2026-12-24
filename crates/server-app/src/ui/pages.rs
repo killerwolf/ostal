@@ -1,6 +1,6 @@
 //! Les pages de la fenêtre (voir `docs/ux-serveur.md`).
 //!
-//! - Première installation : trois étapes (la maison, le compte, « c'est prêt »).
+//! - Première installation : quatre étapes (la maison, le compte, ce Mac, « c'est prêt »).
 //! - Ensuite, six onglets : **Vue d'ensemble** (la maison va bien ?), **Appareils**,
 //!   **Caméras**, **Connexion** (Mac ou PC de la maison, iPhone à distance, Raccourcis),
 //!   **Activité** (qui a fait quoi) et **Réglages** (compte, démarrage, sauvegarde, dépannage).

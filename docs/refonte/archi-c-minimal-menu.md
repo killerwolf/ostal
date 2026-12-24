@@ -458,7 +458,8 @@ ellipse : pas d'alerte, comme aujourd'hui). « Quitter Ostal Server » perd son 
 
 `⌘,` et `⌘Q` restent affichés sur leurs éléments : c'est l'usage macOS, même s'ils ne répondent que
 menu ouvert (M7, écart assumé dans `ux-serveur.md`). Dans la fenêtre, ⌘1 à ⌘9 ouvrent les entrées
-de la barre latérale, et ⌘W cache la fenêtre (le serveur continue).
+de la barre latérale, et ⌘W cache la fenêtre (le serveur continue). Depuis, ⌘Q marche aussi fenêtre
+au premier plan et pose la question de « Quitter ».
 
 ---
 

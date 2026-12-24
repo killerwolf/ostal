@@ -115,7 +115,8 @@ est dans `ostal_server::hub` (`extension_update`, `weather_search`, `somfy_*`, `
 
 Serveur à l'arrêt : seules Vue d'ensemble, Historique et Ce Mac restent ouvertes ; la Vue
 d'ensemble a un seul titre, « Le serveur est à l'arrêt », la cause, les étapes et « Réessayer
-maintenant ». La démonstration a une bande de 24 px (« Accès… », « Quitter la démonstration »).
+maintenant ». Quand il faut d'abord quitter (reprise de sauvegarde ou copie des données ratée,
+relance ratée), le bouton est « Quitter Ostal Server » et le menu ne propose pas de réessayer. La démonstration a une bande de 24 px (« Accès… », « Quitter la démonstration »).
 La première installation, en pleine fenêtre, compte 4 étapes (maison, compte, ce Mac, c'est prêt)
 et finit sur la Vue d'ensemble.
 
@@ -141,6 +142,17 @@ Réglages…                         ⌘,
 ────────────────
 Quitter Ostal Server…             ⌘Q
 ```
+
+⌘Q, fenêtre au premier plan comme menu ouvert, fait la même chose que « Quitter Ostal
+Server… » : une question tant que le serveur tourne ou démarre, une autre pendant la première
+installation, aucune quand le serveur est à l'arrêt. « Annuler » est le bouton par défaut. La
+fermeture de session du Mac ne demande rien. La croix cache seulement la fenêtre. ⌘W la cache
+aussi, mais ne fait rien sous une feuille ni pendant la première installation.
+
+Si le port est pris par un autre programme, Ostal Server réessaie tout seul (après 5 s, 10 s,
+20 s, 40 s, puis toutes les minutes) et la page d'arrêt le dit ; « Réessayer maintenant » reste
+là. Quand un autre programme tient les données, il revérifie toutes les 10 s. Les autres échecs
+(disque plein, données inaccessibles, reprise, copie, arrêt sur erreur) attendent un geste.
 
 Aucune ligne n'a plus de 40 caractères. L'icône garde ses quatre formes.
 

@@ -2,10 +2,12 @@
 //! tient-il déjà les données ? Pure : toutes les observations (verrou, processus, fichiers) sont
 //! passées en argument, donc testables sans toucher au système.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use ostal_server::setup::IdentityState;
+use ostal_server::legacy::OldImportPending;
+use ostal_server::setup::{IdentityState, PrologueStep};
 
 /// Nom du binaire de cette application et du serveur en ligne de commande.
 pub const APP_BINARY: &str = "ostal-server-app";
@@ -204,7 +206,24 @@ pub enum SetupNeed {
 pub enum LockOutcome {
     Acquired,
     Held(Holder),
-    Failed(String),
+    Failed(LockFailure),
+}
+
+/// Le dossier de données n'a pas pu être préparé ni verrouillé : le détail pour le journal, et
+/// la nature de l'erreur du système, pour le conseil.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockFailure {
+    pub detail: String,
+    pub kind: Option<ErrorKind>,
+}
+
+impl LockFailure {
+    pub fn of(e: &anyhow::Error) -> LockFailure {
+        LockFailure {
+            detail: format!("{e:#}"),
+            kind: io_kind(e),
+        }
+    }
 }
 
 /// Tout ce que la décision observe.
@@ -224,7 +243,7 @@ pub enum Decision {
     Run,
     Setup(SetupNeed),
     Blocked(Blocker),
-    Problem(String),
+    Problem(LockFailure),
 }
 
 pub fn decide(i: &Inputs) -> Decision {
@@ -252,6 +271,147 @@ pub fn decide(i: &Inputs) -> Decision {
         return Decision::Setup(SetupNeed::Account);
     }
     Decision::Run
+}
+
+/// Pourquoi le serveur ne tourne pas, en mots simples, et le geste qui va avec. Le détail brut
+/// (chemins, messages du système) ne va qu'au journal technique.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    /// La cause, en une phrase.
+    pub cause: String,
+    /// La cause pour une ligne de menu (40 caractères au plus).
+    pub menu: String,
+    /// Quoi faire.
+    pub advice: &'static str,
+    /// `true` : « Réessayer maintenant ». `false` : il faut quitter Ostal Server avant d'agir.
+    pub retry: bool,
+    /// Ostal Server réessaie aussi tout seul (cause passagère : le port pris).
+    pub auto: bool,
+}
+
+const DISK_FULL: &str = "Libérez de la place sur le disque de ce Mac.";
+const DENIED: &str = "Vérifiez les droits du dossier que nomme le journal technique.";
+
+impl Failure {
+    fn new(cause: &str, menu: &str, advice: &'static str, retry: bool) -> Failure {
+        Failure {
+            cause: cause.into(),
+            menu: menu.into(),
+            advice,
+            retry,
+            auto: false,
+        }
+    }
+
+    /// Le serveur n'a pas pu démarrer sur le port `port`.
+    pub fn start(e: &anyhow::Error, port: u16) -> Failure {
+        match io_kind(e) {
+            Some(ErrorKind::AddrInUse) => Failure::new(
+                &format!("Le port {port} est déjà pris par un autre programme."),
+                &format!("Le port {port} est déjà pris"),
+                "Fermez le programme qui utilise ce port, puis réessayez.",
+                true,
+            ),
+            Some(ErrorKind::StorageFull) => Failure::new(
+                "Le disque est plein.",
+                "Le disque est plein",
+                "Libérez de la place sur le disque de ce Mac, puis réessayez.",
+                true,
+            ),
+            _ => Failure::new(
+                "Le serveur n'a pas pu démarrer.",
+                "Le serveur n'a pas démarré",
+                "Réessayez. Si cela recommence, ouvrez le journal technique.",
+                true,
+            ),
+        }
+    }
+
+    /// La même panne, qu'Ostal Server va réessayer tout seul.
+    pub fn waiting(mut self) -> Failure {
+        self.auto = true;
+        self.advice = "Fermez le programme qui utilise ce port. Ostal Server réessaie tout seul : d'abord après quelques secondes, puis une fois par minute.";
+        self
+    }
+
+    /// Le dossier de données n'a pas pu être préparé ni verrouillé.
+    pub fn data(kind: Option<ErrorKind>) -> Failure {
+        let (why, advice) =
+            why(kind).unwrap_or((".", "Lisez dans le journal technique ce qui bloque."));
+        Failure::new(
+            &format!("Les données d'Ostal Server sont inaccessibles{why}"),
+            "Les données sont inaccessibles",
+            advice,
+            true,
+        )
+    }
+
+    /// La reprise d'une sauvegarde, ou la copie des données de l'ancienne application, a échoué.
+    /// Les verrous sont alors relâchés : il faut quitter avant d'agir.
+    pub fn prologue(e: &anyhow::Error) -> Failure {
+        // Les messages du serveur portent des chemins, on ne les montre pas : l'étape et la
+        // nature de l'erreur se lisent dans ses types.
+        let restore = e.downcast_ref::<PrologueStep>() == Some(&PrologueStep::Restore);
+        let (cause, menu) = if restore {
+            (
+                "La reprise d'une sauvegarde n'a pas pu se terminer",
+                "La reprise de sauvegarde a échoué",
+            )
+        } else {
+            (
+                "La copie des données de Matter Home n'a pas abouti",
+                "La copie des données a échoué",
+            )
+        };
+        let (why, advice) =
+            why(io_kind(e)).unwrap_or(if e.downcast_ref::<OldImportPending>().is_some() {
+                (
+                    " : elle est restée inachevée dans l'ancienne application.",
+                    "Ouvrez une fois Matter Home Server pour qu'elle la termine, puis fermez-la.",
+                )
+            } else {
+                (".", "Lisez dans le journal technique ce qui bloque.")
+            });
+        Failure::new(&format!("{cause}{why}"), menu, advice, false)
+    }
+
+    /// Le serveur s'est arrêté sur une erreur alors qu'il tournait.
+    pub fn stopped() -> Failure {
+        Failure::new(
+            "Il s'est arrêté après une erreur.",
+            "Le serveur s'est arrêté sur une erreur",
+            "Réessayez, ou quittez puis rouvrez Ostal Server.",
+            true,
+        )
+    }
+
+    /// La relance (après une reprise de sauvegarde) a échoué.
+    pub fn relaunch() -> Failure {
+        Failure::new(
+            "Ostal Server n'a pas pu se relancer.",
+            "La relance a échoué",
+            "Quittez Ostal Server, puis rouvrez-le.",
+            false,
+        )
+    }
+}
+
+/// La fin de la phrase de cause et le conseil, pour les erreurs du système qui se disent.
+fn why(kind: Option<ErrorKind>) -> Option<(&'static str, &'static str)> {
+    match kind? {
+        ErrorKind::StorageFull => Some((" : le disque est plein.", DISK_FULL)),
+        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => {
+            Some((" : l'accès à un dossier est refusé.", DENIED))
+        }
+        _ => None,
+    }
+}
+
+/// La première erreur du système dans la chaîne.
+pub fn io_kind(e: &anyhow::Error) -> Option<ErrorKind> {
+    e.chain()
+        .find_map(|c| c.downcast_ref::<std::io::Error>())
+        .map(std::io::Error::kind)
 }
 
 /// La version d'une application d'après son `Info.plist`.
@@ -417,6 +577,92 @@ pub fn info_plist_of(exe: &Path) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use ostal_server::backup::IdentityBrief;
+    use std::net::TcpListener;
+
+    #[test]
+    fn a_taken_port_is_named_and_another_failure_is_not_a_taken_port() {
+        let first = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = first.local_addr().unwrap();
+        let e = anyhow::Error::from(TcpListener::bind(addr).unwrap_err())
+            .context(format!("écoute sur {addr}"));
+        let f = Failure::start(&e, addr.port());
+        assert!(
+            f.cause.contains(&format!("Le port {}", addr.port())),
+            "{f:?}"
+        );
+        assert!(f.retry);
+        let f = Failure::start(&anyhow::anyhow!("autre chose"), addr.port());
+        assert!(!f.cause.contains("port"), "{f:?}");
+    }
+
+    #[test]
+    fn a_failure_never_shows_the_raw_detail_and_the_menu_line_stays_short() {
+        let secret = "/dossier/factice/controller.json";
+        let e = |text: &str| anyhow::anyhow!("{text} {secret}");
+        let all = [
+            Failure::start(&e("écriture de"), 65535),
+            Failure::data(None),
+            Failure::prologue(&e("x").context(PrologueStep::Restore)),
+            Failure::prologue(&e("x").context(PrologueStep::LegacyCopy)),
+            Failure::stopped(),
+            Failure::relaunch(),
+        ];
+        for f in all {
+            let shown = format!("{} {} {}", f.cause, f.menu, f.advice);
+            assert!(!shown.contains(secret), "{shown}");
+            assert!(f.menu.chars().count() <= 40, "{}", f.menu);
+        }
+    }
+
+    #[test]
+    fn a_failed_prologue_says_why_and_asks_to_quit() {
+        let copy = |e: anyhow::Error| Failure::prologue(&e.context(PrologueStep::LegacyCopy));
+        let io = |kind| anyhow::Error::from(std::io::Error::from(kind)).context("détail");
+        let f = copy(io(ErrorKind::StorageFull));
+        assert!(f.cause.ends_with("le disque est plein."), "{f:?}");
+        assert!(!f.retry);
+        let f = copy(io(ErrorKind::PermissionDenied));
+        assert!(f.cause.starts_with("La copie des données"), "{f:?}");
+        assert!(
+            f.cause.ends_with("l'accès à un dossier est refusé."),
+            "{f:?}"
+        );
+        // La vraie erreur du serveur : un import interrompu attend dans l'ancien dossier.
+        let base = std::env::temp_dir().join(format!("ostal-app-ancien-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("ancien.import-nouveau")).unwrap();
+        std::fs::write(
+            base.join("ancien.import-nouveau/controller.json"),
+            "factice",
+        )
+        .unwrap();
+        let e = ostal_server::legacy::migrate_dir(&base.join("ancien"), &base.join("nouveau"))
+            .unwrap_err();
+        let f = copy(e);
+        assert!(f.advice.contains("Matter Home Server"), "{f:?}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_locked_out_data_folder_does_not_blame_the_disk() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("ostal-app-verrou-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let lock = base.join("donnees.lock");
+        std::fs::write(&lock, "").unwrap();
+        std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o444)).unwrap();
+        // Sous root, les droits n'arrêtent rien : l'essai n'a alors rien à montrer.
+        if let Err(e) = ostal_server::persistence::acquire_data_lock_at(&lock, &[]) {
+            let f = Failure::data(LockFailure::of(&e).kind);
+            assert!(
+                f.cause.ends_with("l'accès à un dossier est refusé."),
+                "{f:?}"
+            );
+            assert!(!f.advice.contains("place"), "{f:?}");
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     fn present() -> IdentityState {
         IdentityState::Present(IdentityBrief {
@@ -484,8 +730,12 @@ mod tests {
         assert_eq!(decide(&i), Decision::Blocked(Blocker::Service));
         i.lock = LockOutcome::Held(Holder::OtherApp);
         assert_eq!(decide(&i), Decision::Blocked(Blocker::OtherApp));
-        i.lock = LockOutcome::Failed("disque".into());
-        assert_eq!(decide(&i), Decision::Problem("disque".into()));
+        let failure = LockFailure {
+            detail: "disque".into(),
+            kind: None,
+        };
+        i.lock = LockOutcome::Failed(failure.clone());
+        assert_eq!(decide(&i), Decision::Problem(failure));
     }
 
     #[test]

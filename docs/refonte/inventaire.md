@@ -17,7 +17,7 @@ Conventions : `E` écran/page, `A` alerte native, `M` menu, `C` composant transv
   - C02 **Bandeau « migré »** (`st.migrated`, `pages.rs:276`) : texte vert, demande de supprimer l'ancienne application « Matter Home Server ». Pas capturé.
   - C03 **Bandeau « Démonstration : appareils simulés »** (`pages.rs:423`, démo seulement) : texte, adresse + compte « demo » + mot de passe tiré au sort, bouton **Quitter la démonstration** (quitte sans confirmation). Visible sur toutes les captures.
   - C04 **Notice locale** en bas de page (`pages.rs:301`) : info verte d'une ligne, ou bandeau d'erreur rouge avec **Réessayer** (si reprise possible) et **✕**. Causes : appareil, notifications, révocations, code secret, démarrage à la connexion, mode.
-- Les deux seules fermetures de la fenêtre : la croix rouge (`ui.rs:~960`, cache la fenêtre, le serveur continue) et **Terminer** (E06). Cmd+Q quitte l'app.
+- Les deux seules fermetures de la fenêtre : la croix rouge (`ui.rs:~960`, cache la fenêtre, le serveur continue) et **Terminer** (E06). ⌘Q (fenêtre au premier plan ou menu de l'icône ouvert) pose la question de « Quitter Ostal Server » (A01) ; en démo, ou quand le serveur est à l'arrêt, il quitte tout de suite.
 
 ---
 
@@ -41,7 +41,7 @@ Contenu : paragraphe d'intro ; carte **Avant de commencer** (4 prérequis + prom
 | E02.a Aucune donnée | « Aucune donnée n'a été trouvée… Choisissez votre situation » ; 3 cartes | 30, 30b |
 | E02.b Données illisibles | phrase rouge « illisibles (raison)… Vous pouvez reprendre une sauvegarde » ; **la carte « première installation » disparaît** | pas capturé |
 | E02.c Lecture de la sauvegarde en cours | le bouton est remplacé par spinner « Lecture de la sauvegarde… » | pas capturé |
-| E02.d Import interrompu en attente | ligne « Un import précédent n'est pas terminé. » + bouton rouge **Renoncer à l'import en attente…** (→ A04) | pas capturé |
+| E02.d Import interrompu en attente | ligne « Un import précédent n'est pas terminé. » + bouton rouge **Abandonner la reprise de sauvegarde…** (→ A04) | pas capturé |
 | E02.e Fichier inutilisable | notice rouge « Ce fichier n'est pas une sauvegarde Ostal utilisable. » (sans Réessayer) | pas capturé |
 | E02.f Erreur du serveur | `st.notice` (rouge ou vert) au-dessus des cartes | pas capturé |
 | E02.g Démo : essai ouvert | texte « La démonstration est ouverte : son icône est dans la barre de menus. » + **Fermer la démonstration** | pas capturé |
@@ -92,8 +92,8 @@ Sortie : **Terminer** ou la croix = `hide_window` : la fenêtre disparaît sans 
 | E07.f Présence : 4 variantes | aucune box reliée (facultatif) / box reliée · N appareils vus / la box ne répond pas (alerte) / la box a refusé le mot de passe (alerte) | pas capturé |
 | E07.g Démarrage / arrêt en cours | titre « Démarrage en cours… » ou « Arrêt en cours… » + spinner « Un instant… » | pas capturé |
 | E07.h Configuration à terminer | `NeedsSetup` hors écrans de configuration : titre « Configuration à terminer », spinner (rare : la fenêtre montre plutôt E02/E05) | pas capturé |
-| E07.i Serveur à l'arrêt (Blocked, 6 causes) | titre rouge « Le serveur est à l'arrêt » + détail ; carte **Pourquoi, et quoi faire** (conseil, 0 à 5 commandes Terminal copiables si service installé, **Réessayer maintenant**) ; lien « Détail technique dans le journal ». Causes : déjà ouvert, service installé, autre serveur, ancienne application, inconnu, ancienne application de bureau v0.2 | 40 |
-| E07.j Problème (Problem) | titre rouge « Le serveur ne tourne pas » ; carte « Pourquoi, et quoi faire » avec `STOPPED_AFTER_ERROR` + **Réessayer** ; lien journal | pas capturé |
+| E07.i Serveur à l'arrêt (Blocked, 6 causes) | titre rouge « Le serveur est à l'arrêt » + la cause en une phrase ; **Réessayer maintenant** ; **Pourquoi** (conseil) ; **Quoi faire** (étapes numérotées, 0 à 5 commandes Terminal copiables si service installé) ; **Ouvrir le journal technique**. Causes : déjà ouvert, service installé, autre serveur, ancienne application, inconnu, ancienne application de bureau v0.2 | 40 |
+| E07.j Problème (Problem) | même page qu'E07.i, avec la cause : port pris (Ostal Server réessaie aussi tout seul, et la page le dit), disque plein, données inaccessibles, reprise de sauvegarde ou copie des données ratée, arrêt sur erreur, relance ratée. **Réessayer maintenant**, ou **Quitter Ostal Server** quand il faut quitter avant d'agir (reprise, copie, relance) | pas capturé |
 Plis : **Que voulez-vous faire ?** (ouvert si tout va bien, fermé sinon, état mémorisé par egui, `pages.rs:~920`).
 
 ### E08 Appareils (onglet 2)
@@ -270,10 +270,10 @@ Relecture automatique toutes les 2 s (l'édition en cours n'est pas écrasée).
 ### Alertes natives (rfd, bloquent le fil principal)
 | id | titre | boutons | déclencheur | fichier | capture |
 |---|---|---|---|---|---|
-| A01 | Quitter Ostal Server ? | Annuler / Quitter | menu « Quitter Ostal Server… » (⌘Q) | `ui.rs:118` | pas capturé |
+| A01 | Quitter Ostal Server ? (pendant l'installation : Quitter avant la fin de l'installation ?) | Annuler / Quitter | menu « Quitter Ostal Server… » (⌘Q), serveur en marche, au démarrage ou en installation ; aucune alerte à l'arrêt | `confirm.rs` | pas capturé |
 | A02 | Supprimer le code ? | Annuler / Supprimer | E12.4 « Supprimer le code… » | `confirm.rs` | pas capturé |
 | A03 | Révoquer le jeton de lecture ? | Annuler / Révoquer | E12.4 | idem | pas capturé |
-| A04 | Renoncer à l'import en attente ? | Annuler / Renoncer | E02.d | idem | pas capturé |
+| A04 | Abandonner la reprise de sauvegarde ? | Annuler / Abandonner | E02.d | idem | pas capturé |
 | A05 | Révoquer cet appareil ? | Annuler / Révoquer | E12.3 | idem | pas capturé |
 | A06 | Supprimer la caméra X ? | Annuler / Supprimer | E10 | idem | 10 |
 | A07 | Retirer la clé ? | Annuler / Retirer | E11 | idem | pas capturé |
@@ -331,9 +331,9 @@ Libellés de l'action unique (la première ligne en alerte l'emporte) : « Voir 
 Quatre cases à cocher (Présent, Absent, Nuit, Vacances), coche sur le mode actuel. Un clic change le mode tout de suite (`hub.set_mode`, source « ServerApp »). Cliquer sur le mode déjà coché ne fait rien (la coche est remise). Capture 29.
 
 ### M03 Menu, serveur à l'arrêt (Blocked / Problem / NeedsSetup / Starting / Stopping)
-- Titre : « Démarrage en cours… » / « Arrêt en cours… » / « Configuration à terminer » / « Le serveur est à l'arrêt » / « Le serveur ne tourne pas ».
-- Ligne de cause (sauf Starting/Stopping) : « Il reste une étape avant de démarrer. » / une des six phrases `Blocker::short` / « Il s'est arrêté après une erreur. ».
-- Action : « Terminer la configuration… » / « Voir pourquoi… » / « Voir le problème… » (toutes ouvrent la Vue d'ensemble).
+- Titre : « Démarrage en cours… » / « Arrêt en cours… » / « Installation à terminer » / « Le serveur est à l'arrêt » (Blocked et Problem).
+- Ligne de cause : « Il reste : votre compte » (ou « votre maison ») ; à l'arrêt, une phrase courte selon la cause (`Blocker` ou `Failure.menu`).
+- Actions : « Reprendre l'installation… » ; à l'arrêt, **Réessayer maintenant** (absent quand il faut quitter avant d'agir), « Voir comment le relancer… » et « Ouvrir le journal technique ».
 - Pas de sous-menu Mode, pas de « Connecter… », pas de « Caméras… ».
 - Items : **Ouvrir Ostal Server…**, **Réglages…** (⌘,), **Quitter Ostal Server…** (⌘Q).
 Capture 43 (Blocked). Les autres variantes : pas capturées.
@@ -342,7 +342,7 @@ Capture 43 (Blocked). Les autres variantes : pas capturées.
 - **Action unique** (`Fix`) : `open_from_menu(onglet de la ligne)` : amène la fenêtre au premier plan sur cet onglet.
 - **Ouvrir / Connecter / Caméras / Réglages** : `open_from_menu(onglet)`. Si une saisie est en cours (formulaire caméra, page Descriptions, ajout de compte ou nouveau mot de passe en cours, mot de passe de la box, édition des listes d'agents), la fenêtre revient au premier plan **sans changer de page** : le clic sur l'entrée est donc ignoré en silence (`ui.rs:166`).
 - **Mode X** : change le mode ; en cas d'échec, la notice rouge n'apparaît que dans la fenêtre (cachée, donc non vue).
-- **Quitter…** : A01 (bloque le fil principal) ; confirmation → arrêt propre du serveur (jusqu'à 20 s) puis sortie.
+- **Quitter…** : A01 (bloque le fil principal), sauf serveur à l'arrêt ou démo : sortie directe ; confirmation → arrêt propre du serveur (jusqu'à 20 s) puis sortie.
 - La fenêtre s'ouvre aussi toute seule : à la phase `NeedsSetup`, et à la fin d'une configuration (E06) ; `--open <onglet>` au lancement (essais).
 
 ---
@@ -374,7 +374,7 @@ Notation : `source → cible : déclencheur`. « auto » = sans action de l'util
 18. E02 → A13 : « Reprendre une sauvegarde… »
 19. A13 → E02 (annulation) ; A13 → E02.c (lecture) → E03 : fichier valide, auto ; → E02.e : fichier inutilisable, auto
 20. E02 → E04 : « Créer une nouvelle maison… »
-21. E02 → A04 → E01.b → E02 : « Renoncer à l'import en attente… »
+21. E02 → A04 → E01.b → E02 : « Abandonner la reprise de sauvegarde… »
 22. E02 → (autre processus, démo) : « Essayer avec des appareils simulés » ; E02 → ferme la démo : « Fermer la démonstration »
 23. E03 → E02 : « Retour »
 24. E03 → E01.a → (relance de la décision de démarrage) : « Reprendre cette sauvegarde » (case(s) cochées) ; puis E03 se referme sur E02

@@ -217,7 +217,8 @@ coche sur le mode actuel.
   qu'une alerte suit.
 - **M7. ⌘, et ⌘Q affichés mais inopérants tant que le menu est fermé** (documenté dans
   `ux-serveur.md`). Ils promettent un raccourci global qui n'existe pas. Piste : ne les montrer
-  que dans le menu de l'app quand la fenêtre a le focus.
+  que dans le menu de l'app quand la fenêtre a le focus. Depuis, ⌘Q marche aussi fenêtre au
+  premier plan et pose la question de « Quitter ».
 - **M8. L'infobulle de l'icône redit le menu** (`status::tooltip`) : sur macOS on clique plus qu'on
   ne survole une icône de barre de menus. Sans gravité ; à garder court.
 - **M9. Mode dans le menu : rien ne dit ce que fait chaque mode.** Sous-menu 29 : quatre mots,

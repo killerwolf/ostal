@@ -227,7 +227,8 @@ Règles :
 - **aucune ligne n'est remplacée** : la phrase de détail devient le titre, et les lignes des sujets
   restent parallèles (corrige G12) ;
 - les **ellipses** seulement quand une saisie ou une alerte suit ;
-- **⌘,** et **⌘Q** restent posés (ils ne marchent que menu ouvert : écart déjà assumé).
+- **⌘,** et **⌘Q** restent posés (⌘, ne marche que menu ouvert, écart déjà assumé ; depuis, ⌘Q marche aussi
+  fenêtre au premier plan et pose la question de « Quitter »).
 
 **M-a. En marche, tout va bien**
 ```text

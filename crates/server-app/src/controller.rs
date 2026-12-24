@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use ostal_server::app::{Outcome, Server, ServerConfig};
 use ostal_server::audit::{Action, AuditLog, Entry, Who};
-use ostal_server::backup::{self, PendingKind};
+use ostal_server::backup::{self, PendingKind, DISABLED_AT_IMPORT};
 use ostal_server::hub::Hub;
 use ostal_server::persistence::{self, DataLock, LockHeld};
 use ostal_server::security::{self, account};
@@ -21,13 +21,11 @@ use ostal_server::setup::{self, IdentityState};
 use protocol::wire::WireStatus;
 
 use crate::sleep::SleepGuard;
-use crate::startup::{self, Blocker, Decision, Inputs, LockOutcome, SetupNeed};
+use crate::startup::{
+    self, io_kind, Blocker, Decision, Failure, Inputs, LockFailure, LockOutcome, SetupNeed,
+};
 use crate::status::{Health, Listed, Phase, Unreachable};
 use crate::{agent, system};
-
-/// La cause affichée quand le serveur s'est arrêté sur une erreur (le détail va au journal).
-pub const STOPPED_AFTER_ERROR: &str =
-    "Le serveur s'est arrêté après une erreur. Réessayez, ou rouvrez Ostal Server.";
 
 pub struct Config {
     pub data_dir: PathBuf,
@@ -216,7 +214,7 @@ pub fn acquire_lock() -> (LockOutcome, Option<DataLock>) {
                 );
                 (LockOutcome::Held(holder), None)
             }
-            None => (LockOutcome::Failed(format!("{e:#}")), None),
+            None => (LockOutcome::Failed(LockFailure::of(&e)), None),
         },
     }
 }
@@ -272,6 +270,9 @@ pub fn spawn(config: Config, first_lock: (LockOutcome, Option<DataLock>)) -> Han
         exited: exited.clone(),
         last_desktop_check: Instant::now(),
         desktop_verdicts: startup::VerdictCache::default(),
+        retry_at: None,
+        retries: 0,
+        notice_since: None,
     };
     std::thread::Builder::new()
         .name("chef-orchestre".into())
@@ -293,6 +294,36 @@ struct Controller {
     last_desktop_check: Instant,
     /// Verdicts par (processus, heure de lancement) : un processus jugé sain n'est pas réévalué.
     desktop_verdicts: startup::VerdictCache,
+    /// Prochain essai automatique après un port pris, et nombre d'essais déjà programmés.
+    retry_at: Option<Instant>,
+    retries: u32,
+    /// Depuis quand le message de réussite est affiché, serveur en marche.
+    notice_since: Option<Instant>,
+}
+
+/// Un message de réussite ne reste pas affiché : il s'efface une minute après, serveur en
+/// marche. Une erreur reste, comme la liste des règles à corriger après une reprise.
+const NOTICE_TTL: Duration = Duration::from_secs(60);
+
+/// `true` quand le message est à effacer ; `since` retient depuis quand on le compte.
+fn notice_expired(notice: Option<&Notice>, since: &mut Option<Instant>, now: Instant) -> bool {
+    let fades = matches!(notice, Some(Notice::Ok(m)) if !m.contains(DISABLED_AT_IMPORT));
+    if !fades {
+        *since = None;
+        return false;
+    }
+    now.duration_since(*since.get_or_insert(now)) >= NOTICE_TTL
+}
+
+/// L'attente avant le n-ième essai automatique : 5 s, doublée à chaque fois, 60 s au plus.
+fn retry_delay(n: u32) -> Duration {
+    Duration::from_secs((5 << n.saturating_sub(1).min(4)).min(60))
+}
+
+/// Le port d'écoute se prend-il ? Essayé avant `Server::start`, qui lance Matter et les
+/// notifications avant d'ouvrir le réseau : un port pris ne doit rien démarrer.
+fn port_free(listen: SocketAddr) -> std::io::Result<()> {
+    std::net::TcpListener::bind(listen).map(drop)
 }
 
 /// Pendant que le serveur tourne, l'ancienne application de bureau est recherchée toutes les 30 s.
@@ -337,8 +368,14 @@ impl Controller {
         !self.cfg.demo && std::env::var_os(agent::SUPERVISED_ENV).is_some()
     }
 
+    fn plan_retry(&mut self) {
+        self.retries = self.retries.saturating_add(1);
+        self.retry_at = Some(Instant::now() + retry_delay(self.retries));
+    }
+
     /// Une passe de démarrage : verrou, gardes, puis serveur si tout est en ordre.
     fn boot(&mut self) {
+        self.retry_at = None;
         self.set(|s| {
             s.phase = Phase::Starting;
             s.setup = None;
@@ -399,7 +436,7 @@ impl Controller {
                         // l'ancienne application ne pourrait pas, par exemple, terminer l'import
                         // interrompu qui bloque la copie.
                         self.lock = None;
-                        self.set_phase(Phase::Problem(prologue_problem(&e)));
+                        self.set_phase(Phase::Problem(Failure::prologue(&e)));
                         return;
                     }
                 }
@@ -432,8 +469,8 @@ impl Controller {
                 self.set_phase(Phase::Blocked(b));
             }
             Decision::Problem(e) => {
-                log::error!("{e}");
-                self.set_phase(Phase::Problem(e));
+                log::error!("{}", e.detail);
+                self.set_phase(Phase::Problem(Failure::data(e.kind)));
             }
         }
     }
@@ -447,6 +484,16 @@ impl Controller {
         if self.cfg.demo && !self.cfg.demo_setup {
             let password = ensure_demo_account(&data_dir);
             self.set(|s| s.demo_password = password);
+        }
+        let port = self.cfg.listen.port();
+        if let Err(e) = port_free(self.cfg.listen) {
+            if e.kind() == std::io::ErrorKind::AddrInUse {
+                log::error!("démarrage impossible : le port {port} est pris ({e})");
+                self.plan_retry();
+                let failure = Failure::start(&e.into(), port).waiting();
+                self.set_phase(Phase::Problem(failure));
+                return;
+            }
         }
         let config = ServerConfig::new(data_dir, self.cfg.listen, self.cfg.demo);
         match Server::start(config) {
@@ -467,12 +514,17 @@ impl Controller {
                     s.auth = Some(AuthHandle(server.auth().clone()));
                 });
                 self.server = Some(server);
+                self.retries = 0;
             }
             Err(e) => {
                 log::error!("démarrage impossible : {e:#}");
-                self.set_phase(Phase::Problem(format!(
-                    "Le serveur n'a pas pu démarrer : {e:#}. Si une autre application utilise déjà ce port, fermez-la."
-                )));
+                let mut failure = Failure::start(&e, port);
+                // Le port a été pris entre l'essai et l'ouverture : même attente.
+                if io_kind(&e) == Some(std::io::ErrorKind::AddrInUse) {
+                    self.plan_retry();
+                    failure = failure.waiting();
+                }
+                self.set_phase(Phase::Problem(failure));
             }
         }
     }
@@ -548,6 +600,13 @@ impl Controller {
                     self.after_outcome(outcome);
                     continue;
                 }
+                {
+                    let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    let now = Instant::now();
+                    if notice_expired(state.notice.as_ref(), &mut self.notice_since, now) {
+                        state.notice = None;
+                    }
+                }
                 if last_health.elapsed() >= Duration::from_secs(2) {
                     last_health = Instant::now();
                     let health = health_of(server);
@@ -581,6 +640,12 @@ impl Controller {
                         self.set_phase(Phase::Blocked(Blocker::DesktopV02));
                     }
                 }
+            } else if self.retry_at.is_some_and(|at| Instant::now() >= at) {
+                // Le verrou d'instance reste tenu : pas de second serveur possible.
+                if port_free(self.cfg.listen).is_ok() {
+                    return Next::Reboot;
+                }
+                self.plan_retry();
             } else if matches!(phase, Phase::Blocked(_))
                 && last_retry.elapsed() >= Duration::from_secs(10)
             {
@@ -600,7 +665,7 @@ impl Controller {
             AfterStop::StayInProblem => {
                 log::error!("erreur fatale du serveur");
                 self.stop_or_exit();
-                self.set_phase(Phase::Problem(STOPPED_AFTER_ERROR.into()));
+                self.set_phase(Phase::Problem(Failure::stopped()));
             }
             AfterStop::Relaunch => {
                 log::warn!("import en attente : arrêt propre puis relance pour l'appliquer");
@@ -618,13 +683,12 @@ impl Controller {
             Ok(exe) => {
                 let err = std::process::Command::new(exe).args(&self.cfg.args).exec();
                 log::error!("relance impossible : {err}");
-                self.set_phase(Phase::Problem(format!(
-                    "Relance impossible : {err}. Rouvrez Ostal Server."
-                )));
+                self.set_phase(Phase::Problem(Failure::relaunch()));
             }
-            Err(e) => self.set_phase(Phase::Problem(format!(
-                "Relance impossible : {e}. Rouvrez Ostal Server."
-            ))),
+            Err(e) => {
+                log::error!("relance impossible : {e}");
+                self.set_phase(Phase::Problem(Failure::relaunch()));
+            }
         }
     }
 
@@ -635,7 +699,10 @@ impl Controller {
         match cmd {
             Cmd::Quit => self.finish_and_exit(0),
             // Un `Retry` tardif ne relance jamais `Server::start` sur un serveur qui tourne.
-            Cmd::Retry if retry_allowed(self.server.is_some()) => return Some(Next::Reboot),
+            Cmd::Retry if retry_allowed(self.server.is_some()) => {
+                self.retries = 0;
+                return Some(Next::Reboot);
+            }
             Cmd::Import {
                 file,
                 replace_identity,
@@ -670,6 +737,10 @@ impl Controller {
             s.notice = None;
         });
         let result = run(self);
+        // Le message s'efface de l'écran : le journal le garde (dossier des anciennes données).
+        if let Ok(message) = &result {
+            log::info!("{message}");
+        }
         let ok = result.is_ok();
         self.set(|s| {
             s.busy = None;
@@ -681,13 +752,6 @@ impl Controller {
         // Un succès ouvre la suite (compte, puis démarrage) ; un échec laisse l'écran tel quel.
         ok.then_some(Next::Reboot)
     }
-}
-
-/// Le texte du problème quand le prologue (reprise d'import, copie des données de l'ancien nom)
-/// a échoué. Les verrous sont alors relâchés : il faut quitter l'application avant d'agir
-/// (sinon un « Réessayer » les reprendrait).
-fn prologue_problem(e: &anyhow::Error) -> String {
-    format!("Quittez Ostal Server, puis suivez ces indications avant de le rouvrir : {e:#}")
 }
 
 fn retry_allowed(server_running: bool) -> bool {
@@ -743,7 +807,7 @@ fn import(file: &std::path::Path, replace_identity: bool) -> Result<String, Stri
     let dir = persistence::data_dir();
     match setup::pending_for_import(&dir, file).map_err(|e| format!("{e:#}"))? {
         PendingKind::Other => {
-            return Err("Une autre sauvegarde est déjà en attente (import interrompu). Renoncez-y d'abord avec « Renoncer à l'import en attente ».".into())
+            return Err("Une autre sauvegarde est déjà en attente (import interrompu). Abandonnez-la d'abord avec « Abandonner la reprise de sauvegarde… ».".into())
         }
         PendingKind::None | PendingKind::SameFile => {}
     }
@@ -834,23 +898,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn a_failed_prologue_says_to_quit_first() {
-        let e = anyhow::anyhow!("un import de sauvegarde interrompu attend");
-        let text = super::prologue_problem(&e);
-        assert!(text.starts_with("Quittez Ostal Server, puis"), "{text}");
-        assert!(
-            text.ends_with("un import de sauvegarde interrompu attend"),
-            "{text}"
-        );
-    }
-
     use super::*;
 
     #[test]
     fn late_retry_never_restarts_a_running_server() {
         assert!(!retry_allowed(true));
         assert!(retry_allowed(false));
+    }
+
+    #[test]
+    fn automatic_retries_are_spaced_and_capped() {
+        let secs: Vec<u64> = [1, 2, 3, 4, 5, 6, u32::MAX]
+            .iter()
+            .map(|n| retry_delay(*n).as_secs())
+            .collect();
+        assert_eq!(secs, [5, 10, 20, 40, 60, 60, 60]);
+    }
+
+    #[test]
+    fn a_success_message_goes_after_a_minute_and_an_error_stays() {
+        let t = Instant::now();
+        let ok = Notice::Ok("Compte créé.".into());
+        let mut since = None;
+        assert!(!notice_expired(Some(&ok), &mut since, t));
+        assert!(!notice_expired(
+            Some(&ok),
+            &mut since,
+            t + NOTICE_TTL - Duration::from_secs(1)
+        ));
+        assert!(notice_expired(Some(&ok), &mut since, t + NOTICE_TTL));
+        let err = Notice::Err("non".into());
+        assert!(!notice_expired(Some(&err), &mut since, t + NOTICE_TTL * 9));
+        // Des règles à corriger demandent un geste : ce message reste aussi.
+        let rules = Notice::Ok(backup::describe_disabled(&["Volets".into()]));
+        assert!(!notice_expired(Some(&rules), &mut since, t));
+        assert!(!notice_expired(
+            Some(&rules),
+            &mut since,
+            t + NOTICE_TTL * 9
+        ));
+        // Un nouveau message repart de zéro.
+        assert!(!notice_expired(Some(&ok), &mut since, t + NOTICE_TTL * 10));
     }
 
     #[test]
