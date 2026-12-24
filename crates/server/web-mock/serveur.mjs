@@ -50,6 +50,8 @@ export const SCENARIOS = {
   gaz: "Les extensions Électricité (Linky) et Gaz (GRDF) ont 400 jours de relevés (kWh et m³ pour le gaz, la veille comprise) : section « Énergie » de Maison, page Consommation à deux fluides (température dehors et mode de la maison jour par jour ; le gaz suit le froid).",
   "gaz-identifiants-refuses": "Gaz seul : identifiant ou mot de passe GRDF refusés ; les relevés d'avant restent montrés, la veille manque (dernier jour relevé).",
   "grande-maison": "Dix pièces (six de plus que la démo, chacune avec une lampe) : l'écran Maison défile, le grand titre se replie.",
+  "sans-automatisme": "Aucun automatisme.",
+  "noms-longs": "Des noms longs partout (pièces, appareils, caméras, automatismes) ; un thermomètre et une porte ne répondent plus dans la même pièce, le volet de la chambre ne dit jamais sa position, une caméra ne répond plus sans qu'on sache depuis quand, un passage critique est en cours.",
   etages: "Un plan en vrais mètres sur deux étages (Rez-de-chaussée et Étage, 13 × 9 m) : appareils à un mètre l'un de l'autre, volets et fenêtres sur les murs du bord.",
 };
 
@@ -256,6 +258,29 @@ function seedEvents(now, scenario) {
   ].map(withFaces);
 }
 
+/** Des automatismes inventés (`rules` et `rule_runs` de l'état complet), un par cas de la page Automatismes : réussi,
+ *  échoué, arrêté pendant son attente, inactif, jamais parti et empêché par le mode, appareil disparu. */
+function seedRules(now, scenario) {
+  if (scenario === "sans-automatisme") return { rules: [], runs: [] };
+  const all = Array(7).fill(true);
+  const rule = (id, name, trigger, actions, conditions = [], enabled = true) => ({ id, name, enabled, trigger, conditions, actions, cooldown_s: 60 });
+  const long = scenario === "noms-longs";
+  const rules = [
+    rule("1", long ? "Fermer tous les volets du rez-de-chaussée à la tombée de la nuit en semaine" : "Volets du soir", { type: "Time", hour: 21, minute: 30, days: [true, true, true, true, true, false, false] }, [{ type: "SetCover", node_id: "3", command: "Close" }, { type: "SetCover", node_id: "5", command: { Position: 20 } }]),
+    rule("2", "Entrée éclairée", { type: "Contact", node_id: "6", open: true }, [{ type: "SetOnOff", node_id: "1", command: "On" }, { type: "Delay", seconds: 600 }, { type: "SetOnOff", node_id: "1", command: "Off" }], [{ type: "TimeBetween", from: [20, 0], to: [7, 0] }]),
+    rule("3", "Alerte absence", { type: "Detection", camera_id: null, classes: ["personne"] }, [{ type: "Notify", title: "{regle}", message: "{description}" }, { type: "Webhook", url: "https://example.org/secret-jamais-montre", body: "" }], [{ type: "Mode", is: ["absent", "vacances"] }]),
+    rule("4", "Chambre trop chaude", { type: "Threshold", node_id: "7", measure: "Temperature", above: true, value: 26, for_s: 600 }, [{ type: "Notify", title: "t", message: "m" }], [], false),
+    rule("5", "Ancienne prise", { type: "Time", hour: 23, minute: 0, days: all }, [{ type: "SetOnOff", node_id: "999", command: "Off" }]),
+  ];
+  const run = (rule_id, at, ok, detail) => ({ rule_id, name: rules.find((r) => r.id === rule_id).name, at, ok, detail });
+  const runs = [
+    run("2", now - 3 * 86400, true, "Plafonnier : allumer ; attente 600 s ; Plafonnier : éteindre"),
+    run("1", now - 86400, false, "Volet : fermer ; échec : Volet : ouvrir à 20 % : injoignable"),
+    run("2", now - 7200, true, "Plafonnier : allumer ; attente 600 s ; arrêtée : la règle a été modifiée pendant l'attente"),
+  ];
+  return { rules, runs };
+}
+
 const PUSH_KEY = "BM3Vbjq0mG2SyqW9v4q1c3o0k8m2l5n7p9r1t3v5x7z9B1D3F5H7J9L1N3P5R7T9V1X3Z5b7d9f1h3j5l7n9p1r3t5";
 const INSTALLATION = "mock-installation-0001";
 /** Les demandes d'un agent d'IA du scénario « demandes » (GET /api/agent-requests). */
@@ -315,7 +340,8 @@ function seedState(scenario, nowMs = Date.now()) {
     plan,
     cameras,
     mode: "present",
-    events: scenario === "sans-evenement" ? [] : seedEvents(now, scenario),
+    events,
+    rules: seedRules(now, scenario),
     faces: scenario === "visages" || scenario === "visages-eteints" ? seedFaces(now, scenario) : null,
     presence: [{ name: "Hamdi", me: true, state: "home" }, { name: "Léa", me: false, state: "away", since: parisClock(nowMs, 0, 17, 20) }],
     phones: { linked: true, box_link: "ok", mine: null, free: ["iPhone de Hamdi", "Pixel 8", "Téléphone inconnu"] },
@@ -625,8 +651,8 @@ export function start({ port = 0, scenario = "normal", quiet = true, web = WEB }
   const apiError = (res, status, code, detail, extra = {}) => sendJson(res, status, { error: { code, ...(detail ? { detail } : {}), ...extra } });
 
   const snapshot = () => ({
-    type: "snapshot", seq: S.seq, server_time: Date.now() / 1000, devices: S.devices, plan: S.plan, rules: { rules: [] },
-    rule_runs: [], pairing_busy: false, cameras: S.cameras, mode: S.mode,
+    type: "snapshot", seq: S.seq, server_time: Date.now() / 1000, devices: S.devices, plan: S.plan, rules: { version: 1, rules: S.rules.rules },
+    rule_runs: S.rules.runs, pairing_busy: false, cameras: S.cameras, mode: S.mode,
   });
 
   // ---- l'API ----

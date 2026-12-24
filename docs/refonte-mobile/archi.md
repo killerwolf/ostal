@@ -147,6 +147,7 @@ Dessinée : lampe **219** (245 en v1). Volet, prise, capteur et muette : à reca
 Feuille **à la hauteur de son contenu (405 en v2, 443 en v1)**, **rangées pleine largeur à traits fins** (plus de carte de liste groupée), **deux groupes sans titre**
 séparés par une bande de 8 px (C-04), rangées de 44 pt à chevron, valeur à droite :
 1. Notifications (« Activées » / « Inactives »), Mon téléphone (« Léa » ou « Non attribué » ; ligne absente sans box),
+   Automatismes (« 3 actifs », lecture seule : ce que fait chacun, sa dernière exécution, ce qui l'empêche de tourner),
    Raccourcis et widget (« À installer » ou « Installés »), Extensions (« 1 active », lecture seule).
 2. « Hamdi · 2 connexions » → page Compte (Connexions ouvertes, « Retirer l'accès » par connexion ; cette connexion
    marquée) ; **Se déconnecter** (rouge) → alerte de confirmation.

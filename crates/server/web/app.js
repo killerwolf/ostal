@@ -27,6 +27,7 @@ import * as presence from "./presence.js";
 import * as agents from "./agents.js";
 import * as ext from "./extensions.js";
 import * as faces from "./faces.js";
+import { ruleRow, rulesValue } from "./rules.js";
 import * as en from "./energie.js";
 import { comboChart, lineChart } from "./charts.js";
 import { ANDROID_NOTE, SHORTCUT_NAMES, copyLater, installedValue, isAndroid, myTokens, originInfo, prepareShortcuts, prepareWidget, sinceText, tokenHere, widgetsValue } from "./widgets.js";
@@ -53,6 +54,8 @@ const state = {
   energy: null, // GET /api/energy : { electricity: { enabled, state, yesterday, daily, curve, … }, gas: { enabled, state, yesterday, latest, daily, volume, … } } ; null : rien à montrer (serveur plus ancien)
   weather: null, // GET /api/weather : { enabled, place, reading: { temperature, humidity, pressure, at }, failing } ; null : rien à montrer (extension éteinte ou serveur plus ancien)
   phones: null, // GET /api/wifi/phones : { linked, box_link, mine, free } (noms seulement)
+  rules: null, // les automatismes (`rules` de l'état complet, puis `rules_changed`), lus seulement ; null : pas encore reçus
+  ruleRuns: [], // leurs exécutions depuis le démarrage du serveur, les plus récentes en dernier
   requests: [], // GET /api/agent-requests : les demandes d'agents d'IA qui attendent mon accord (cartes de agents.js)
   tokens: null, // GET /api/tokens : mes accès { items: [{ id, kind, label, created }], label, public_origin } (Réglages › Raccourcis et widget)
 };
@@ -68,6 +71,9 @@ function deviceFrom(view) {
   };
 }
 
+/** Autant d'exécutions qu'en garde le serveur (`RULE_RUNS_KEPT`, crates/protocol). */
+const RULE_RUNS_KEPT = 200;
+
 function applySnapshot(s) {
   state.devices = new Map(s.devices.map((v) => { const d = deviceFrom(v); return [d.id, d]; }));
   state.plan = s.plan;
@@ -75,6 +81,8 @@ function applySnapshot(s) {
   state.hasMode = isMode(s.mode);
   state.mode = state.hasMode ? s.mode : DEFAULT_MODE;
   state.loaded = true;
+  state.rules = s.rules?.rules ?? [];
+  state.ruleRuns = s.rule_runs ?? [];
   state.updatedAt = Date.now();
   orders.settleAll();
   staleDetections();
@@ -117,6 +125,8 @@ function applyEvent(e) {
     case "cameras_changed": state.cameras = e.cameras; scheduleRender(true); return;
     case "mode_changed": {
       // Un changement venu d'ailleurs (raccourci, automatisation, autre app) : une notification
+    case "rules_changed": state.rules = e.rules?.rules ?? []; scheduleRender(false); return;
+    case "rule_run": state.ruleRuns = [...state.ruleRuns, e].slice(-RULE_RUNS_KEPT); scheduleRender(false); return;
       // brève dit d'où il vient. Pas pour celui que cette app vient de demander.
       const notice = e.mode !== state.mode ? modeChangeNotice(e.mode, e.source, modeRequested) : null;
       if (e.mode === modeRequested) modeRequested = null;
@@ -1684,8 +1694,8 @@ function showCamPage(page) {
 $("#events-open").addEventListener("click", () => showCamPage("events"));
 $("#back-link").addEventListener("click", () => showCamPage("list"));
 
-/** « Personne · Garage », « aujourd'hui 14:05 » puis, seulement s'il est suspect ou critique, le niveau avec
- *  son icône et son mot. */
+/** « Personne · Garage », puis « Suspect · aujourd'hui 14:05 · en cours ». Le niveau (seulement s'il est suspect ou
+ *  critique) vient d'abord, avec son icône et son mot : quand la place manque, c'est la date qui se coupe, jamais lui. */
 function eventRow(ev) {
   const li = document.createElement("li");
   const b = make("button", "ev");
@@ -2295,7 +2305,7 @@ function groupTitle(id) {
 // page ne repeint jamais la page d'à côté.
 // ---------------------------------------------------------------------------
 const settingsUi = { open: false, page: "root", rows: null };
-const PAGE_TITLES = { notifications: "Notifications", widgets: "Raccourcis et widget", extensions: "Extensions", faces: "Visages", account: "Compte" };
+const PAGE_TITLES = { notifications: "Notifications", rules: "Automatismes", widgets: "Raccourcis et widget", extensions: "Extensions", faces: "Visages", account: "Compte" };
 
 /** Une rangée de liste groupée (44 pt) : le texte, la valeur à droite, le chevron. Un `<button>` : elle
  *  ouvre une page ou agit. */
@@ -2372,6 +2382,7 @@ function renderSettings() {
   else renderSettingsRoot();
 }
 
+  else if (page === "rules") renderRules();
 function goPage(page) {
   const from = settingsUi.page;
   settingsUi.page = page;
@@ -2418,6 +2429,7 @@ function renderSettingsRoot() {
   add(first, "phone", "Mon téléphone", () => { closeSheet(); loadPhones().then(() => openPhonePick(false)); });
   add(first, "widgets", "Raccourcis et widget", () => goPage("widgets"));
   add(first, "extensions", "Extensions", () => goPage("extensions"));
+  add(first, "rules", "Automatismes", () => goPage("rules"));
   add(first, "faces", "Visages", () => goPage("faces"));
   const second = make("div", "list");
   add(second, "account", "Compte", () => goPage("account"));
@@ -2443,6 +2455,8 @@ function refreshSettingsRoot() {
   rows.phone.hidden = !state.phones?.linked; // sans box reliée, il n'y a rien à choisir
   set("phone", presence.phoneValue(state.phones));
   set("widgets", widgetsValue(state.tokens));
+  rows.rules.hidden = state.rules === null; // démarrage à froid : rien à dire encore
+  set("rules", rulesValue(state.rules));
   set("extensions", ext.activeValue(extUi.list));
   rows.faces.hidden = facesUi.loaded && !facesUi.status; // un serveur sans visages : rien à montrer
   set("faces", faces.statusValue(facesUi.status));
@@ -2453,6 +2467,36 @@ function refreshSettingsRoot() {
 async function confirmLogout() {
   if (!await askConfirm({ title: "Se déconnecter ?", text: "Il faudra saisir de nouveau l'identifiant et le mot de passe.", action: "Se déconnecter" })) return;
   await api.logout();
+// ---- Automatismes, en lecture seule (rules.js) --------------------------------------------------------
+/** Ce que fait chaque automatisme, sa dernière exécution connue et ce qui l'empêche de tourner en ce moment. Rien ne se
+ *  modifie ici : le serveur ne sait que remplacer toute la liste d'un coup, une pause depuis un téléphone pourrait donc
+ *  effacer une modification faite en même temps sur le Mac. */
+function renderRules() {
+  const body = $("#sheet-body");
+  const house = { devices: state.devices, cameras: state.cameras, mode: state.mode };
+  const rows = (state.rules ?? []).map((r) => ruleRow(r, state.ruleRuns, house));
+  const sig = JSON.stringify([rows, state.rules === null]);
+  if (body.dataset.id === "rules" && body._sig === sig) return;
+  body.dataset.id = "rules";
+  body._sig = sig;
+  const stack = make("div", "stack");
+  if (!rows.length) stack.appendChild(make("p", "group-note", state.rules === null ? "Chargement…" : "Aucun automatisme. Ils se créent dans l'app de bureau."));
+  else {
+    const ul = make("ul", "list rules");
+    for (const r of rows) {
+      const li = make("li", "row rule");
+      const text = make("span", "row-text");
+      text.append(make("strong", "rule-name", r.name), make("span", "row-sub", r.sentence), make("span", `row-sub ${r.lastTone}`.trim(), `${r.last}.`));
+      if (r.broken.length) text.appendChild(make("span", "row-sub warn", `À vérifier : ${r.broken.join(", ")}.`));
+      if (r.waiting.length) text.appendChild(make("span", "row-sub", `En ce moment : ${r.waiting.join(", ")}.`));
+      li.append(text, make("span", "row-value", r.active ? "Actif" : "Inactif"));
+      ul.appendChild(li);
+    }
+    stack.append(ul, make("p", "group-note", "Pour les modifier ou les couper : l'app de bureau. Le serveur ne garde que les exécutions depuis son démarrage ; il ne note pas les fois où une condition a empêché un automatisme de partir."));
+  }
+  body.replaceChildren(stack);
+}
+
   showLogin();
 }
 
@@ -3820,6 +3864,7 @@ function render() {
   if (!state.loaded) { renderUnloaded(); return; }
   view.removeAttribute("aria-busy");
   view.removeAttribute("aria-label");
+  if (settingsUi.open && settingsUi.page === "rules") renderRules();
   if (tab === "devices" && vueUi.vue === "plan" && !roomEdit.active) {
     structureDirty = false;
     renderPlan();

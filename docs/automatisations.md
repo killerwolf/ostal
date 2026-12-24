@@ -8,6 +8,9 @@ Une règle dont la dernière exécution a échoué le dit (icône, cause) et pro
 relance un essai. À droite, l'éditeur de la règle sélectionnée (**Quand**, **Seulement si**,
 **Alors**, **Essayer maintenant**) ; en bas, la dernière exécution et **Historique ▸**.
 
+Dans l'app web, **Réglages › Automatismes** montre les mêmes règles en lecture seule (voir
+[App web](web-app.md)).
+
 ## Composer une règle
 
 | | Possibilités |

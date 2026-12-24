@@ -91,7 +91,7 @@ Caméras, Événements et Plan (lot 3).
   l'actif seulement). Elle **se ferme au choix** une fois le serveur confirmé ; la rangée choisie porte un
   indicateur. Un changement de mode venu d'ailleurs est une notification brève (« Mode Absent · raccourci
   iPhone »).
-- **Réglages** (« ⋯ ») : une feuille en liste groupée, deux groupes sans titre : Notifications, Mon téléphone
+- **Réglages** (« ⋯ ») : une feuille en liste groupée, deux groupes sans titre : Notifications, Automatismes, Mon téléphone
   (absent sans box reliée), Raccourcis et widget, Extensions ; puis le compte (« Hamdi · 2 connexions ») et
   **Se déconnecter** (alerte de confirmation) ; une seule phrase en pied : « Agents IA et journal : dans Ostal Server,
   sur le Mac. Plan : à dessiner dans l'app de bureau. ». Le journal d'activité n'existe pas dans l'app web ; le plan s'y lit, mais se dessine dans l'app de bureau. Les valeurs (Activées, Installés, 1 active, 2 connexions) arrivent en tâche de
@@ -100,6 +100,13 @@ Caméras, Événements et Plan (lot 3).
     faible, un appareil ne répond plus, demande d'un agent, automatismes « Notifier ») ; « Envoyer un essai » ;
     « Pour toute la maison » : l'interrupteur « Notifications de la maison » (il coupe tout, pour tous les appareils ;
     le couper demande une confirmation, « Couper pour tous ») ; puis les appareils abonnés (« Retirer l'accès »).
+  - **Automatismes** (`rules.js`, **lecture seule**) : une rangée par règle, avec sa phrase (« Quand… : … »), Actif ou
+    Inactif, sa dernière exécution (réussie, échouée ou arrêtée en route, avec la cause), « À vérifier » (un appareil ne
+    répond plus ou n'existe plus) et « En ce moment » (la condition qui n'est pas remplie). Tout vient de l'état complet
+    (`rules`, `rule_runs`) et des événements `rules_changed` et `rule_run`. Limites : le serveur ne garde que les 200
+    dernières exécutions depuis son démarrage et ne note pas les départs empêchés par une condition ; une plage horaire
+    n'est pas vérifiée (l'heure est celle du Mac). L'adresse d'un appel web n'est jamais montrée. Pas de pause ici : la
+    seule route d'écriture (`PUT /api/rules`) remplace toutes les règles d'un coup.
   - **Raccourcis et widget** : une rangée par élément (« Installés » / « À installer »), « Retirer l'accès »
     seulement pour ce qui est installé, les liens des raccourcis et les 4 étapes du widget après l'installation.
   - **Extensions** (lecture seule) : nom, Active / Inactive, « Se règle dans Ostal Server, sur le Mac ».

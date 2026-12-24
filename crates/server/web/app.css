@@ -235,6 +235,13 @@ button.primary:disabled { background: var(--color-accent); border-color: var(--c
 button.row:active, a.row:active { background-color: var(--color-state-hover); }
 .row .row-text { flex: 1; min-width: 0; padding: 8px 0; display: flex; flex-direction: column; overflow-wrap: anywhere; }
 .row .row-sub { font-size: var(--fs-sub); line-height: var(--lh-sub); color: var(--color-text-secondary); }
+.row .row-sub.warn { color: var(--color-warn); }
+.row .row-sub.error { color: var(--color-error); }
+.list.rules { list-style: none; padding: 0; }
+.list.rules > * + .row { border-top: var(--web-line) solid var(--color-line); }
+.row.rule { align-items: flex-start; }
+.row.rule .rule-name { font-weight: var(--font-weight-strong); }
+.row.rule .row-value { padding: 11px 0; }
 .row .row-value { flex: none; max-width: 50%; text-align: right; font-size: var(--fs-sub); line-height: var(--lh-sub); color: var(--color-text-secondary); }
 .row .chev { flex: none; width: 16px; height: 16px; color: var(--color-text-faint); }
 .row.danger { color: var(--color-error); }
