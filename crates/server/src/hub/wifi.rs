@@ -465,6 +465,7 @@ impl Hub {
                         .record(Entry::new(Action::BoxSetting, who).detail("refused"));
                     LinkError::Refused
                 }
+                BoxError::Busy => LinkError::Busy,
                 BoxError::Unreachable => LinkError::Unreachable,
             })?;
         let mut update = Update {
@@ -841,6 +842,19 @@ mod tests {
         r.fake.set(&[(SAM, true), (LEA, true)]);
         r.fake.bump();
         assert_eq!(r.poll(4_000.0).link, Link::Ok);
+    }
+
+    #[test]
+    fn a_box_that_limits_attempts_freezes_the_house_and_comes_back_by_itself() {
+        let r = rig("wifi-busy");
+        r.auto(true);
+        r.both_home();
+        r.fake.fail(BoxError::Busy);
+        assert_eq!(r.poll(500.0).link, Link::Unreachable);
+        assert_eq!(r.mode(), HomeMode::Present);
+        // Sans changer les réglages.
+        r.fake.set(&[(SAM, true), (LEA, true)]);
+        assert_eq!(r.poll(1_000.0).link, Link::Ok);
     }
 
     #[test]

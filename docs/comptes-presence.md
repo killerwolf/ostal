@@ -60,8 +60,9 @@ n'est modifié, la box reste lue comme avant et le journal dit pourquoi.
   journalisé ni exporté.
 - **Box injoignable, mot de passe refusé, ou liste sans aucun appareil actif : rien n'est conclu**, le
   mode est figé (jamais lu comme « personne à la maison »), et les absences en cours de comptage
-  repartent de zéro. Un mot de passe refusé n'est plus rejoué (la box pourrait bloquer l'accès) avant
-  qu'on en donne un autre.
+  repartent de zéro. Un mot de passe refusé (401 ou 403) n'est plus rejoué (la box pourrait bloquer
+  l'accès) avant qu'on en donne un autre. Quand la box limite les essais (429) ou n'ouvre pas de session
+  sans dire pourquoi, Ostal n'appelle plus pendant 40 minutes, puis réessaie seul.
 
 ## Qui a quel téléphone
 

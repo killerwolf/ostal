@@ -120,6 +120,8 @@ pub enum LinkError {
     /// Trop d'essais après un refus : la box n'a pas été appelée.
     TooSoon(&'static str),
     Refused,
+    /// La box limite les essais : elle n'a pas dit si le mot de passe est bon.
+    Busy,
     Unreachable,
     Storage,
 }
@@ -134,6 +136,9 @@ impl LinkError {
             }
             LinkError::TooSoon(why) => why,
             LinkError::Refused => "La box a refusé ce mot de passe.",
+            LinkError::Busy => {
+                "La box n'accepte pas de connexion pour l'instant (trop d'essais ?). Réessayez dans une heure."
+            }
             LinkError::Unreachable => {
                 "La box ne répond pas. Vérifiez que ce Mac est sur le Wi-Fi de la maison."
             }
@@ -579,6 +584,9 @@ impl Wifi {
                 );
                 Link::Refused
             }
+            // Passager : le connecteur attend de lui-même (et l'a dit au journal), on redemande au
+            // prochain tour.
+            Err(BoxError::Busy) => Link::Unreachable,
             Err(BoxError::Unreachable) => {
                 log::warn!("box : pas de réponse exploitable");
                 Link::Unreachable

@@ -267,6 +267,11 @@ pub fn bbox_line(status: &Value) -> (Level, String) {
             Level::Warn,
             "La box ne répond pas : la présence est figée, le mode ne change pas.".into(),
         ),
+        "busy" => (
+            Level::Warn,
+            "La box n'accepte pas de connexion pour l'instant : nouvel essai dans moins d'une heure."
+                .into(),
+        ),
         "refused" => (
             Level::Error,
             "La box refuse le mot de passe : donnez-lui le nouveau.".into(),
@@ -361,6 +366,7 @@ mod tests {
         );
         assert_eq!(bbox_line(&json!({"state": "off"})).0, Level::Info);
         assert_eq!(bbox_line(&json!({"state": "refused"})).0, Level::Error);
+        assert_eq!(bbox_line(&json!({"state": "busy"})).0, Level::Warn);
         assert!(bbox_line(&json!({"state": "ok", "devices": 6}))
             .1
             .contains("6 appareils actifs"));
