@@ -53,7 +53,10 @@ par 5 secondes et par adresse et compte, une ligne de blocage par minute et par 
 `at` (secondes Unix), `user` (identifiant du compte) et `user_name` (son nom à ce moment-là),
 `connection` (`id`, `name`, `kind` : `web`, `mac`, `shortcut`, `server` pour Ostal Server, `cli` pour
 la ligne de commande, `agent` pour un agent d'IA : son `name` est le libellé de l'agent et son `id` celui du jeton, jamais le jeton), `ip` (derrière `tailscale serve`, c'est 127.0.0.1) et `via` (`local` ou
-`tailscale`), `action`, `target`, `result` (`ok`, `refused` ou `error`), `source` et `detail`.
+`tailscale`), `action`, `target`, `result` (`ok`, `refused`, `error`, ou `unconfirmed` : un ordre parti dont la fin
+n'est pas connue), `source`, `detail` et `order` (le numéro d'un ordre donné à un appareil). Un ordre est écrit deux fois : à son
+départ, `unconfirmed`, puis à sa fin ; à la lecture, la seconde ligne remplace la première. Un arrêt du serveur entre
+les deux laisse donc « (non confirmé) », jamais « réussi ».
 Un champ absent est omis. Une ligne illisible (arrêt brutal) est ignorée à la lecture.
 
 ## Lire

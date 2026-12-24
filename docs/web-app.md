@@ -113,9 +113,10 @@ Caméras, Événements et Plan (lot 3).
   actif : sans choix, un message sous la liste demande d'en choisir un), sans phrase d'explication.
 - **Alertes et notifications brèves** : l'alerte de confirmation est une carte de 270 pt, boutons empilés
   (« Annuler » puis l'action, en rouge si elle détruit). Une erreur de commande est une ligne de 44 pt posée
-  au-dessus de la barre d'onglets : « Commande non envoyée. · Réessayer » (le serveur l'a refusée), « Ordre non exécuté : Plafonnier (ne répond pas). »
-  (l'appareil n'a pas obéi) ou « Ordre non confirmé : Plafonnier. Vérifiez son état avant de recommencer. » (aucune
-  réponse). Un ordre n'est **jamais** renvoyé tout seul : seul « Réessayer » le refait.
+  au-dessus de la barre d'onglets : « Commande non envoyée. · Réessayer » (elle n'est pas partie, ou le serveur l'a refusée),
+  « Ordre non exécuté : Plafonnier (l'appareil a refusé l'ordre). » (un vrai refus, ou un ordre jamais parti du serveur) ou
+  « Ordre non confirmé : Plafonnier. Vérifiez son état avant de recommencer. » (aucune réponse à temps : l'appareil a pu
+  obéir). Si l'état attendu est déjà arrivé, rien n'est dit. Un ordre n'est **jamais** renvoyé tout seul : seul « Réessayer » le refait.
 - **Essais** : `for f in crates/server/web/*.test.mjs; do node "$f"; done` (alerte, démarrage à froid, valeurs
   des rangées de Réglages, présence, catégories de notification…).
 
@@ -228,7 +229,9 @@ pas de framework, pas de nouvelle dépendance Rust.
     l'envoi), pas de double envoi (un nouveau tap est ignoré tant que la commande n'est pas
     acquittée et pendant 400 ms). L'attente (`createOrders` de `api.js`) cesse à l'événement attendu, au refus, ou
     quand l'appareil a répondu (`command_result`) ; sans réponse, l'app dit « Ordre non confirmé ». Chaque ordre porte
-    une date limite (20 s) : bloqué en route, il n'est pas exécuté plus tard.
+    une date limite (20 s) : bloqué en route, il n'est pas exécuté plus tard. Elle est à l'heure du serveur, lue dans
+    l'état complet ; si cet état a tardé (plus de 3 s) ou si l'horloge de l'appareil a changé, l'app redemande l'heure
+    (`GET /api/version`) juste avant l'ordre.
   - (Avant le lot 1) Tout en bas : **Notifications** (alertes sur l'iPhone ou l'iPad même app fermée, catégories,
     appareils abonnés ; voir [Notifications](notifications.md)), **Widgets et raccourcis** (voir
     plus bas) et « Se déconnecter ».

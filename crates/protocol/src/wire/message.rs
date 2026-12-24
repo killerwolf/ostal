@@ -273,7 +273,7 @@ pub enum WireEvent {
 }
 
 /// La fin d'une commande envoyée par l'API (`POST /api/devices/{id}/on-off` ou `/cover`) : l'appareil
-/// a obéi, ou non. `command` est le numéro rendu par le `202` : seule l'app qui l'a reçu s'en sert.
+/// a obéi, ou non, ou on ne sait pas (`unknown`). `command` est le numéro rendu par le `202` : seule l'app qui l'a reçu s'en sert.
 ///
 /// C'est un événement comme les autres sur le fil (`{"type": "command_result", …}`, avec son `seq`),
 /// mais pas une variante de [`WireEvent`] : un client qui ne le connaît pas, app de bureau comprise,
@@ -286,7 +286,11 @@ pub struct CommandResult {
     #[serde(with = "text_id")]
     pub node_id: u64,
     pub ok: bool,
-    /// Pourquoi l'ordre n'a pas été exécuté, en français (« ne répond pas »).
+    /// `true` (avec `ok: false`) : aucune réponse à temps, l'appareil a pu obéir. Absent : l'ordre n'a
+    /// vraiment pas été exécuté (refusé, ou jamais parti).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unknown: bool,
+    /// Pourquoi, en français (« ne répond pas »).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }

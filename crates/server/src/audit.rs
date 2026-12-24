@@ -138,6 +138,9 @@ pub enum Outcome {
     Ok,
     Refused,
     Error,
+    /// Un ordre parti dont la fin n'est pas connue (pas de réponse, ou serveur arrêté entre-temps) :
+    /// l'appareil a pu obéir.
+    Unconfirmed,
 }
 
 /// D'où vient un changement de mode, en quatre mots : une personne qui le choisit, un raccourci,
@@ -311,6 +314,10 @@ pub struct Entry {
     /// jamais un message d'erreur.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// Le numéro d'un ordre, noté deux fois : à son départ (« non confirmé »), puis à sa fin. À la
+    /// lecture, la dernière ligne remplace la première.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<u64>,
 }
 
 impl Entry {
@@ -335,6 +342,7 @@ impl Entry {
             result: Outcome::Ok,
             source: None,
             detail: None,
+            order: None,
         }
     }
 
@@ -362,6 +370,11 @@ impl Entry {
 
     pub fn result(mut self, result: Outcome) -> Entry {
         self.result = result;
+        self
+    }
+
+    pub fn order(mut self, id: u64) -> Entry {
+        self.order = Some(id);
         self
     }
 
@@ -565,6 +578,7 @@ impl AuditLog {
             return Vec::new();
         };
         let mut out: Vec<Entry> = Vec::new();
+        let mut orders: HashMap<u64, usize> = HashMap::new();
         while month <= last {
             let path = dir.join(format!("{:04}-{:02}.jsonl", month.0, month.1));
             if let Ok(bytes) = std::fs::read(&path) {
@@ -586,7 +600,15 @@ impl AuditLog {
                     if filter.agents_only && !entry.is_agent() {
                         continue;
                     }
-                    out.push(entry);
+                    match entry.order.map(|id| (id, orders.get(&id))) {
+                        // La fin d'un ordre remplace la ligne de son départ.
+                        Some((_, Some(&at))) => out[at] = entry,
+                        Some((id, None)) => {
+                            orders.insert(id, out.len());
+                            out.push(entry);
+                        }
+                        None => out.push(entry),
+                    }
                 }
             }
             month = if month.1 == 12 {
@@ -923,10 +945,10 @@ pub fn describe(entry: &Entry) -> (Tone, String) {
         Action::Other => "Action inconnue".to_string(),
     };
     if failed && !matches!(entry.action, Action::Login | Action::AgentDenied) {
-        let how = if entry.result == Outcome::Refused {
-            "refusé"
-        } else {
-            "échec"
+        let how = match entry.result {
+            Outcome::Refused => "refusé",
+            Outcome::Unconfirmed => "non confirmé",
+            Outcome::Ok | Outcome::Error => "échec",
         };
         return (Tone::Warn, format!("{text} ({how})"));
     }

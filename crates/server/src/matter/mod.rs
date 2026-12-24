@@ -23,6 +23,7 @@ use tokio::sync::{mpsc, Notify};
 use tokio::task::JoinHandle;
 
 use crate::automation::{self, Actuator, BoxFuture, CoverCommand, OnOffCommand};
+use crate::cover_reply::NotDone;
 use crate::events::{BridgeLink, Capabilities, Command, Event, EventSink, NodeInfo};
 use crate::history_store::{self, HistorySink, HistoryStore};
 use crate::home::Symbol;
@@ -703,13 +704,10 @@ async fn run(
                             );
                             let what = format!("{name} : {}", command.label().to_lowercase());
                             let result = actuator.set_cover(node_id, command).await;
-                            crate::cover_reply::answer(
-                                crate::cover_reply::take(request),
-                                crate::cover_reply::of_device(&result),
-                            );
+                            crate::cover_reply::answer_device(crate::cover_reply::take(request), &result);
                             match result {
                                 Ok(()) => ctx.events.send(Event::Info(format!("{what} — commande envoyée."))),
-                                Err(e) => ctx.events.send(Event::Info(format!("{what} — échec : {e:#}"))),
+                                Err(e) => ctx.events.send(Event::Info(format!("{what} — {} : {e:#}", crate::cover_reply::failure_word(&e)))),
                             }
                         });
                     }
@@ -723,13 +721,10 @@ async fn run(
                             );
                             let what = format!("{name} : {}", command.label().to_lowercase());
                             let result = actuator.set_on_off(node_id, command).await;
-                            crate::cover_reply::answer(
-                                crate::cover_reply::take(request),
-                                crate::cover_reply::of_device(&result),
-                            );
+                            crate::cover_reply::answer_device(crate::cover_reply::take(request), &result);
                             match result {
                                 Ok(()) => ctx.events.send(Event::Info(format!("{what} — commande envoyée."))),
-                                Err(e) => ctx.events.send(Event::Info(format!("{what} — échec : {e:#}"))),
+                                Err(e) => ctx.events.send(Event::Info(format!("{what} — {} : {e:#}", crate::cover_reply::failure_word(&e)))),
                             }
                         });
                     }
@@ -899,7 +894,7 @@ impl MatterActuator {
         let conn = self
             .0
             .connection(parent)
-            .context("appareil non connecté pour l'instant")?;
+            .ok_or(NotDone::NotSent("appareil non connecté pour l'instant"))?;
         let msg = tokio::time::timeout(
             COMMAND_TIMEOUT,
             conn.invoke_request(endpoint, cluster, command, payload),
@@ -913,11 +908,13 @@ impl MatterActuator {
 impl Actuator for MatterActuator {
     fn set_on_off(&self, node_id: u64, command: OnOffCommand) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
-            let device = self.0.resolve(node_id).context("appareil inconnu")?;
-            let endpoint = device
-                .endpoints
-                .on_off_endpoint
-                .context("cet appareil ne se commande pas (pas de cluster On/Off)")?;
+            let device = self
+                .0
+                .resolve(node_id)
+                .ok_or(NotDone::NotSent("appareil inconnu"))?;
+            let endpoint = device.endpoints.on_off_endpoint.ok_or(NotDone::NotSent(
+                "cet appareil ne se commande pas (pas de cluster On/Off)",
+            ))?;
             self.invoke(device.node_id, endpoint, 0x0006, command.command_id(), &[])
                 .await
         })
@@ -925,11 +922,13 @@ impl Actuator for MatterActuator {
 
     fn set_cover(&self, node_id: u64, command: CoverCommand) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
-            let device = self.0.resolve(node_id).context("appareil inconnu")?;
-            let endpoint = device
-                .endpoints
-                .cover_endpoint
-                .context("cet appareil n'est pas un volet (pas de cluster Window Covering)")?;
+            let device = self
+                .0
+                .resolve(node_id)
+                .ok_or(NotDone::NotSent("appareil inconnu"))?;
+            let endpoint = device.endpoints.cover_endpoint.ok_or(NotDone::NotSent(
+                "cet appareil n'est pas un volet (pas de cluster Window Covering)",
+            ))?;
             let payload = cover_payload(command)?;
             self.invoke(
                 device.node_id,
@@ -970,7 +969,7 @@ fn invoke_status(payload: &[u8]) -> Result<()> {
         .context("réponse de commande vide")?;
     match response.path(&[1, 1, 0]).and_then(tlv::Value::as_u64) {
         None | Some(0) => Ok(()),
-        Some(status) => anyhow::bail!("commande refusée par l'appareil (statut {status:#04x})"),
+        Some(status) => Err(NotDone::Refused(status).into()),
     }
 }
 

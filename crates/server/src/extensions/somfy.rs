@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -43,6 +43,11 @@ pub const PASSWORD: &str = "password";
 const SHUTTER_KIND: &str = "RollerShutter";
 /// Écart minimal entre deux ordres envoyés au cloud.
 const ORDER_GAP: Duration = Duration::from_millis(700);
+/// Un ordre qui attend dans la file depuis plus longtemps n'est plus envoyé : un volet ne bouge pas
+/// des minutes après la demande. C'est aussi ce qu'une règle attend au plus. Douze volets commandés
+/// d'un coup passent si Somfy répond normalement (quelques secondes chacun). Un ordre de l'app web
+/// porte sa propre date limite, plus courte.
+const ORDER_LIMIT: Duration = Duration::from_secs(60);
 /// Ordres en attente au plus (au-delà : « occupé »).
 const MAX_QUEUE: usize = 16;
 /// Attente de l'arrêt pour un ordre en cours, au plus.
@@ -311,7 +316,30 @@ pub enum RefreshError {
     TooSoon,
 }
 
+/// Jusqu'à quand un ordre peut partir. Deux horloges : celle du Mac avance pendant la veille, l'autre
+/// ne recule jamais ; la première passée suffit.
+#[derive(Clone, Copy)]
+struct Expiry {
+    wall: SystemTime,
+    steady: Instant,
+}
+
+impl Expiry {
+    fn after(delay: Duration) -> Self {
+        Self {
+            wall: SystemTime::now() + delay,
+            steady: Instant::now() + delay,
+        }
+    }
+
+    fn passed(&self) -> bool {
+        SystemTime::now() > self.wall || Instant::now() > self.steady
+    }
+}
+
 struct Job {
+    /// Passé ce moment, l'ordre est abandonné sans partir.
+    expiry: Expiry,
     oid: String,
     url: String,
     name: String,
@@ -723,20 +751,22 @@ impl Somfy {
     /// Un ordre à un volet : mis en file (jamais d'appel ici), montré aussitôt comme donné, envoyé
     /// par le fil des ordres. `true` : ouvrir.
     pub fn order(this: &Arc<Self>, id: u64, order: Order, now: f64) -> Result<(), OrderError> {
-        Self::order_replying(this, id, order, now, None)
+        Self::order_replying(this, id, order, now, None, None)
     }
 
     /// Comme [`Somfy::order`] ; `reply` reçoit le résultat de l'envoi (règle qui attend), ou tout de
-    /// suite le refus de la file.
+    /// suite le refus de la file. `valid_until` (secondes Unix, comme `now`) : la date limite donnée
+    /// par le client, ramenée à [`ORDER_LIMIT`] au plus.
     pub fn order_replying(
         this: &Arc<Self>,
         id: u64,
         order: Order,
         now: f64,
+        valid_until: Option<f64>,
         reply: Option<crate::cover_reply::Reply>,
     ) -> Result<(), OrderError> {
         let mut reply = reply;
-        let result = Self::enqueue(this, id, order, now, &mut reply);
+        let result = Self::enqueue(this, id, order, now, valid_until, &mut reply);
         if let Err(e) = result {
             crate::cover_reply::answer(reply.take(), Err(e.failure()));
         }
@@ -748,6 +778,7 @@ impl Somfy {
         id: u64,
         order: Order,
         now: f64,
+        valid_until: Option<f64>,
         reply: &mut Option<crate::cover_reply::Reply>,
     ) -> Result<(), OrderError> {
         let mut inner = this.lock();
@@ -778,7 +809,10 @@ impl Somfy {
             at: now,
         };
         inner.pending.insert(device.oid.clone(), state);
+        let limit = ORDER_LIMIT.as_secs_f64();
+        let delay = valid_until.map_or(limit, |until| (until - now).max(0.0).min(limit));
         inner.queue.push_back(Job {
+            expiry: Expiry::after(Duration::from_secs_f64(delay)),
             oid: device.oid,
             url: device.url,
             name: device.name,
@@ -831,6 +865,10 @@ impl Somfy {
                     }
                 }
             };
+            if job.expiry.passed() {
+                self.abandon(job);
+                continue;
+            }
             let label = format!("Ostal : {}", job.name);
             let result = self.api.order(&creds, &job.url, &label, job.order);
             self.record_order(&creds, job, result);
@@ -849,23 +887,53 @@ impl Somfy {
         }
     }
 
-    fn record_order(&self, creds: &Credentials, mut job: Job, result: Result<(), OverkizError>) {
-        // La règle qui attend apprend ce qu'il est advenu de l'ordre, quoi qu'on note ensuite.
+    /// Un ordre resté trop longtemps dans la file : il ne part pas, et on le dit.
+    fn abandon(&self, mut job: Job) {
         crate::cover_reply::answer(
             job.reply.take(),
-            match result {
-                Ok(()) => Ok(()),
-                Err(e) => Err(crate::cover_reply::Failure {
-                    why: match e {
-                        OverkizError::Rejected => "Somfy refuse l'identifiant ou le mot de passe",
-                        OverkizError::BadReply => "réponse inattendue de Somfy",
-                        OverkizError::Unreachable => "Somfy ne répond pas",
-                    }
-                    .to_string(),
-                    retry: e != OverkizError::Rejected,
-                }),
-            },
+            Err(crate::cover_reply::Failure {
+                why: "resté trop longtemps en attente".into(),
+                retry: false,
+            }),
         );
+        let mut inner = self.lock();
+        if inner.pending.get(&job.oid) == Some(&job.state) {
+            inner.pending.remove(&job.oid);
+        }
+        inner.notices.push(format!(
+            "{} : ordre resté trop longtemps en attente, il n'a pas été envoyé.",
+            job.name
+        ));
+        drop(inner);
+        self.mark_changed();
+        log::warn!("somfy : ordre abandonné, resté trop longtemps en attente");
+    }
+
+    fn record_order(&self, creds: &Credentials, mut job: Job, result: Result<(), OverkizError>) {
+        // La règle qui attend apprend ce qu'il est advenu de l'ordre, quoi qu'on note ensuite.
+        let failure = |why: &str, retry| crate::cover_reply::Failure {
+            why: why.to_string(),
+            retry,
+        };
+        let reply = job.reply.take();
+        match result {
+            Ok(()) => crate::cover_reply::answer(reply, Ok(())),
+            Err(OverkizError::Rejected) => crate::cover_reply::answer(
+                reply,
+                Err(failure(
+                    "Somfy refuse l'identifiant ou le mot de passe",
+                    false,
+                )),
+            ),
+            // Sans réponse claire, Somfy a pu prendre l'ordre.
+            Err(OverkizError::BadReply) => crate::cover_reply::answer_unknown(
+                reply,
+                failure("réponse inattendue de Somfy", true),
+            ),
+            Err(OverkizError::Unreachable) => {
+                crate::cover_reply::answer_unknown(reply, failure("Somfy ne répond pas", true))
+            }
+        }
         let mut inner = self.lock();
         // Éteinte (ou compte changé) pendant l'appel : rien à noter.
         if inner.creds.as_ref() != Some(creds) {
@@ -885,7 +953,7 @@ impl Somfy {
                 inner.retry_at = 0.0;
             }
             Err(e) => {
-                // L'ordre n'est pas parti : l'état d'avant revient (le dernier ordre réussi), et on
+                // L'ordre n'est pas parti, ou on ne le sait pas : l'état d'avant revient (le dernier ordre réussi), et on
                 // le dit. Jamais rejoué.
                 let (why, line) = match e {
                     OverkizError::Rejected => {
@@ -901,11 +969,11 @@ impl Somfy {
                     }
                     OverkizError::BadReply => (
                         "Réponse inattendue de Somfy.",
-                        "réponse inattendue de Somfy, l'ordre n'est pas parti.",
+                        "réponse inattendue de Somfy, ordre non confirmé.",
                     ),
                     OverkizError::Unreachable => (
                         "Somfy ne répond pas.",
-                        "Somfy ne répond pas, l'ordre n'est pas parti.",
+                        "Somfy ne répond pas, ordre non confirmé.",
                     ),
                 };
                 if e != OverkizError::Rejected {
@@ -916,7 +984,7 @@ impl Somfy {
                 }
                 inner.last_error = Some(why);
                 inner.notices.push(format!("{} : {line}", job.name));
-                log::warn!("somfy : ordre non transmis ({why})");
+                log::warn!("somfy : ordre non abouti ({why})");
             }
         }
         drop(inner);
@@ -1015,6 +1083,9 @@ mod tests {
         lists: AtomicUsize,
         orders: Mutex<Vec<(String, Order, String)>>,
         fail: Mutex<Option<OverkizError>>,
+        delay: Mutex<Duration>,
+        /// Des volets en plus de ceux de la liste enregistrée.
+        extra: AtomicUsize,
         forgets: AtomicUsize,
         logins_seen: Mutex<Vec<String>>,
     }
@@ -1026,7 +1097,14 @@ mod tests {
             if let Some(e) = *self.fail.lock().unwrap() {
                 return Err(e);
             }
-            Ok(parse_devices(DEVICES.as_bytes()).unwrap())
+            let mut list = parse_devices(DEVICES.as_bytes()).unwrap();
+            for n in 0..self.extra.load(Ordering::SeqCst) {
+                let mut more = list[0].clone();
+                more.oid = format!("{n}{}", more.oid);
+                more.url = format!("{}{n}", more.url);
+                list.push(more);
+            }
+            Ok(list)
         }
         fn order(
             &self,
@@ -1035,6 +1113,8 @@ mod tests {
             label: &str,
             order: Order,
         ) -> Result<(), OverkizError> {
+            let delay = *self.delay.lock().unwrap();
+            std::thread::sleep(delay);
             if let Some(e) = *self.fail.lock().unwrap() {
                 return Err(e);
             }
@@ -1276,7 +1356,8 @@ mod tests {
         // Un ordre, et ce que la règle en apprend une fois la file vide.
         let order = |id, order, at| {
             let (request, mut rx) = cover_reply::register();
-            let queued = Somfy::order_replying(&somfy, id, order, at, cover_reply::take(request));
+            let queued =
+                Somfy::order_replying(&somfy, id, order, at, None, cover_reply::take(request));
             wait_idle(&somfy);
             (queued, rx.try_recv())
         };
@@ -1302,6 +1383,87 @@ mod tests {
         *fake.fail.lock().unwrap() = Some(OverkizError::Rejected);
         let (_, outcome) = order(ids[1], Order::Open, 200.0);
         assert!(matches!(outcome, Ok(Err(Failure { retry: false, .. }))));
+    }
+
+    /// Un ordre périmé dans la file ne part jamais ; il est alors « non exécuté ». Sans réponse de
+    /// Somfy, une personne apprend qu'on ne sait pas.
+    #[test]
+    fn an_order_too_old_in_the_queue_never_leaves() {
+        use crate::cover_reply::{self, End};
+        let fake = Arc::new(Fake::default());
+        let (somfy, setup) = enabled(&fake, None);
+        somfy.tick(10.0, &setup.settings());
+        let ids: Vec<u64> = somfy.exposed().iter().map(|e| e.id).collect();
+        // Le premier occupe Somfy 300 ms ; le second n'était valable que 100 ms.
+        *fake.delay.lock().unwrap() = Duration::from_millis(300);
+        Somfy::order(&somfy, ids[0], Order::Open, 50.0).unwrap();
+        for _ in 0..100 {
+            if somfy.lock().queue.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let (request, mut rx) = cover_reply::register_person();
+        let reply = cover_reply::take(request);
+        Somfy::order_replying(&somfy, ids[1], Order::Close, 50.0, Some(50.1), reply).unwrap();
+        wait_idle(&somfy);
+        assert_eq!(
+            fake.orders.lock().unwrap().len(),
+            1,
+            "le second n'est pas parti"
+        );
+        assert_eq!(
+            rx.try_recv(),
+            Ok(End::NotDone("resté trop longtemps en attente".into()))
+        );
+        assert_eq!(
+            somfy.exposed()[1].last_order,
+            None,
+            "l'état d'avant revient"
+        );
+        // Un ordre sans date limite part ; Somfy muet : la fin est inconnue, pas « non exécutée ».
+        *fake.fail.lock().unwrap() = Some(OverkizError::Unreachable);
+        let (request, mut rx) = cover_reply::register_person();
+        let reply = cover_reply::take(request);
+        Somfy::order_replying(&somfy, ids[1], Order::Close, 60.0, None, reply).unwrap();
+        wait_idle(&somfy);
+        assert_eq!(
+            rx.try_recv(),
+            Ok(End::Unknown("Somfy ne répond pas".into()))
+        );
+    }
+
+    /// Douze volets commandés d'un coup, sans date limite, partent tous ; et la limite laisse 3 s de
+    /// réponse à chacun.
+    #[test]
+    fn twelve_shutters_ordered_at_once_all_leave() {
+        let fake = Arc::new(Fake::default());
+        fake.extra.store(10, Ordering::SeqCst);
+        let (somfy, setup) = enabled(&fake, None);
+        somfy.tick(10.0, &setup.settings());
+        let ids: Vec<u64> = somfy.exposed().iter().map(|e| e.id).collect();
+        assert_eq!(ids.len(), 12);
+        for id in ids {
+            Somfy::order(&somfy, id, Order::Close, 50.0).unwrap();
+        }
+        for _ in 0..15 {
+            if !somfy.lock().worker_running {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        assert_eq!(fake.orders.lock().unwrap().len(), 12);
+        assert!(12 * (Duration::from_secs(3) + ORDER_GAP) < ORDER_LIMIT);
+    }
+
+    #[test]
+    fn the_sleep_of_the_mac_counts_in_the_age_of_an_order() {
+        assert!(!Expiry::after(ORDER_LIMIT).passed());
+        let old = Expiry {
+            wall: SystemTime::now() - Duration::from_secs(1),
+            ..Expiry::after(ORDER_LIMIT)
+        };
+        assert!(old.passed(), "la veille du Mac compte");
     }
 
     #[test]

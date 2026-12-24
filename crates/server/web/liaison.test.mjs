@@ -23,6 +23,11 @@ beforeEach(() => {
   mock.timers.reset();
   mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 1_800_000_000_000 });
   sockets.length = 0;
+  // L'heure du serveur est connue et sûre (décalage nul) : un premier état arrivé tout de suite.
+  const { events } = link();
+  sockets[0].say({ type: "snapshot", seq: 1, server_time: Date.now() / 1000 });
+  events.close();
+  sockets.length = 0;
 });
 
 function link() {
@@ -97,7 +102,7 @@ function house(answer) {
   const h = { on: false, posts: [], told: [] };
   h.orders = api.createOrders({
     post: (id, kind, body) => { h.posts.push(body); return answer(); },
-    matches: (id, o) => o.on == null || h.on === o.on,
+    matches: (id, o) => (o.on == null || h.on === o.on) && (o.motion == null || h.motion === o.motion),
     changed: () => {},
     tell: (what, id, detail, retry) => { h.told.push([what, detail]); h.retry = retry; },
   });
@@ -184,4 +189,104 @@ test("un ordre plus récent remplace l'ancien : l'échec du premier ne dit rien"
   assert.deepEqual(h.told, []);
   h.orders.result({ command: "2", node_id: "1", ok: false });
   assert.equal(h.told.length, 1);
+});
+
+test("pas de réponse à temps : « non confirmé », pas « non exécuté »", async () => {
+  const h = house(() => Promise.resolve({ accepted: true, command: "5" }));
+  h.orders.send("1", "on-off", "On", { on: true });
+  await flush();
+  pass(30_000);
+  h.orders.result({ command: "5", node_id: "1", ok: false, unknown: true, detail: "ne répond pas" });
+  assert.deepEqual(h.told, [["unconfirmed", "ne répond pas"]]);
+});
+
+test("l'état attendu est déjà arrivé : la réponse perdue ne dit rien", async () => {
+  const h = house(() => Promise.resolve({ accepted: true, command: "5" }));
+  h.orders.send("1", "on-off", "On", { on: true });
+  await flush();
+  pass(1000);
+  h.on = true;
+  h.orders.settle("1");
+  pass(29_000);
+  h.orders.result({ command: "5", node_id: "1", ok: false, unknown: true, detail: "ne répond pas" });
+  assert.deepEqual(h.told, []);
+});
+
+test("la fin de l'ordre d'une autre personne ne sert jamais à un ordre suivant, même au même numéro", async () => {
+  const accept = [];
+  const h = house(() => new Promise((resolve) => { accept.push(resolve); }));
+  h.orders.send("1", "on-off", "On", { on: true });
+  h.orders.result({ command: "3", node_id: "1", ok: false }); // celui d'une autre personne
+  accept[0]({ accepted: true, command: "4" });
+  await flush();
+  h.orders.result({ command: "4", node_id: "1", ok: true });
+  pass(40_000);
+  // Le serveur a redémarré et rend le numéro 3, pour un autre appareil puis pour le même.
+  h.orders.send("2", "on-off", "On", { on: true });
+  accept[1]({ accepted: true, command: "3" });
+  await flush();
+  assert.equal(h.orders.of("2").done, false, "toujours en attente");
+  h.orders.send("1", "on-off", "On", { on: true });
+  accept[2]({ accepted: true, command: "3" });
+  await flush();
+  assert.deepEqual(h.told, []);
+});
+
+/** Le premier état arrive `late` ms après avoir été écrit ; `/api/version` répond `version`. L'horloge du serveur est en
+ *  avance de `ahead` secondes. Sur une liaison lente, c'est le troisième essai, le plus patient. */
+async function lateState(late, ahead, version) {
+  const { events } = link();
+  if (late > 10_000) { pass(33_000); assert.equal(sockets.length, 3); }
+  const current = sockets.at(-1);
+  const written = Date.now() / 1000 + ahead;
+  pass(late);
+  assert.equal(sockets.at(-1), current, "la même connexion");
+  current.say({ type: "snapshot", seq: 1, server_time: written });
+  const asked = [];
+  globalThis.fetch = async (path) => { asked.push(path); return version(); };
+  const h = house(() => Promise.resolve({ accepted: true, command: "9" }));
+  const tapped = Date.now() / 1000;
+  h.orders.send("1", "on-off", "On", { on: true });
+  for (let i = 0; i < 5; i++) await flush();
+  events.close();
+  return { h, asked, left: h.posts[0] && h.posts[0].valid_until - (tapped + ahead) };
+}
+const time = (ahead) => async () => new Response(JSON.stringify({ protocol_version: 4, server_version: "x", server_time: Date.now() / 1000 + ahead }), { status: 200, headers: { "Content-Type": "application/json" } });
+
+test("un premier état livré avec 21 s de retard n'est pas un décalage d'horloge : l'ordre est valable", async () => {
+  for (const ahead of [0, 120, -120]) {
+    const { left, asked } = await lateState(21_000, ahead, time(ahead));
+    // Décalage nul : l'état tardif confirme la mesure d'avant, rien à redemander.
+    assert.deepEqual(asked, ahead ? ["/api/version"] : [], "l'heure est redemandée avant l'ordre");
+    assert.ok(Math.abs(left - api.ORDER_VALID_S) < 0.01, `décalage ${ahead} : ${left}`);
+    sockets.length = 0;
+  }
+});
+
+test("un état arrivé vite suffit : rien n'est redemandé, et l'ordre n'est jamais valable plus longtemps", async () => {
+  const { left, asked } = await lateState(1000, 50, time(50));
+  assert.deepEqual(asked, []);
+  assert.ok(left <= api.ORDER_VALID_S && left >= api.ORDER_VALID_S - 1.01, String(left));
+});
+
+test("l'horloge de l'appareil change : l'heure du serveur est redemandée, la date limite reste juste", async () => {
+  const { events } = link();
+  const server = () => 1_800_000_000 + elapsed;
+  let elapsed = 0;
+  sockets[0].say({ type: "snapshot", seq: 1, server_time: server() });
+  mock.timers.setTime(Date.now() + 3_600_000); // une heure d'avance d'un coup
+  pass(1000);
+  elapsed = 1;
+  globalThis.fetch = async () => new Response(JSON.stringify({ server_time: server() }), { status: 200, headers: { "Content-Type": "application/json" } });
+  const h = house(() => Promise.resolve({ accepted: true, command: "9" }));
+  h.orders.send("1", "on-off", "On", { on: true });
+  for (let i = 0; i < 5; i++) await flush();
+  assert.ok(Math.abs(h.posts[0].valid_until - (server() + api.ORDER_VALID_S)) < 0.01);
+  events.close();
+});
+
+test("l'heure du serveur ne vient pas : l'ordre ne part pas, et on le dit", async () => {
+  const { h } = await lateState(21_000, 120, async () => { throw new TypeError("réseau"); });
+  assert.equal(h.posts.length, 0);
+  assert.equal(h.told[0][0], "refused");
 });

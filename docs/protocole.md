@@ -89,7 +89,7 @@ première connexion (`protocol::discovery`, `ostal_server::announce`, `ostal_cli
 
 | Méthode et chemin | Rôle |
 |---|---|
-| `GET /api/version` | version du protocole et du serveur (sans jeton) |
+| `GET /api/version` | version du protocole et du serveur, et `server_time`, l'heure du serveur en secondes Unix (sans jeton) |
 | `POST /api/login` | `{username, password, protocol_version, installation?}` → `{token, expires_at, …, tailnet_urls?, public_url?}` (sans jeton) |
 | `GET /api/me/installations` | les connexions ouvertes sur le compte de la personne : `{connections: [{id, name, kind, device, last_seen, via, current, unknown}]}` |
 | `DELETE /api/me/installations/{id}` | coupe une connexion de la personne (204, ou 404) : son jeton cesse de marcher, ses flux se ferment |
@@ -167,12 +167,22 @@ Aucun message ne part du client (ses commandes passent par l'API). Le serveur en
 (événements et état complet). `connecting` veut dire « jamais joint depuis le démarrage du serveur ».
 
 **La fin d'une commande** (ajoutée après la 2.1, sans changer la version du protocole) : `on-off` et `cover` répondent
-`202 {"accepted": true, "command": "12"}` ; quand l'appareil a obéi ou non, tous les clients reçoivent
-`{"type": "command_result", "command": "12", "node_id": "7", "ok": false, "detail": "ne répond pas"}`, et seul celui qui a
-reçu ce numéro s'en sert. Il peut arriver avant le `202`. Un client plus ancien l'ignore (`Unknown`). La ligne du journal
-d'activité s'écrit à ce moment, avec le vrai résultat. Le corps peut porter `"valid_until"` (secondes Unix, à l'heure du
-serveur : `server_time` de l'état complet) : passé cette date, l'ordre est refusé (400) et n'est pas exécuté. Les commandes
-d'un agent d'IA (MCP) ne sont pas suivies ainsi.
+`202 {"accepted": true, "command": "12"}` ; quand la fin est connue, tous les clients reçoivent
+`{"type": "command_result", "command": "12", "node_id": "7", "ok": false, "unknown": true, "detail": "ne répond pas"}`, et
+seul celui qui a reçu ce numéro s'en sert. `ok: false` seul : l'ordre n'a pas été exécuté (l'appareil l'a refusé, ou il n'est
+jamais parti). Avec `unknown: true` : aucune réponse à temps, l'appareil a pu obéir. Il peut arriver avant le `202`. Un
+numéro n'est jamais rendu deux fois, même après un redémarrage du serveur. Un client plus ancien ignore l'événement
+(`Unknown`). Le journal d'activité note l'ordre dès son départ, « non confirmé », puis sa vraie fin. Les commandes d'un agent
+d'IA (MCP) ne sont pas suivies ainsi.
+
+**La date limite d'un ordre** : le corps peut porter `"valid_until"` (secondes Unix, à l'heure du serveur : `server_time` de
+l'état complet ou de `GET /api/version`). Arrivé après cette date, l'ordre est refusé (400) et n'est pas exécuté.
+
+- Volets Somfy : la date suit l'ordre dans la file. Un ordre périmé pendant l'attente ne part jamais (« non exécuté »).
+- Matter : l'ordre est envoyé dès son arrivée, puis la date n'est plus regardée. La pile Matter peut le répéter à l'appareil
+  jusqu'à 45 s ; sans réponse après 30 s, la fin est inconnue (« non confirmé »), et l'appareil a pu obéir tard.
+- L'app de bureau, les automatisations et les anciens clients n'envoient **pas** de date limite : un de leurs ordres,
+  bloqué en route, s'exécute dès qu'il arrive. Dans la file Somfy, il est abandonné après 60 s d'attente.
 
 **Signe de vie** : avec `?alive=1`, le serveur envoie aussi `{"type": "alive"}` (sans `seq`) toutes les 20 s, le premier
 tout de suite : un navigateur ne voit pas les « ping » du WebSocket.

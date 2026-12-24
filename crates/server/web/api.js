@@ -213,7 +213,37 @@ const WATCH_EVERY_MS = 1000;
 
 /** L'heure du serveur, d'après son dernier état complet (l'horloge du téléphone peut être fausse). */
 let serverOffset = 0;
+/** Le décalage n'est pas assez sûr : il est mesuré avant le prochain ordre (`measureClock`). */
+let clockUnsure = true;
 export const serverNow = () => Date.now() / 1000 + serverOffset;
+
+/** Au-delà, une réponse est trop lente pour dire l'heure du serveur. */
+const CLOCK_SURE_S = 3;
+
+/**
+ * Apprend l'heure du serveur : `time`, écrite entre `asked` (notre question, ms) et maintenant. Le vrai décalage est
+ * entre `low` (écrite à l'instant) et `high` (écrite dès la question, puis restée en route). On retient `low` : jamais
+ * trop grand, donc jamais un ordre périmé accepté. Une réponse lente ne remplace pas une mesure sûre qu'elle confirme.
+ */
+function learnClock(time, asked) {
+  if (!Number.isFinite(time)) return;
+  const low = time - Date.now() / 1000;
+  const high = time - asked / 1000;
+  const sure = high >= low && high - low <= CLOCK_SURE_S;
+  if (!sure && !clockUnsure && serverOffset >= low && serverOffset <= high) return;
+  serverOffset = low;
+  clockUnsure = !sure;
+}
+
+/** Demande l'heure au serveur, tout de suite. Une erreur : la maison ne répond pas. */
+async function measureClock() {
+  const asked = Date.now();
+  let time;
+  try { time = (await request("GET", "/api/version", undefined, { timeout: 5000 }))?.server_time; }
+  catch (error) { if (error?.status === 0) throw error; }
+  if (Number.isFinite(time)) learnClock(time, asked);
+  else clockUnsure = false; // un serveur plus ancien ne la dit pas : on garde ce qu'on sait
+}
 
 /**
  * Flux d'événements : `hello` (versions, rendu à `onHello`), `snapshot` puis `event`. L'état annoncé à `onStatus` est
@@ -252,13 +282,17 @@ export function connectEvents({ onSnapshot, onEvent, onStatus, onHello = () => {
     let gotSnapshot = false;
     let beats = false; // ce serveur donne un signe de vie (un serveur plus ancien : jamais)
     let heardAt = Date.now();
+    const opened = heardAt;
     const current = openSocket(`/api/ws?protocol=${PROTOCOL_VERSION}&alive=1`);
     socket = current;
     clearInterval(watch);
     let tick = Date.now();
     watch = setInterval(() => {
       // La page a été suspendue : ce silence-là n'est pas celui de la maison, on réécoute.
-      if (Date.now() - tick > 5 * WATCH_EVERY_MS) heardAt = Date.now();
+      const jump = Date.now() - tick;
+      if (jump > 5 * WATCH_EVERY_MS) heardAt = Date.now();
+      // Suspendue, ou l'horloge de l'appareil a changé : l'heure du serveur est à revoir.
+      if (jump > 5 * WATCH_EVERY_MS || jump < 0) clockUnsure = true;
       tick = Date.now();
       const silence = tick - heardAt;
       if (gotSnapshot ? !beats || silence < SILENCE_MS : silence < patience) return;
@@ -281,7 +315,7 @@ export function connectEvents({ onSnapshot, onEvent, onStatus, onHello = () => {
         seq = data.seq;
         delay = 1000;
         patience = FIRST_STATE_MS;
-        if (Number.isFinite(data.server_time)) serverOffset = data.server_time - Date.now() / 1000;
+        learnClock(data.server_time, opened);
         onStatus("connected");
         onSnapshot(data);
       } else if (data.type === "event") {
@@ -350,8 +384,9 @@ export const ORDER_GUARD_MS = 400;
 /**
  * Le suivi des ordres, un par appareil à la fois. `post(id, kind, body)` envoie ; `matches(id, order)` dit si la
  * maison montre l'effet attendu ; `changed(id)` redessine ; `tell(what, id, detail, retry)` parle à la personne :
- * « refused » (le serveur n'a pas pris l'ordre), « failed » (l'appareil n'a pas obéi, `detail` dit pourquoi) ou
- * « unconfirmed » (on ne sait pas). `retry` refait l'ordre, seulement si la personne le demande.
+ * « refused » (l'ordre n'est pas parti, ou le serveur ne l'a pas pris), « failed » (l'appareil a refusé, ou l'ordre
+ * n'est jamais parti du serveur ; `detail` dit pourquoi) ou « unconfirmed » (on ne sait pas : aucune réponse à temps).
+ * Si l'état attendu est déjà là, rien n'est dit. `retry` refait l'ordre, seulement si la personne le demande.
  */
 export function createOrders({ post, matches, changed, tell }) {
   const shown = new Map(); // appareil -> l'ordre dont la tuile montre l'effet attendu
@@ -366,6 +401,8 @@ export function createOrders({ post, matches, changed, tell }) {
     changed(o.id);
   };
   const reportDelay = (o) => (o.on == null ? COVER_REPORT_MS : ORDER_REPORT_MS);
+  /** Un volet sans retour d'état (Somfy) : rien à voir, seule la fin de l'ordre compte. */
+  const blind = (o) => o.on == null && o.motion == null;
   const forget = (o) => {
     clearTimeout(o.timer);
     clearTimeout(o.limit);
@@ -373,17 +410,25 @@ export function createOrders({ post, matches, changed, tell }) {
     if (o.command !== null) waiting.delete(o.command);
   };
   const say = (what, o, detail) => tell(what, o.id, detail, () => send(o.id, o.kind, o.value, o.expect));
-  const finish = (o, ok, detail) => {
+  const finish = (o, e) => {
     forget(o);
-    if (ok) {
+    if (e.ok === true) {
       o.done = true;
       if (shown.get(o.id) === o) { o.timer = setTimeout(() => hide(o), reportDelay(o)); changed(o.id); }
       return;
     }
     // Un ordre plus récent a pris la place de celui-ci : c'est sa fin à lui qui compte.
-    const replaced = o.newer;
+    const quiet = o.newer || (o.settled && !blind(o));
     hide(o);
-    if (!replaced) say("failed", o, detail);
+    if (!quiet) say(e.unknown === true ? "unconfirmed" : "failed", o, e.detail);
+  };
+
+  /** La fin de cet ordre, si elle est arrivée avant son « 202 ». Les autres fins gardées pour cet appareil étaient
+   *  celles d'autres personnes : oubliées, elles ne servent jamais à un ordre suivant. */
+  const takeEarly = (o, command) => {
+    const mine = early.get(command);
+    for (const [k, e] of early) if (e.node_id === o.id) early.delete(k);
+    return mine?.node_id === o.id ? mine : null;
   };
 
   async function send(id, kind, command, expect) {
@@ -396,17 +441,24 @@ export function createOrders({ post, matches, changed, tell }) {
     shown.set(id, o);
     changed(id);
     let answer;
+    let left = false;
     try {
-      answer = await post(id, kind, { command, valid_until: serverNow() + ORDER_VALID_S });
+      if (clockUnsure) await measureClock();
+      if (mine !== epoch) return;
+      left = true;
+      // La date limite compte depuis le geste, pas depuis l'envoi.
+      answer = await post(id, kind, { command, valid_until: o.at / 1000 + serverOffset + ORDER_VALID_S });
     } catch (error) {
       if (mine !== epoch) return;
+      takeEarly(o);
       hide(o);
-      if (error?.status !== 401) say(error?.status === 0 ? "unconfirmed" : "refused", o, error?.detail);
+      if (error?.status !== 401) say(left && error?.status === 0 ? "unconfirmed" : "refused", o, error?.detail);
       return;
     }
     if (mine !== epoch) return;
     o.acked = true;
     settle(id);
+    const ended = takeEarly(o, answer?.command);
     if (typeof answer?.command !== "string") {
       // Un serveur plus ancien ne dit pas la fin d'un ordre : l'effet attendu n'est montré qu'un moment.
       o.done = true;
@@ -414,18 +466,11 @@ export function createOrders({ post, matches, changed, tell }) {
       return;
     }
     o.command = answer.command;
-    if (early.has(o.command)) {
-      const e = early.get(o.command);
-      early.delete(o.command);
-      finish(o, e.ok, e.detail);
-      return;
-    }
+    if (ended) { finish(o, ended); return; }
     waiting.set(o.command, o);
-    // Un volet sans retour d'état (Somfy) : rien à voir, seule la fin de l'ordre compte.
-    const blind = o.on == null && o.motion == null;
     const unknown = () => { hide(o); if (!o.newer) say("unconfirmed", o); };
     o.limit = setTimeout(() => { if (!o.settled) unknown(); }, ORDER_RESULT_MS);
-    o.end = setTimeout(() => { forget(o); if (blind) unknown(); }, ORDER_FORGET_MS);
+    o.end = setTimeout(() => { forget(o); if (blind(o)) unknown(); }, ORDER_FORGET_MS);
     changed(id);
   }
 
@@ -444,7 +489,7 @@ export function createOrders({ post, matches, changed, tell }) {
     /** L'événement `command_result` : la fin d'un ordre, de cette app ou d'une autre (alors ignorée). */
     result(e) {
       const o = waiting.get(e.command);
-      if (o?.id === e.node_id) { finish(o, e.ok === true, e.detail); return; }
+      if (o?.id === e.node_id) { finish(o, e); return; }
       if (![...shown.values()].some((x) => !x.acked && x.id === e.node_id)) return;
       early.set(e.command, e);
       if (early.size > 20) early.delete(early.keys().next().value);

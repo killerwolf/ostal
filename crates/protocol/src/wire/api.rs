@@ -13,6 +13,10 @@ use crate::mode::{HomeMode, ModeSource};
 pub struct VersionInfo {
     pub protocol_version: u32,
     pub server_version: String,
+    /// L'heure du serveur (secondes Unix) : un client y mesure le décalage de sa montre, pour la
+    /// date limite d'un ordre. Absente chez un serveur plus ancien.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_time: Option<f64>,
 }
 
 /// `POST /api/login`

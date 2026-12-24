@@ -283,6 +283,8 @@ export default [
   ...["sombre", "clair"].map((theme) => (
     { nom: `Ordre-non-execute-${theme}`, theme, scenario: "commande-refusee", etapes: [...charge, { clic: ["[role=switch]", lampe] }, { pause: 300 },
       { verifier: "document.querySelector('.toast') === null", message: "rien à dire tant que l'appareil n'a pas répondu" }, { attendre: { texte: "Ordre non exécuté" }, delai: 4000 }, { pause: 200 }] })),
+  { nom: "Ordre-sans-reponse", scenario: "commande-sans-reponse", etapes: [...charge, { clic: ["[role=switch]", lampe] }, { attendre: { texte: "Ordre non confirmé" }, delai: 4000 }, { pause: 200 },
+    { verifier: "!document.body.textContent.includes('Ordre non exécuté')", message: "un délai dépassé ne dit pas « non exécuté »" }] },
   { nom: "Ordre-non-confirme", scenario: "commande-figee", etapes: [...charge, { clic: ["[role=switch]", lampe] }, { attendre: { texte: "Ordre non confirmé" }, delai: 12000 }, { pause: 200 }] },
   // Couper les notifications de toute la maison : une confirmation qui le dit ; Annuler remet l'interrupteur.
   ...["sombre", "clair"].map((theme) => (

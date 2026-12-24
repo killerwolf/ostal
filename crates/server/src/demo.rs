@@ -615,26 +615,20 @@ async fn run(mut commands: mpsc::UnboundedReceiver<Command>, ui: EventSink) {
                         let name = infos.get(&node_id).map_or_else(|| format!("{node_id:016X}"), |i| i.name.clone());
                         let what = format!("{name} : {}", command.label().to_lowercase());
                         let result = actuator.set_cover(node_id, command).await;
-                        crate::cover_reply::answer(
-                            crate::cover_reply::take(request),
-                            crate::cover_reply::of_device(&result),
-                        );
+                        crate::cover_reply::answer_device(crate::cover_reply::take(request), &result);
                         match result {
                             Ok(()) => events.send(Event::Info(format!("{what} — commande envoyée (simulé)."))),
-                            Err(e) => events.send(Event::Info(format!("{what} — échec : {e:#}"))),
+                            Err(e) => events.send(Event::Info(format!("{what} — {} : {e:#}", crate::cover_reply::failure_word(&e)))),
                         }
                     }
                     Command::SetOnOff { node_id, command, request } => {
                         let name = infos.get(&node_id).map_or_else(|| format!("{node_id:016X}"), |i| i.name.clone());
                         let what = format!("{name} : {}", command.label().to_lowercase());
                         let result = actuator.set_on_off(node_id, command).await;
-                        crate::cover_reply::answer(
-                            crate::cover_reply::take(request),
-                            crate::cover_reply::of_device(&result),
-                        );
+                        crate::cover_reply::answer_device(crate::cover_reply::take(request), &result);
                         match result {
                             Ok(()) => events.send(Event::Info(format!("{what} — commande envoyée (simulé)."))),
-                            Err(e) => events.send(Event::Info(format!("{what} — échec : {e:#}"))),
+                            Err(e) => events.send(Event::Info(format!("{what} — {} : {e:#}", crate::cover_reply::failure_word(&e)))),
                         }
                     }
                     Command::Retry(id) => {

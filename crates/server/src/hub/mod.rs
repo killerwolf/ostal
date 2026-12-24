@@ -214,7 +214,7 @@ type ApiResult<T> = Result<T, ApiError>;
 pub struct Tracked {
     /// Le numéro donné à l'app, repris par l'événement `command_result`.
     pub id: u64,
-    pub outcome: tokio::sync::oneshot::Receiver<crate::cover_reply::Outcome>,
+    pub outcome: tokio::sync::oneshot::Receiver<crate::cover_reply::End>,
 }
 
 /// Le droit de changer les jetons, sans attendre : une préparation en cours (signature des
@@ -1405,7 +1405,7 @@ impl Hub {
     /// Envoie une commande et garde de quoi apprendre comment elle finit : `send` reçoit le numéro
     /// de l'attente ([`Hub::set_on_off_for`], [`Hub::set_cover_for`]).
     pub fn track(&self, send: impl FnOnce(u64) -> ApiResult<()>) -> ApiResult<Tracked> {
-        let (id, outcome) = crate::cover_reply::register();
+        let (id, outcome) = crate::cover_reply::register_person();
         match send(id) {
             Ok(()) => Ok(Tracked { id, outcome }),
             Err(e) => {
@@ -1439,19 +1439,22 @@ impl Hub {
     }
 
     pub fn set_cover(&self, node_id: u64, command: CoverCommand) -> ApiResult<()> {
-        self.set_cover_for(node_id, command, 0)
+        self.set_cover_for(node_id, command, 0, None)
     }
 
+    /// `valid_until` (secondes Unix) : passé cette date, un ordre encore dans la file d'une
+    /// extension n'est plus envoyé.
     pub fn set_cover_for(
         &self,
         node_id: u64,
         command: CoverCommand,
         request: u64,
+        valid_until: Option<f64>,
     ) -> ApiResult<()> {
         let info = self.device_info(node_id)?;
         if protocol::events::is_extension_id(node_id) {
             let mut reply = crate::cover_reply::take(request);
-            return self.extension_cover_replying(node_id, command, &mut reply);
+            return self.extension_cover_replying(node_id, command, valid_until, &mut reply);
         }
         if !info.caps.cover {
             return Err(ApiError::with_detail(
@@ -1498,7 +1501,7 @@ impl Hub {
         let mut reply = reply;
         let result = self
             .device_info(node_id)
-            .and_then(|_| self.extension_cover_replying(node_id, command, &mut reply));
+            .and_then(|_| self.extension_cover_replying(node_id, command, None, &mut reply));
         // Refusé avant d'atteindre la file : on le dit (sinon la file a répondu, ou répondra).
         if let Err(e) = &result {
             crate::cover_reply::answer(
@@ -1519,6 +1522,7 @@ impl Hub {
         &self,
         node_id: u64,
         command: CoverCommand,
+        valid_until: Option<f64>,
         reply: &mut Option<crate::cover_reply::Reply>,
     ) -> ApiResult<()> {
         use crate::extensions::overkiz::Order;
@@ -1541,6 +1545,7 @@ impl Hub {
             node_id,
             order,
             now_unix(),
+            valid_until,
             reply.take(),
         );
         self.sync_extension_devices();
@@ -2974,17 +2979,17 @@ pub(crate) mod tests {
             panic!("commande non transmise");
         };
         assert_eq!(request, sent.id);
-        crate::cover_reply::answer(
+        crate::cover_reply::answer_device(
             crate::cover_reply::take(request),
-            crate::cover_reply::of_device(&Err(anyhow::anyhow!("pas de réponse"))),
+            &Err(anyhow::anyhow!("pas de réponse")),
         );
         assert_eq!(
-            sent.outcome.try_recv().unwrap().unwrap_err().why,
-            "ne répond pas"
+            sent.outcome.try_recv().unwrap(),
+            crate::cover_reply::End::Unknown("ne répond pas".into())
         );
         // Refusée tout de suite : aucune attente ne reste.
         assert!(hub
-            .track(|id| hub.set_cover_for(1, CoverCommand::Position(101), id))
+            .track(|id| hub.set_cover_for(1, CoverCommand::Position(101), id, None))
             .is_err());
 
         let mut rx = hub.subscribe().rx;
@@ -2992,6 +2997,7 @@ pub(crate) mod tests {
             command: sent.id,
             node_id: 1,
             ok: false,
+            unknown: true,
             detail: Some("ne répond pas".into()),
         });
         let json = rx.try_recv().unwrap();

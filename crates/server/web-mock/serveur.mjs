@@ -851,6 +851,7 @@ export function start({ port = 0, scenario = "normal", quiet = true, web = WEB }
       S.connections = S.connections.filter((c) => c.id !== m[1]);
       return sendJson(res, 204);
     }
+    if (method === "GET" && pathname === "/api/version") return sendJson(res, 200, { protocol_version: 4, server_version: "2.1.0-rc.10", server_time: Date.now() / 1000 });
     if (method === "GET" && pathname === "/api/tokens") return sendJson(res, 200, { mode: { exists: false }, read: { exists: false }, items: [], label: "iPhone", public_origin: null });
     if (method === "GET" && pathname === "/api/agent-requests") return sendJson(res, 200, { requests: S.requests });
     if (method === "POST" && (m = /^\/api\/agent-requests\/([0-9a-f]{32})\/(approve|refuse)$/.exec(pathname))) {
@@ -875,8 +876,10 @@ export function start({ port = 0, scenario = "normal", quiet = true, web = WEB }
       // Comme le vrai serveur : « 202 » avec un numéro, puis la fin de l'ordre par l'événement `command_result`.
       S.command = (S.command ?? 0) + 1;
       const accepted = { accepted: true, command: String(S.command) };
-      const refusedLate = S.scenario === "commande-refusee";
-      const result = { type: "command_result", command: accepted.command, node_id: m[1], ok: !refusedLate, ...(refusedLate ? { detail: "ne répond pas" } : {}) };
+      const refused = S.scenario === "commande-refusee";
+      const refusedLate = refused || S.scenario === "commande-sans-reponse";
+      const why = refused ? { detail: "l'appareil a refusé l'ordre" } : { unknown: true, detail: "ne répond pas" };
+      const result = { type: "command_result", command: accepted.command, node_id: m[1], ok: !refusedLate, ...(refusedLate ? why : {}) };
       later(refusedLate ? 1000 : 50, () => broadcast(result));
       if (refusedLate) return sendJson(res, 202, accepted);
       if (m[2] === "on-off") {
