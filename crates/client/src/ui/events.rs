@@ -92,7 +92,7 @@ impl EventsView {
             if ui.small_button("Actualiser").clicked() {
                 feed.refresh();
             }
-            if faces.available() && ui.small_button("Visages").clicked() {
+            if faces.available() && !faces.locked && ui.small_button("Visages").clicked() {
                 faces.open = !faces.open;
             }
         });

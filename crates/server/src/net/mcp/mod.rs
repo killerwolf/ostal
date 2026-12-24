@@ -533,9 +533,7 @@ async fn call_tool(
             )
             .await;
             let message = match reason {
-                "agent_rights" => {
-                    "Les agents d'IA sont réservés aux administrateurs de la maison."
-                }
+                "agent_rights" => "Les agents d'IA sont réservés aux administrateurs de la maison.",
                 "rights" => "Ce compte n'a pas le droit de lire la maison.",
                 "control_rights" => "Ce compte n'a pas le droit de commander les appareils.",
                 "mode_rights" => "Ce compte n'a pas le droit de changer le mode.",

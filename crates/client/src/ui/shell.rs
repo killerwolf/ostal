@@ -148,6 +148,12 @@ impl MatterApp {
                 egui::MenuBar::new().ui(ui, |ui| {
                     ui.menu_button("Fichier", |ui| {
                         let connected = self.connected();
+                        let why = if connected {
+                            super::ADMIN_ONLY
+                        } else {
+                            "Indisponible : plus de connexion au serveur"
+                        };
+                        let connected = connected && self.admin;
                         if let Some(account) = &self.account {
                             ui.add_enabled(
                                 false,
@@ -157,7 +163,7 @@ impl MatterApp {
                         }
                         if ui
                             .add_enabled(connected, egui::Button::new("Exporter mes données…"))
-                            .on_disabled_hover_text("Indisponible : plus de connexion au serveur")
+                            .on_disabled_hover_text(why)
                             .clicked()
                         {
                             menu_export = true;
@@ -165,7 +171,7 @@ impl MatterApp {
                         }
                         if ui
                             .add_enabled(connected, egui::Button::new("Importer des données…"))
-                            .on_disabled_hover_text("Indisponible : plus de connexion au serveur")
+                            .on_disabled_hover_text(why)
                             .clicked()
                         {
                             menu_import = true;
@@ -219,6 +225,7 @@ impl MatterApp {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 16.0;
                         if self.connected()
+                            && self.admin
                             && theme::primary_button(ui, "+ Ajouter")
                                 .on_hover_text("Ajouter un appareil (⌘N)")
                                 .clicked()

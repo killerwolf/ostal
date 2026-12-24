@@ -355,7 +355,11 @@ pub fn call(ctx: &Ctx<'_>, name: &str, arguments: &Map<String, Value>) -> Outcom
         return Outcome::Forbidden("scope");
     }
     // Le jeton d'une personne devenue membre ne sert plus, même pour lire.
-    if !ctx.hub.rights().can(&ctx.agent.user_id, Capability::UseAgents) {
+    if !ctx
+        .hub
+        .rights()
+        .can(&ctx.agent.user_id, Capability::UseAgents)
+    {
         return Outcome::Forbidden("agent_rights");
     }
     if !ctx.hub.rights().can(&ctx.agent.user_id, Capability::View) {

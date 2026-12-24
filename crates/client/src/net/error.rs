@@ -117,7 +117,7 @@ pub fn api_message(
         ErrorCode::MethodNotAllowed => {
             "Le serveur ne connaît pas cette opération (versions différentes ?).".into()
         }
-        ErrorCode::Forbidden => "Ce compte n'a pas le droit de faire cela.".into(),
+        ErrorCode::Forbidden => with_detail("Ce compte n'a pas le droit de faire cela"),
         ErrorCode::RequestTimeout => {
             "Le serveur n'a pas reçu la demande à temps. Réessayez.".into()
         }

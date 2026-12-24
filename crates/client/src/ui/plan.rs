@@ -88,6 +88,8 @@ pub struct PlanView {
     plan: HomePlan,
     floor: usize,
     edit: bool,
+    /// Compte membre : pas de mode Modifier.
+    locked: bool,
     /// Pixels par mètre.
     scale: f32,
     /// Coordonnée (m) affichée au coin haut-gauche du canevas.
@@ -569,6 +571,7 @@ impl PlanView {
             plan: HomePlan::default(),
             floor: 0,
             edit: false,
+            locked: false,
             scale: 50.0,
             offset: Vec2::new(-1.0, -1.0),
             fit_pending: true,
@@ -621,8 +624,20 @@ impl PlanView {
         self.floor_choice = Some(id);
     }
 
+    /// Un membre voit le plan sans pouvoir le modifier.
+    pub fn set_locked(&mut self, locked: bool) {
+        self.locked = locked;
+        if locked && self.edit {
+            self.edit = false;
+            self.selection = None;
+        }
+    }
+
     /// Passe en mode Modifier.
     pub fn start_editing(&mut self) {
+        if self.locked {
+            return;
+        }
         self.edit = true;
         self.selection = None;
     }
@@ -955,7 +970,7 @@ impl PlanView {
             } else {
                 "✏ Modifier le plan"
             };
-            if ui.selectable_label(self.edit, label).clicked() {
+            if !self.locked && ui.selectable_label(self.edit, label).clicked() {
                 self.edit = !self.edit;
                 self.selection = None;
                 self.confirm_delete_floor = false;

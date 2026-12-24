@@ -26,7 +26,7 @@ use ostal_server::confirmations::Confirmations;
 use ostal_server::hub::Hub;
 use ostal_server::persistence::SERVER_DIR;
 use ostal_server::rights::Rights;
-use ostal_server::security::account::User;
+use ostal_server::security::account::{Role, User};
 use ostal_server::security::agent_tokens::{self, AgentInfo, AgentStore, Scope};
 
 /// Le dossier `serveur/` d'un dossier de données.
@@ -531,11 +531,11 @@ pub fn create_with(
     })
 }
 
-/// Les comptes actifs : (identifiant, nom affiché).
+/// Les comptes qui peuvent avoir un agent, les administrateurs actifs : (identifiant, nom affiché).
 pub fn active_owners(users: &[User]) -> Vec<(String, String)> {
     users
         .iter()
-        .filter(|u| u.active)
+        .filter(|u| u.active && u.role == Role::Admin)
         .map(|u| (u.id.clone(), u.display_name.clone()))
         .collect()
 }

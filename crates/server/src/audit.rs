@@ -35,6 +35,18 @@ const MAX_TEXT: usize = 120;
 pub const SERVER_APP: &str = "Ostal Server";
 pub const COMMAND_LINE: &str = "Ligne de commande";
 
+/// La ligne d'un changement de rôle. Une seule fabrique : le détail (`admin`, `member`) se relit dans
+/// [`Action::RoleChanged`].
+pub fn role_entry(user: &crate::security::account::User, who: &Who) -> Entry {
+    use crate::security::account::Role;
+    Entry::new(Action::RoleChanged, who)
+        .target(&user.display_name)
+        .detail(match user.role {
+            Role::Admin => "admin",
+            Role::Member => "member",
+        })
+}
+
 /// Ce qui s'est passé.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

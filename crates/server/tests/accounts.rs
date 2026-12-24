@@ -261,3 +261,45 @@ fn sessions_cut_while_the_server_was_stopped_stay_cut_after_restart() {
         assert_eq!(client.get("/api/state", &token).await.status, 200);
     });
 }
+
+#[test]
+fn the_user_commands_give_and_show_the_roles() {
+    let dir = temp_dir("roles-cli");
+    account::create(
+        &ostal_server::security::server_dir(&dir).unwrap(),
+        "Hamdi",
+        PASSWORD,
+        false,
+    )
+    .unwrap();
+    let ok = |args: &[&str], password: Option<&str>| {
+        let (status, text) = user(&dir, args, password);
+        assert!(status.success(), "{args:?} : {text}");
+        text
+    };
+    let (sam, lea) = (["--username", "sam"], ["--username", "lea"]);
+    assert!(ok(&["add", sam[0], sam[1]], Some(SAM_PASSWORD)).contains("membre"));
+    assert!(ok(&["add", lea[0], lea[1], "--admin"], Some(SAM_PASSWORD)).contains("administrateur"));
+    let list = ok(&["list"], None);
+    let role = |who: &str| {
+        let line = list.lines().find(|l| l.starts_with(who)).unwrap();
+        line.rsplit('\t').next().unwrap().to_string()
+    };
+    assert_eq!(
+        [role("Hamdi"), role("sam"), role("lea")],
+        ["administrateur", "membre", "administrateur"]
+    );
+    ok(&["demote", lea[0], lea[1]], None);
+    let (status, text) = user(&dir, &["demote", "--username", "Hamdi"], None);
+    assert!(
+        !status.success() && text.contains("dernier administrateur"),
+        "{text}"
+    );
+    ok(&["promote", sam[0], sam[1]], None);
+    ok(&["demote", "--username", "Hamdi"], None);
+    let audit: String = std::fs::read_dir(dir.join("serveur/audit"))
+        .unwrap()
+        .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+        .collect();
+    assert_eq!(audit.matches("role_changed").count(), 3, "{audit}");
+}

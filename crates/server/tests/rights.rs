@@ -1,6 +1,7 @@
 //! La fondation des droits : chaque route qui modifie la maison passe par `can()`.
 //!
-//! - en V1 `can` répond toujours oui : aucune route de la table n'est refusée ;
+//! - un administrateur n'est refusé sur aucune route de la table ; un membre l'est sur toutes celles
+//!   qui ne sont pas de tous les jours, et rien ne change dans la maison ;
 //! - quand on retire une capacité (le crochet de test `Rights::deny`), toutes les routes qui la
 //!   demandent répondent 403 `forbidden`, avant d'avoir lu le corps ou cherché l'équipement, et
 //!   aucune autre n'est refusée ;
@@ -19,7 +20,9 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use common::Client;
-use ostal_server::rights::Capability;
+use ostal_server::rights::{Capability, HIDDEN_WEBHOOK};
+use ostal_server::security::account::{self, Role};
+use ostal_server::security::server_dir;
 use protocol::wire::PROTOCOL_VERSION;
 use serde_json::{json, Value};
 
@@ -107,7 +110,7 @@ fn gated() -> Vec<Gated> {
             "/api/devices/{id}/history",
             "/api/devices/1/history",
             None,
-            ControlDevices,
+            EraseRecords,
         ),
         g("GET", "/api/export", "/api/export", None, ExportImport),
         g(
@@ -138,52 +141,51 @@ fn gated() -> Vec<Gated> {
             Some(json!({"enabled": true})),
             EditAutomations,
         ),
-        // Créer un agent en lecture : « voir la maison ». Les droits « commandes » et « mode » qu'il
-        // peut porter demandent en plus ceux du compte (prouvé par
+        // Créer un agent demande le droit d'en avoir, et de donner ceux qu'il porte : ici la lecture
+        // (`ALSO_VIEW`) ; les droits « commandes » et « mode » demandent ceux du compte (prouvé par
         // agents_web::the_account_can_only_give_the_rights_it_has_itself).
         g(
             "POST",
             "/api/agents",
             "/api/agents",
             Some(json!({"label": "Table des droits", "scopes": ["read"]})),
-            View,
+            UseAgents,
         ),
         g(
             "DELETE",
             "/api/events/{id}",
             "/api/events/1763500000000-1",
             None,
-            ControlDevices,
+            EraseRecords,
         ),
-        // Reconnaissance des visages : nommer et corriger demandent le droit des événements des
-        // caméras (`ControlDevices`).
+        // Reconnaissance des visages : nommer, corriger et oublier ceux des autres.
         g(
             "POST",
             "/api/faces/groups/{id}/assign",
             "/api/faces/groups/0123456789abcdef/assign",
             Some(json!({"person": "abc"})),
-            ControlDevices,
+            ManageFaces,
         ),
         g(
             "POST",
             "/api/faces/groups/{id}/merge",
             "/api/faces/groups/0123456789abcdef/merge",
             Some(json!({"b": "fedcba9876543210"})),
-            ControlDevices,
+            ManageFaces,
         ),
         g(
             "POST",
             "/api/faces/groups/{id}/ignore",
             "/api/faces/groups/0123456789abcdef/ignore",
             Some(json!({})),
-            ControlDevices,
+            ManageFaces,
         ),
         g(
             "POST",
             "/api/events/{id}/faces/{slot}/assign",
             "/api/events/1763500000000-1/faces/0/assign",
             Some(json!({"person": null})),
-            ControlDevices,
+            ManageFaces,
         ),
         // Les contacts sans compte : les créer, les modifier et les oublier demandent le même droit.
         g(
@@ -191,35 +193,35 @@ fn gated() -> Vec<Gated> {
             "/api/faces/contacts",
             "/api/faces/contacts",
             Some(json!({"display_name": "Marie", "agreed": true})),
-            ControlDevices,
+            ManageFaces,
         ),
         g(
             "PUT",
             "/api/faces/contacts/{id}",
             "/api/faces/contacts/c-0123456789abcdef",
             Some(json!({"counts_as_house": false})),
-            ControlDevices,
+            ManageFaces,
         ),
         g(
             "DELETE",
             "/api/faces/contacts/{id}",
             "/api/faces/contacts/c-0123456789abcdef",
             None,
-            ControlDevices,
+            ManageFaces,
         ),
         g(
             "DELETE",
             "/api/faces/accounts/{id}",
             "/api/faces/accounts/anna0123",
             None,
-            ControlDevices,
+            ManageFaces,
         ),
         g(
             "POST",
             "/api/faces/{signature}/assign",
             "/api/faces/0123456789abcdef/assign",
             Some(json!({"person": null})),
-            ControlDevices,
+            ManageFaces,
         ),
     ]
 }
@@ -259,7 +261,7 @@ const EXEMPT: &[(&str, &str)] = &[
     ),
     (
         "/mcp",
-        "jeton d'agent, pas une session : can(View), can(ControlDevices) et can(ChangeMode) sont vérifiés outil par outil dans net/mcp/tools.rs::call, prouvé par the_account_right_to_control_is_checked_and_journaled et every_tool_is_refused_when_the_account_loses_the_right_to_read",
+        "jeton d'agent, pas une session : can(UseAgents), can(View), can(ControlDevices) et can(ChangeMode) sont vérifiés outil par outil dans net/mcp/tools.rs::call, prouvé par the_account_right_to_control_is_checked_and_journaled et every_tool_is_refused_when_the_account_loses_the_right_to_read",
     ),
     (
         "/api/agents/{id}",
@@ -279,9 +281,10 @@ const EXEMPT: &[(&str, &str)] = &[
     ),
     ("/api/login", "ouvre une session"),
     ("/api/logout", "ferme sa propre session"),
+    ("/api/me", "lecture de son nom et de son rôle"),
     ("/api/me/installations", "lecture de ses connexions"),
     ("/api/me/installations/{id}", "coupe sa propre connexion"),
-    ("/api/state", "lecture"),
+    ("/api/state", "lecture (un membre n'y voit pas les adresses de webhook)"),
     ("/api/ws", "lecture (flux d'événements)"),
     ("/api/rule-runs", "lecture"),
     ("/api/cameras", "lecture"),
@@ -357,6 +360,9 @@ const EXEMPT: &[(&str, &str)] = &[
     ("wire::CAMERA_STREAM_PATH", "lecture (flux caméra)"),
     ("wire::CAMERA_SNAPSHOT_PATH", "lecture"),
 ];
+
+/// Cette route demande aussi `View` : on ne donne pas à un agent la lecture qu'on n'a pas.
+const ALSO_VIEW: &str = "/api/agents";
 
 /// Les chemins de la table, tels que le code source les écrit (les constantes du protocole y
 /// gardent leur nom).
@@ -471,7 +477,7 @@ fn each_modifying_route_asks_can_for_its_capability() {
             }
         };
 
-        // V1 : tout le monde peut tout faire, rien n'est refusé.
+        // Le compte est administrateur : rien n'est refusé.
         rig.hub.rights().allow_all();
         for g in &table {
             let r = call(g).await;
@@ -488,7 +494,8 @@ fn each_modifying_route_asks_can_for_its_capability() {
             rig.hub.rights().deny(capability);
             for g in &table {
                 let r = call(g).await;
-                if g.needs == capability {
+                if g.needs == capability || (g.route == ALSO_VIEW && capability == Capability::View)
+                {
                     assert_eq!(
                         (r.status, r.code().as_str()),
                         (403, "forbidden"),
@@ -534,5 +541,255 @@ fn each_modifying_route_asks_can_for_its_capability() {
             mode_before
         );
         assert_eq!(client.get("/api/plan", &token).await.json(), plan_before);
+    });
+}
+
+const MEMBER_PASSWORD: &str = "le-mot-de-passe-de-sam";
+
+/// Un serveur, son administrateur, et Sam, membre. Rend leurs deux jetons.
+fn house(tag: &str) -> (std::path::PathBuf, in_process::Rig, Client) {
+    let dir = common::temp_dir(tag);
+    let rig = in_process::start(in_process::Setup {
+        data_dir: &dir,
+        listen: "127.0.0.1:0",
+        password: PASSWORD,
+        camera_addr: "127.0.0.1:0",
+        camera: Default::default(),
+        client_write_timeout: Duration::from_secs(10),
+    });
+    let sam = account::add(
+        &server_dir(&dir).unwrap(),
+        "sam",
+        Some("Sam"),
+        MEMBER_PASSWORD,
+    )
+    .unwrap();
+    assert_eq!(sam.role, Role::Member, "un compte ajouté est membre");
+    let client = Client::new(rig.server.addr, &rig.fingerprint);
+    (dir, rig, client)
+}
+
+async fn login(client: &Client, who: &str, password: &str) -> String {
+    let resp = client.login_as(who, password, PROTOCOL_VERSION).await;
+    assert_eq!(resp.status, 200, "{}", resp.text());
+    resp.json()["token"].as_str().unwrap().to_string()
+}
+
+/// La preuve par les comptes, sans le crochet de test : deux vraies sessions sur chaque route.
+#[test]
+fn a_member_is_refused_every_admin_route_and_an_administrator_none() {
+    let (dir, rig, client) = house("rights-roles");
+    // De quoi exporter : la vraie route rendrait les clés.
+    std::fs::write(
+        dir.join("controller.json"),
+        "{\"ca_private_key\":\"CLE-FACTICE\"}",
+    )
+    .unwrap();
+    common::runtime().block_on(async {
+        let admin = login(&client, in_process::USER, PASSWORD).await;
+        let sam = login(&client, "sam", MEMBER_PASSWORD).await;
+        for (token, name, is_admin) in [(&admin, "demo", true), (&sam, "Sam", false)] {
+            let me = client.get("/api/me", token).await.json();
+            assert_eq!(
+                (&me["name"], &me["admin"]),
+                (&json!(name), &json!(is_admin))
+            );
+        }
+        let mut table = gated();
+        for g in table.iter_mut() {
+            if g.path == "/api/plan" || g.path == "/api/rules" {
+                g.body = Some(client.get(g.path, &admin).await.json());
+            }
+        }
+        // Un plan et un réglage vraiment différents : un oubli se verrait dans l'état.
+        for g in table.iter_mut() {
+            match g.route {
+                "/api/plan" => g.body.as_mut().unwrap()["floors"][0]["name"] = json!("Changé"),
+                "/api/push" => g.body = Some(json!({"enabled": false})),
+                _ => {}
+            }
+        }
+        let house = || async {
+            [
+                client.get("/api/plan", &admin).await.json(),
+                client.get("/api/rules", &admin).await.json(),
+                client.get("/api/push", &admin).await.json()["enabled"].clone(),
+                client.get("/api/agents", &sam).await.json()["agents"].clone(),
+            ]
+        };
+        let before = house().await;
+        for g in &table {
+            let body = g.body.as_ref().map(|b| b.to_string());
+            let r = client
+                .request(
+                    g.method,
+                    g.path,
+                    Some(&sam),
+                    body.as_deref().map(str::as_bytes),
+                )
+                .await;
+            if g.needs.for_member() {
+                assert_ne!(r.status, 403, "{} {} : {}", g.method, g.path, r.text());
+                continue;
+            }
+            assert_eq!(
+                (r.status, r.code().as_str()),
+                (403, "forbidden"),
+                "{} {} : {}",
+                g.method,
+                g.path,
+                r.text()
+            );
+            let text = r.text();
+            assert!(text.contains("administrateurs"), "phrase claire : {text}");
+            assert!(!text.contains("CLE-FACTICE"), "{} {}", g.method, g.path);
+        }
+        assert_eq!(house().await, before, "rien n'a changé");
+
+        // Le refus passe avant la lecture du fichier (sinon : 400, ce n'est pas une sauvegarde).
+        let r = client
+            .request(
+                "POST",
+                "/api/import",
+                Some(&sam),
+                Some(b"pas une sauvegarde"),
+            )
+            .await;
+        assert_eq!(r.status, 403, "{}", r.text());
+
+        for g in &table {
+            let body = g.body.as_ref().map(|b| b.to_string());
+            let r = client
+                .request(
+                    g.method,
+                    g.path,
+                    Some(&admin),
+                    body.as_deref().map(str::as_bytes),
+                )
+                .await;
+            assert_ne!(r.status, 403, "{} {} : {}", g.method, g.path, r.text());
+        }
+        assert_ne!(
+            house().await,
+            before,
+            "les mêmes demandes agissent pour l'administrateur"
+        );
+    });
+    drop(rig);
+}
+
+fn rules_with_key() -> Value {
+    json!({"version": 1, "rules": [{
+        "id": "7", "name": "Alerte", "enabled": true,
+        "trigger": {"type": "Time", "hour": 3, "minute": 0},
+        "conditions": [],
+        "actions": [{"type": "Webhook", "url": "http://127.0.0.1:9/CLE-FACTICE", "body": "CORPS-FACTICE"}]
+    }]})
+}
+
+fn leaks(text: &str) -> bool {
+    text.contains("CLE-FACTICE") || text.contains("CORPS-FACTICE")
+}
+
+/// L'adresse d'un webhook porte souvent une clé : aucun chemin ne la donne à un membre, et une app
+/// qui renverrait l'adresse cachée n'efface pas la vraie.
+#[test]
+fn a_member_never_receives_the_webhook_addresses() {
+    // Le serveur de démonstration, entier : le moteur des règles tourne.
+    let dir = common::temp_dir("rights-webhooks");
+    let demo = common::Server::start(&dir);
+    let client = demo.client();
+    let server = server_dir(&dir).unwrap();
+    account::add(&server, "sam", Some("Sam"), MEMBER_PASSWORD).unwrap();
+    common::runtime().block_on(async {
+        let admin = client.login().await;
+        client.wait_startup_burst_over(&admin).await;
+        let sam = login(&client, "sam", MEMBER_PASSWORD).await;
+        let mut live = client.ws(&sam, PROTOCOL_VERSION).await.unwrap();
+        let mut rules = client.get("/api/rules", &admin).await.json();
+        rules["rules"] = rules_with_key()["rules"].clone();
+        let put = |token: String, body: String| {
+            let client = client.clone();
+            async move {
+                client
+                    .request("PUT", "/api/rules", Some(&token), Some(body.as_bytes()))
+                    .await
+            }
+        };
+        let r = put(admin.clone(), rules.to_string()).await;
+        assert_eq!(r.status, 200, "{}", r.text());
+
+        for path in ["/api/rules", "/api/state"] {
+            assert!(leaks(&client.get(path, &admin).await.text()), "{path}");
+            let seen = client.get(path, &sam).await.text();
+            assert!(!leaks(&seen), "{path} : {seen}");
+            assert!(
+                seen.contains(HIDDEN_WEBHOOK) && seen.contains("Alerte"),
+                "{seen}"
+            );
+        }
+        // En direct, puis l'état complet d'une nouvelle liaison.
+        let changed = loop {
+            let m = common::next_json(&mut live, Duration::from_secs(5))
+                .await
+                .expect("rules_changed attendu");
+            assert!(!leaks(&m.to_string()), "{m}");
+            if m.to_string().contains("rules_changed") {
+                break m.to_string();
+            }
+        };
+        assert!(changed.contains(HIDDEN_WEBHOOK), "{changed}");
+        let mut again = client.ws(&sam, PROTOCOL_VERSION).await.unwrap();
+        loop {
+            let m = common::next_json(&mut again, Duration::from_secs(5))
+                .await
+                .expect("état complet attendu")
+                .to_string();
+            assert!(!leaks(&m), "{m}");
+            if m.contains("Alerte") {
+                break;
+            }
+        }
+
+        // La règle essayée par l'administrateur échoue (port fermé) : le compte rendu que lit Sam
+        // ne cite ni l'adresse ni le corps.
+        let r = client
+            .request("POST", "/api/rules/7/test", Some(&admin), None)
+            .await;
+        assert_eq!(r.status, 202, "{}", r.text());
+        let mut runs = String::new();
+        for _ in 0..50 {
+            runs = client.get("/api/rule-runs", &sam).await.text();
+            if runs.contains("Alerte") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(runs.contains("Alerte") && !leaks(&runs), "{runs}");
+
+        // Sam devient administrateur : son flux se ferme (l'app le rouvre et relit tout)…
+        account::set_role(&server, "sam", Role::Admin).unwrap();
+        while common::next_json(&mut again, Duration::from_secs(5))
+            .await
+            .is_some()
+        {}
+        assert_eq!(client.get("/api/me", &sam).await.json()["admin"], true);
+        assert!(leaks(&client.get("/api/rules", &sam).await.text()));
+        // … et ses anciennes règles, sans les adresses, n'écrasent pas les vraies.
+        let stale = rules
+            .to_string()
+            .replace("http://127.0.0.1:9/CLE-FACTICE", HIDDEN_WEBHOOK);
+        let r = put(sam.clone(), stale).await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (400, "bad_request"),
+            "{}",
+            r.text()
+        );
+        assert!(leaks(&client.get("/api/rules", &admin).await.text()));
+        // Redevenu membre : refusé tout de suite, sans se reconnecter.
+        account::set_role(&server, "sam", Role::Member).unwrap();
+        assert_eq!(client.get("/api/export", &sam).await.status, 403);
+        assert_eq!(client.get("/api/state", &sam).await.status, 200);
     });
 }

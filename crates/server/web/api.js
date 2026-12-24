@@ -118,6 +118,17 @@ export class ApiError extends Error {
 const unauthorizedListeners = new Set();
 export const onUnauthorized = (fn) => unauthorizedListeners.add(fn);
 
+const forbiddenListeners = new Set();
+/** Un refus du serveur (403) : le compte est peut-être devenu membre, l'app relit ses droits. */
+export const onForbidden = (fn) => forbiddenListeners.add(fn);
+
+/** Ce compte est-il administrateur ? (`GET /api/me`.) Un serveur d'avant les droits n'a pas la route : tout y est
+ *  permis. Sans réponse, `known` reste vrai : c'est le serveur qui décide de toute façon. */
+export async function loadAdmin(known, get = (path) => request("GET", path)) {
+  try { return (await get("/api/me")).admin !== false; }
+  catch (error) { return error?.status === 404 ? true : known; }
+}
+
 /** Le délai d'une requête (réponse lue en entier) : sur un réseau figé, `fetch` attendrait des minutes.
  *  Une route que le Mac met longtemps à servir donne le sien (`{ timeout }`). */
 export const REQUEST_TIMEOUT_MS = 30_000;
@@ -145,6 +156,7 @@ async function exchange(path, init, timeout, read) {
       save(null);
       unauthorizedListeners.forEach((fn) => fn());
     }
+    if (response.status === 403) forbiddenListeners.forEach((fn) => fn());
     throw new ApiError(response.status, error.code ?? "unknown", error.detail, error.retry_after_s);
   } finally {
     clearTimeout(timer);

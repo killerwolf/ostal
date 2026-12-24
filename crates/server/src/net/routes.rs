@@ -330,11 +330,7 @@ pub(super) fn require(state: &AppState, user_id: &str, capability: Capability) -
     if state.hub.rights().can(user_id, capability) {
         Ok(())
     } else {
-        Err(ApiError::with_detail(
-            ErrorCode::Forbidden,
-            refusal(capability),
-        )
-        .into())
+        Err(ApiError::with_detail(ErrorCode::Forbidden, refusal(capability)).into())
     }
 }
 

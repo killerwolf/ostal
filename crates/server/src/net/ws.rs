@@ -135,9 +135,16 @@ async fn client_loop(
     if !send(&mut socket, text(&hello), timeout).await {
         return;
     }
+    let role = state.hub.rights().role(&session.user_id);
     let subscription = state.hub.subscribe();
     let mut rx = subscription.rx;
-    if !send(&mut socket, text(&seen_by(&state, &session.user_id, &subscription.snapshot)), timeout).await {
+    if !send(
+        &mut socket,
+        text(&seen_by(&state, &session.user_id, &subscription.snapshot)),
+        timeout,
+    )
+    .await
+    {
         return;
     }
 
@@ -194,6 +201,12 @@ async fn client_loop(
                 // Déconnexion, expiration ou remplacement du compte : le flux s'arrête.
                 if !state.auth.is_live(&session) {
                     close(&mut socket, 1008, "session terminée", timeout).await;
+                    return;
+                }
+                // Devenue administratrice ou membre : l'app rouvre le flux, relit `/api/me` et reçoit
+                // les règles telles que cette personne peut maintenant les voir.
+                if state.hub.rights().role(&session.user_id) != role {
+                    close(&mut socket, 1001, "droits changés", timeout).await;
                     return;
                 }
             }

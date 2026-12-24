@@ -183,7 +183,7 @@ fn faces_end_to_end_with_the_fake_engine() {
         );
 
         // Nommer demande le droit ; un compte inconnu ou invalide est refusé.
-        rig.hub.rights().deny(Capability::ControlDevices);
+        rig.hub.rights().deny(Capability::ManageFaces);
         let path = format!("/api/faces/groups/{group}/assign");
         let r = client
             .send_json("POST", &path, &token, &json!({"person": me}))
@@ -286,7 +286,7 @@ fn faces_end_to_end_with_the_fake_engine() {
         assert_eq!(r.status, 400);
 
         // Oublier mon visage : toujours permis, même sans le droit « commandes », même éteinte.
-        rig.hub.rights().deny(Capability::ControlDevices);
+        rig.hub.rights().deny(Capability::ManageFaces);
         faces.update(Settings::default()).unwrap();
         let r = client
             .request("DELETE", "/api/me/faces", Some(&token), None)
@@ -382,7 +382,7 @@ fn contacts_without_an_account_end_to_end_and_the_question_screen_only_uses_guar
         }
         assert!(!dir.join("serveur/visages/contacts.json").exists());
         // Sans le droit « commandes » : refusé, avant tout.
-        rig.hub.rights().deny(Capability::ControlDevices);
+        rig.hub.rights().deny(Capability::ManageFaces);
         for (method, path, body) in [
             (
                 "POST",

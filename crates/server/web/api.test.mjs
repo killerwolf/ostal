@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { COLD_START_MS, HOUSE_HINT, HOUSE_HINT_LOCAL, HOUSE_HINT_OFFLINE, HOUSE_SILENT, LOST_TITLE, coldStartPhase, houseHint, rememberPublicOrigin } from "./api.js";
+import { COLD_START_MS, HOUSE_HINT, HOUSE_HINT_LOCAL, HOUSE_HINT_OFFLINE, HOUSE_SILENT, LOST_TITLE, coldStartPhase, houseHint, loadAdmin, rememberPublicOrigin } from "./api.js";
 
 // « La maison ne répond pas » : deux pistes selon l'adresse par laquelle on joint le Mac.
 assert.equal(houseHint("192.168.1.20"), HOUSE_HINT_LOCAL);
@@ -33,3 +33,10 @@ assert.equal(coldStartPhase(false, 1000, 4000), "failed");
 assert.equal(coldStartPhase(false, 1000, 60_000), "failed");
 assert.equal(coldStartPhase(true, 1000, 60_000), "ready", "le premier état est arrivé : rien d'autre à dire");
 assert.equal(coldStartPhase(false, null, 1000), "failed", "sans départ connu, on ne fait pas attendre");
+
+// Les droits : la réponse du serveur, un serveur d'avant la route, une coupure (on garde ce qu'on savait).
+const fails = (status) => async () => { throw Object.assign(new Error("x"), { status }); };
+assert.equal(await loadAdmin(true, async () => ({ name: "Sam", admin: false })), false);
+assert.equal(await loadAdmin(false, async () => ({ name: "Sam", admin: true })), true);
+assert.equal(await loadAdmin(false, fails(404)), true);
+for (const known of [true, false]) assert.equal(await loadAdmin(known, fails(0)), known);

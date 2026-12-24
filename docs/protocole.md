@@ -98,6 +98,7 @@ première connexion (`protocol::discovery`, `ostal_server::announce`, `ostal_cli
 |---|---|
 | `GET /api/version` | version du protocole et du serveur, et `server_time`, l'heure du serveur en secondes Unix (sans jeton) |
 | `POST /api/login` | `{username, password, protocol_version, installation?}` → `{token, expires_at, …, tailnet_urls?, public_url?}` (sans jeton) |
+| `GET /api/me` | le compte de la session : `{name, admin}`. L'app le relit à chaque liaison et après un `forbidden`. Un serveur plus ancien répond 404 : tout y est permis |
 | `GET /api/me/installations` | les connexions ouvertes sur le compte de la personne : `{connections: [{id, name, kind, device, last_seen, via, current, unknown}]}` |
 | `DELETE /api/me/installations/{id}` | coupe une connexion de la personne (204, ou 404) : son jeton cesse de marcher, ses flux se ferment, ses notifications s'arrêtent, et les raccourcis, le widget et les agents d'IA créés depuis elle sont révoqués. `500` si la coupure n'a pas pu être enregistrée : elle est refusée tout de suite mais reste dans la liste, à recommencer |
 | `POST /mcp` | serveur MCP des agents d'IA (JSON-RPC, jeton d'agent `ostal_agent_…` en `Authorization: Bearer`, **404 tant que l'interrupteur est éteint**, 403 si `Origin`, 405 pour GET et DELETE) : voir [Agents d'IA](agents-ia.md). Hors de ce protocole `/api/` : ni session, ni jeton de mode ou de lecture n'y valent |
@@ -118,7 +119,7 @@ première connexion (`protocol::discovery`, `ostal_server::announce`, `ostal_cli
 | `GET /api/devices/{id}/history.csv` | CSV température et humidité (même fenêtre, 7 jours par défaut) |
 | `DELETE /api/devices/{id}/history` | effacer l'historique (202) |
 | `GET`, `PUT /api/plan` | lire, remplacer le plan de la maison (au moins un étage : sinon `plan_without_floor`, 400) |
-| `GET`, `PUT /api/rules` | lire, remplacer les règles. Une règle activée qui ne partirait jamais (aucun jour, plage horaire vide) est refusée (400), sauf si elle était déjà enregistrée ainsi. Pour le plan comme pour les règles, si l'écriture échoue (500), rien n'est changé ni diffusé |
+| `GET`, `PUT /api/rules` | lire, remplacer les règles. Un membre lit `https://adresse-cachee.invalid/` et un corps vide à la place de chaque webhook, ici, dans l'état complet et en direct ; renvoyer cette adresse est refusé (400). Une règle activée qui ne partirait jamais (aucun jour, plage horaire vide) est refusée (400), sauf si elle était déjà enregistrée ainsi. Pour le plan comme pour les règles, si l'écriture échoue (500), rien n'est changé ni diffusé |
 | `PUT /api/mode` | `{"mode": "present" \| "absent" \| "nuit" \| "vacances", "source": {"kind": "web"}}` (`source` facultatif) : change le mode de la maison (200 `{mode, changed}`). Accepte un jeton de session **ou** le jeton de mode (voir « Le mode de la maison ») |
 | `POST /api/rules/{id}/test` | exécuter une règle maintenant (202 ; résultat en `rule_run`) |
 | `GET /api/rule-runs` | journal des 200 dernières exécutions de règles |
@@ -128,7 +129,7 @@ première connexion (`protocol::discovery`, `ostal_server::announce`, `ostal_cli
 
 Les commandes répondent `202 {"accepted": true}` dès que le serveur les a transmises ; leur
 effet (ou leur échec) arrive en événements. Les erreurs possibles : `not_found` (appareil ou
-règle inconnu), `forbidden` (403, le compte n'a pas ce droit ; jamais en V1), `bad_request`, `plan_without_floor` (400, plan sans étage), `pairing_busy`, `payload_too_large` (413), `method_not_allowed`
+règle inconnu), `forbidden` (403, réservé aux administrateurs, voir [les droits](comptes-droits.md) ; `detail` est une phrase à montrer), `bad_request`, `plan_without_floor` (400, plan sans étage), `pairing_busy`, `payload_too_large` (413), `method_not_allowed`
 (405, avec l'en-tête `Allow`), `request_timeout` (408), `import_pending` (409), `identity_mismatch` (409), `invalid_import`
 (400), `unavailable`… Toute erreur, y compris 405 et 413, a le corps `{"error": {"code": …}}`.
 

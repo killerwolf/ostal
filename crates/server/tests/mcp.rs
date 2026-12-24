@@ -628,6 +628,67 @@ fn expired_tokens_and_disabled_accounts_are_refused_while_the_server_runs() {
     });
 }
 
+/// L'agent d'une personne devenue membre ne lit ni ne commande plus rien ; il remarche si elle
+/// redevient administratrice. Et elle ne peut plus autoriser une demande déjà faite.
+#[test]
+fn the_agent_of_a_member_is_refused_and_works_again_when_the_role_comes_back() {
+    let dir = common::temp_dir("mcp-member");
+    let rig = in_process::start(in_process::Setup {
+        data_dir: &dir,
+        listen: "127.0.0.1:0",
+        password: "mot-de-passe-jetable-du-test",
+        camera_addr: "127.0.0.1:0",
+        camera: Default::default(),
+        client_write_timeout: Duration::from_secs(10),
+    });
+    let sdir = server_dir(&dir).unwrap();
+    let client = Client::new(rig.server.addr, &rig.fingerprint);
+    agent_tokens::set_enabled(&sdir, true).unwrap();
+    let sam = account::add_as(
+        &sdir,
+        "sam",
+        Some("Sam"),
+        "le-mot-de-passe-de-sam",
+        account::Role::Admin,
+    )
+    .unwrap();
+    let (_, token) = agent_tokens::add(&sdir, &sam.id, "Sam", 30).unwrap();
+    set_scopes(&dir, &["read", "mode"]);
+    common::runtime().block_on(async {
+        let login = client
+            .login_as("sam", "le-mot-de-passe-de-sam", common::PROTOCOL)
+            .await;
+        let session = login.json()["token"].as_str().unwrap().to_string();
+        let wait = tool(
+            &client,
+            &token,
+            "ostal_set_mode",
+            json!({"mode": "vacances"}),
+        )
+        .await;
+        let id = wait["confirmation_id"].as_str().unwrap().to_string();
+
+        account::set_role(&sdir, "sam", account::Role::Member).unwrap();
+        for (name, arguments) in [
+            ("ostal_home_summary", json!({})),
+            ("ostal_list_devices", json!({})),
+            ("ostal_set_mode", json!({"mode": "absent"})),
+        ] {
+            let (code, message) = tool_error(&client, &token, name, arguments).await;
+            assert_eq!(code, "forbidden", "{name}");
+            assert!(message.contains("administrateurs"), "{message}");
+        }
+        assert_eq!(decide(&client, &session, &id, "approve").await.status, 403);
+        assert_eq!(decide(&client, &session, &id, "refuse").await.status, 202);
+
+        account::set_role(&sdir, "sam", account::Role::Admin).unwrap();
+        tool(&client, &token, "ostal_home_summary", json!({})).await;
+    });
+    assert!(audit_of(&dir, "agent_denied")
+        .iter()
+        .any(|l| l["detail"] == "agent_rights"));
+}
+
 #[test]
 fn a_token_without_the_read_right_sees_no_tool_and_is_refused_the_ones_it_names() {
     let dir = common::temp_dir("mcp-scope");

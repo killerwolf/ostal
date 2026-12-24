@@ -189,16 +189,11 @@ pub fn hide_webhooks(value: &mut serde_json::Value) {
     match value {
         Value::Array(items) => items.iter_mut().for_each(hide_webhooks),
         Value::Object(fields) => {
-            for (key, inner) in fields {
-                match inner {
-                    Value::Object(hook) if key == "Webhook" => {
-                        hook.clear();
-                        hook.insert("url".into(), HIDDEN_WEBHOOK.into());
-                        hook.insert("body".into(), "".into());
-                    }
-                    _ => hide_webhooks(inner),
-                }
+            if fields.get("type").is_some_and(|t| t == "Webhook") {
+                fields.insert("url".into(), HIDDEN_WEBHOOK.into());
+                fields.insert("body".into(), "".into());
             }
+            fields.values_mut().for_each(hide_webhooks);
         }
         _ => {}
     }
@@ -208,6 +203,7 @@ pub fn hide_webhooks(value: &mut serde_json::Value) {
 mod tests {
     use super::*;
     use crate::security::account;
+    use protocol::automation::RuleSet;
 
     const PW: &str = "un-mot-de-passe-solide";
 
@@ -263,13 +259,24 @@ mod tests {
 
     #[test]
     fn webhooks_are_hidden_wherever_they_are() {
-        let mut v = serde_json::json!({"rules": {"rules": [{"name": "A", "actions": [
-            {"Webhook": {"url": "https://exemple.fr/CLE", "body": "SECRET"}},
-            {"Delay": {"seconds": 3}}
-        ]}]}});
+        // Une vraie règle, sérialisée comme dans l'état complet : la forme du protocole fait foi.
+        let rules: RuleSet = serde_json::from_value(serde_json::json!({"version": 1, "rules": [{
+            "id": 1, "name": "A", "enabled": true,
+            "trigger": {"type": "Time", "hour": 3, "minute": 0},
+            "actions": [
+                {"type": "Webhook", "url": "https://exemple.fr/CLE", "body": "SECRET"},
+                {"type": "Delay", "seconds": 3},
+            ],
+        }]}))
+        .unwrap();
+        let mut v = serde_json::json!({"rules": rules});
+        assert!(v.to_string().contains("CLE"));
         hide_webhooks(&mut v);
         let text = v.to_string();
         assert!(!text.contains("CLE") && !text.contains("SECRET"), "{text}");
-        assert!(text.contains(HIDDEN_WEBHOOK) && text.contains("Delay"), "{text}");
+        assert!(
+            text.contains(HIDDEN_WEBHOOK) && text.contains("Delay"),
+            "{text}"
+        );
     }
 }
