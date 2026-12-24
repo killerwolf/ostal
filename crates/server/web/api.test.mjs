@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import * as api from "./api.js";
 import { COLD_START_MS, HOUSE_HINT, HOUSE_HINT_LOCAL, HOUSE_HINT_OFFLINE, HOUSE_SILENT, LOST_TITLE, coldStartPhase, houseHint, loadAdmin, rememberPublicOrigin } from "./api.js";
 
 // « La maison ne répond pas » : deux pistes selon l'adresse par laquelle on joint le Mac.
@@ -52,3 +53,26 @@ await loadAdmin(true, failing(0), async () => { number += 1; }, () => number);
 assert.equal(calls, 2);
 await loadAdmin(true, failing(503), async () => {}, () => number);
 assert.equal(calls, 4);
+// Le refus tardif d'une session fermée ne déconnecte pas le compte ouvert entre-temps.
+{
+  const before = globalThis.fetch;
+  const reply = (status, body) => ({ ok: status < 400, status, json: async () => body, text: async () => JSON.stringify(body), headers: new Headers({ "content-type": "application/json" }) });
+  let late;
+  globalThis.fetch = async (path) => {
+    if (path === "/api/login") return reply(200, { token: "factice" });
+    if (path === "/api/logout") return reply(200, {});
+    return new Promise((done) => { late = () => done(reply(401, { error: { code: "unauthorized" } })); });
+  };
+  await api.login("anna", "factice");
+  const old = api.request("GET", "/api/faces/status").catch((error) => error.status);
+  await api.logout();
+  await api.login("lea", "factice");
+  late();
+  assert.equal(await old, 401);
+  assert.equal(api.hasToken(), true);
+  const current = api.request("GET", "/api/faces/status").catch((error) => error.status);
+  late();
+  assert.equal(await current, 401);
+  assert.equal(api.hasToken(), false, "le refus de la session ouverte, lui, la ferme");
+  globalThis.fetch = before;
+}

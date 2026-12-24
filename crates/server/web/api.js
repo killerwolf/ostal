@@ -156,6 +156,7 @@ async function exchange(path, init, timeout, read) {
   const timer = setTimeout(() => abort.abort(), timeout);
   const silent = () => new ApiError(0, abort.signal.aborted ? "timeout" : "network", HOUSE_SILENT, undefined, houseHint());
   const headers = { ...init.headers };
+  const session = sessions;
   if (token) headers.Authorization = `Bearer ${token}`;
   try {
     let response;
@@ -168,7 +169,8 @@ async function exchange(path, init, timeout, read) {
     if (abort.signal.aborted) throw silent(); // coupée pendant la lecture : jamais une réponse à moitié
     if (response.ok) return result;
     const error = result?.error ?? {};
-    if (response.status === 401 && path !== "/api/login") {
+    // Le refus tardif d'une session fermée ne ferme pas la suivante.
+    if (response.status === 401 && path !== "/api/login" && session === sessions) {
       save(null);
       unauthorizedListeners.forEach((fn) => fn());
     }

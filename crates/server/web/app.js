@@ -2949,13 +2949,16 @@ let facesTimer = null;
 /** Relit l'état et les groupes ; un serveur sans visages (404) cache la rangée. */
 async function loadFaces({ quiet = false } = {}) {
   if (!api.hasToken()) return;
+  const session = api.sessionNumber();
   try {
     const [status, groups] = await Promise.all([faces.loadStatus(), faces.loadGroups()]);
+    if (session !== api.sessionNumber()) return; // la réponse d'un compte ne sert pas au suivant
     facesUi.status = status;
     facesUi.groups = groups;
     faceNames = faces.namesFrom(groups);
     facesUi.error = "";
   } catch (error) {
+    if (session !== api.sessionNumber()) return;
     facesUi.error = reasonOf(error, "Visages indisponibles pour l'instant.");
   }
   facesUi.loaded = true;
@@ -4107,6 +4110,10 @@ function showLogin(message, info = false) {
   state.startedAt = null;
   state.tokens = null;
   state.admin = true;
+  clearTimeout(facesTimer);
+  Object.assign(facesUi, { open: false, status: null, groups: null, loaded: false, error: "", busy: false, menu: null, adding: false, form: null });
+  faceNames = {};
+  faceThumbs.clear();
   orders.clear();
   stopPresence();
   stopRequests();
