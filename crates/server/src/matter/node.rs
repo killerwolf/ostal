@@ -162,7 +162,11 @@ pub(crate) async fn supervise(
                 }
             }
         };
-        retry = RETRY_MIN;
+        // Tant que l'appareil n'est pas décrit, une session ouverte ne suffit pas : l'attente entre deux
+        // descriptions ratées s'allonge, pour ne pas vider la pile d'un capteur.
+        if ctx.node(node_id).is_some_and(|n| n.interviewed) {
+            retry = RETRY_MIN;
+        }
         if std::mem::take(&mut failed) {
             ctx.reconnected.notify_waiters();
         }
@@ -534,8 +538,16 @@ async fn run_session(ctx: &Ctx, node_id: u64, conn: &Connection) -> Result<()> {
     let up_to_date = ctx
         .node(node_id)
         .is_some_and(|n| n.interviewed && n.interview_version >= INTERVIEW_VERSION);
-    if !up_to_date {
-        interview(ctx, node_id, conn).await?;
+    if up_to_date {
+        look_for_new_bridged(ctx, node_id, conn).await;
+    } else if let Err(e) = interview(ctx, node_id, conn).await {
+        // Déjà décrit par une version plus ancienne : on continue avec cette description, et la
+        // nouvelle lecture est refaite à la prochaine session.
+        if !ctx.node(node_id).is_some_and(|n| n.interviewed) {
+            return Err(e);
+        }
+        log::warn!("nœud {node_id:016X} : description non relue : {e:#}");
+    } else {
         seen(ctx, node_id);
     }
     let node = ctx.node(node_id).context("nœud inconnu")?;
@@ -598,15 +610,90 @@ async fn read_attr(conn: &Connection, endpoint: u16, cluster: u32, attr: u32) ->
     let report = reports
         .into_iter()
         .find(|r| r.endpoint == endpoint && r.cluster == cluster && r.attribute == attr)
-        .context("attribut absent de la réponse")?;
-    report.data.map_err(|s| anyhow!("statut IM {s:#04x}"))
+        .ok_or(NoValue::Missing)?;
+    report.data.map_err(|s| NoValue::Status(s).into())
+}
+
+/// L'appareil a répondu, mais sans la valeur.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum NoValue {
+    Missing,
+    /// Statut du modèle d'interaction (attribut non pris en charge, accès refusé, occupé…).
+    Status(u64),
+}
+
+impl std::fmt::Display for NoValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NoValue::Missing => f.write_str("attribut absent de la réponse"),
+            NoValue::Status(s) => write!(f, "statut IM {s:#04x}"),
+        }
+    }
+}
+
+impl std::error::Error for NoValue {}
+
+impl NoValue {
+    /// L'appareil n'a pas cet attribut, et le dira encore demain. RESOURCE_EXHAUSTED, TIMEOUT et BUSY
+    /// sont passagers.
+    fn is_final(self) -> bool {
+        !matches!(self, NoValue::Status(0x89 | 0x94 | 0x9C))
+    }
+}
+
+/// D'où viennent les attributs lus pour décrire un appareil : sa session, ou un faux (essais).
+trait Attributes: Sync {
+    fn read(
+        &self,
+        endpoint: u16,
+        cluster: u32,
+        attr: u32,
+    ) -> impl std::future::Future<Output = Result<Value>> + Send;
+}
+
+impl Attributes for Connection {
+    async fn read(&self, endpoint: u16, cluster: u32, attr: u32) -> Result<Value> {
+        read_attr(self, endpoint, cluster, attr).await
+    }
+}
+
+/// Lit un attribut de la description. `None` : l'appareil a répondu qu'il ne l'a pas. Pas de réponse
+/// n'est pas une réponse : un second essai, puis l'erreur remonte, et rien de faux n'est enregistré.
+async fn known(
+    src: &impl Attributes,
+    endpoint: u16,
+    cluster: u32,
+    attr: u32,
+) -> Result<Option<Value>> {
+    let mut retried = false;
+    loop {
+        let e = match src.read(endpoint, cluster, attr).await {
+            Ok(v) => return Ok(Some(v)),
+            Err(e) => e,
+        };
+        if e.downcast_ref::<NoValue>().is_some_and(|n| n.is_final()) {
+            return Ok(None);
+        }
+        if retried {
+            return Err(e.context(format!(
+                "description incomplète (lecture {endpoint}/{cluster:#06x}/{attr:#06x})"
+            )));
+        }
+        retried = true;
+    }
 }
 
 /// Chaîne non vide d'un attribut texte, sinon `None`.
-fn text(v: Result<Value>) -> Option<String> {
-    v.ok()
+async fn text(
+    src: &impl Attributes,
+    endpoint: u16,
+    cluster: u32,
+    attr: u32,
+) -> Result<Option<String>> {
+    Ok(known(src, endpoint, cluster, attr)
+        .await?
         .and_then(|v| v.as_str().map(str::trim).map(str::to_owned))
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty()))
 }
 
 fn u64_list(v: &Value) -> Vec<u64> {
@@ -620,11 +707,20 @@ struct EndpointDesc {
     servers: Vec<u64>,
 }
 
-async fn describe_endpoints(conn: &Connection) -> Result<Vec<EndpointDesc>> {
-    let parts = read_attr(conn, 0, CLUSTER_DESCRIPTOR, 0x0003)
-        .await
-        .context("lecture de la liste des endpoints")?;
-    // L'endpoint 0 (nœud racine) n'est pas dans PartsList mais porte souvent Power Source.
+/// Sous-endpoints annoncés par un endpoint (PartsList).
+async fn parts_of(src: &impl Attributes, ep: u16) -> Result<Vec<u16>> {
+    let parts = known(src, ep, CLUSTER_DESCRIPTOR, 0x0003).await?;
+    Ok(parts
+        .map(|v| u64_list(&v).into_iter().map(|e| e as u16).collect())
+        .unwrap_or_default())
+}
+
+/// Tous les endpoints du nœud. L'endpoint 0 (nœud racine) n'est pas dans PartsList mais porte souvent
+/// Power Source.
+async fn all_endpoints(src: &impl Attributes) -> Result<Vec<u16>> {
+    let parts = known(src, 0, CLUSTER_DESCRIPTOR, 0x0003)
+        .await?
+        .context("liste des endpoints absente")?;
     let mut endpoints: Vec<u16> = vec![0];
     for ep in u64_list(&parts) {
         let ep = ep as u16;
@@ -632,13 +728,26 @@ async fn describe_endpoints(conn: &Connection) -> Result<Vec<EndpointDesc>> {
             endpoints.push(ep);
         }
     }
+    Ok(endpoints)
+}
+
+impl EndpointDesc {
+    fn is_bridged(&self) -> bool {
+        self.servers.contains(&(CLUSTER_BRIDGED_BASIC as u64))
+    }
+}
+
+async fn describe_endpoints(
+    src: &impl Attributes,
+    endpoints: Vec<u16>,
+) -> Result<Vec<EndpointDesc>> {
     let mut out = Vec::new();
     for ep in endpoints {
         let device_types = if ep == 0 {
             Vec::new()
         } else {
-            read_attr(conn, ep, CLUSTER_DESCRIPTOR, 0x0000)
-                .await
+            known(src, ep, CLUSTER_DESCRIPTOR, 0x0000)
+                .await?
                 .map(|list| {
                     list.items()
                         .iter()
@@ -647,7 +756,10 @@ async fn describe_endpoints(conn: &Connection) -> Result<Vec<EndpointDesc>> {
                 })
                 .unwrap_or_default()
         };
-        let servers = u64_list(&read_attr(conn, ep, CLUSTER_DESCRIPTOR, 0x0001).await?);
+        let servers = known(src, ep, CLUSTER_DESCRIPTOR, 0x0001)
+            .await?
+            .with_context(|| format!("liste des clusters de l'endpoint {ep} absente"))?;
+        let servers = u64_list(&servers);
         out.push(EndpointDesc {
             ep,
             device_types,
@@ -658,7 +770,7 @@ async fn describe_endpoints(conn: &Connection) -> Result<Vec<EndpointDesc>> {
 }
 
 /// Repère, parmi ces endpoints, ceux qui portent les clusters suivis.
-async fn scan(conn: &Connection, descs: &[&EndpointDesc]) -> TrackedEndpoints {
+async fn scan(src: &impl Attributes, descs: &[&EndpointDesc]) -> Result<TrackedEndpoints> {
     let mut found = TrackedEndpoints::default();
     for d in descs {
         let ep = d.ep;
@@ -676,9 +788,8 @@ async fn scan(conn: &Connection, descs: &[&EndpointDesc]) -> TrackedEndpoints {
         pick(&mut found.on_off_endpoint, CLUSTER_ON_OFF);
         // Power Source existe aussi sur les appareils secteur : on ne garde que les piles.
         if found.battery_endpoint.is_none() && has(CLUSTER_POWER_SOURCE) {
-            let features = read_attr(conn, ep, CLUSTER_POWER_SOURCE, ATTR_FEATURE_MAP)
-                .await
-                .ok()
+            let features = known(src, ep, CLUSTER_POWER_SOURCE, ATTR_FEATURE_MAP)
+                .await?
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0);
             if features & POWER_SOURCE_FEATURE_BATTERY != 0 {
@@ -687,15 +798,14 @@ async fn scan(conn: &Connection, descs: &[&EndpointDesc]) -> TrackedEndpoints {
         }
         if found.cover_endpoint.is_none() && has(CLUSTER_WINDOW_COVERING) {
             found.cover_endpoint = Some(ep);
-            let features = read_attr(conn, ep, CLUSTER_WINDOW_COVERING, ATTR_FEATURE_MAP)
-                .await
-                .ok()
+            let features = known(src, ep, CLUSTER_WINDOW_COVERING, ATTR_FEATURE_MAP)
+                .await?
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0);
             found.cover_position = features & COVER_FEATURE_POSITION_AWARE_LIFT != 0;
         }
     }
-    found
+    Ok(found)
 }
 
 /// Noms des types d'appareil de ces endpoints, sans doublon.
@@ -713,76 +823,88 @@ fn type_names(descs: &[&EndpointDesc]) -> Vec<String> {
     names
 }
 
-/// Lit le nom, le type et les endpoints de l'appareil, et repère les clusters suivis.
-/// Pour un pont, décrit aussi chaque appareil exposé.
-async fn interview(ctx: &Ctx, node_id: u64, conn: &Connection) -> Result<()> {
-    let vendor = text(read_attr(conn, 0, CLUSTER_BASIC_INFORMATION, 0x0001).await);
-    let product = text(read_attr(conn, 0, CLUSTER_BASIC_INFORMATION, 0x0003).await);
-    let label = text(read_attr(conn, 0, CLUSTER_BASIC_INFORMATION, 0x0005).await);
+/// Décrit les appareils pontés parmi `descs` (Bridged Device Basic Information), et rend aussi les
+/// endpoints qu'ils occupent.
+async fn describe_bridged(
+    src: &impl Attributes,
+    descs: &[EndpointDesc],
+) -> Result<(Vec<StoredBridgedDevice>, HashSet<u16>)> {
+    let mut bridged = Vec::new();
+    let mut claimed: HashSet<u16> = HashSet::new();
+    for ep in descs.iter().filter(|d| d.is_bridged()).map(|d| d.ep) {
+        // Un appareil ponté peut être composé : ses sous-endpoints sont dans sa PartsList.
+        let children = parts_of(src, ep).await?;
+        let members: Vec<&EndpointDesc> = descs
+            .iter()
+            .filter(|d| d.ep == ep || children.contains(&d.ep))
+            .collect();
+        let label = text(src, ep, CLUSTER_BRIDGED_BASIC, 0x0005).await?;
+        let product = text(src, ep, CLUSTER_BRIDGED_BASIC, 0x0003).await?;
+        let vendor = text(src, ep, CLUSTER_BRIDGED_BASIC, 0x0001).await?;
+        let endpoints = scan(src, &members).await?;
+        claimed.extend(members.iter().map(|d| d.ep));
+        bridged.push(StoredBridgedDevice {
+            device_id: 0, // attribué (ou conservé) par `set_interview` ou `add_bridged`
+            endpoint: ep,
+            name: label
+                .or_else(|| product.clone())
+                .unwrap_or_else(|| format!("Appareil {ep}")),
+            vendor,
+            product,
+            device_types: type_names(&members),
+            endpoints,
+            custom_name: None,
+            icon: None,
+        });
+    }
+    Ok((bridged, claimed))
+}
 
-    let descs = describe_endpoints(conn).await?;
+/// Lit le nom, le type et les endpoints de l'appareil, et repère les clusters suivis.
+/// Pour un pont, décrit aussi chaque appareil exposé. Une lecture sans réponse fait tout échouer.
+async fn describe(src: &impl Attributes) -> Result<Interview> {
+    let vendor = text(src, 0, CLUSTER_BASIC_INFORMATION, 0x0001).await?;
+    let product = text(src, 0, CLUSTER_BASIC_INFORMATION, 0x0003).await?;
+    let label = text(src, 0, CLUSTER_BASIC_INFORMATION, 0x0005).await?;
+
+    let descs = describe_endpoints(src, all_endpoints(src).await?).await?;
     let is_bridge = descs
         .iter()
         .any(|d| d.device_types.contains(&DEVICE_TYPE_AGGREGATOR));
-
-    let mut bridged = Vec::new();
-    let mut claimed: HashSet<u16> = HashSet::new();
-    if is_bridge {
-        let bridged_eps: Vec<u16> = descs
-            .iter()
-            .filter(|d| d.servers.contains(&(CLUSTER_BRIDGED_BASIC as u64)))
-            .map(|d| d.ep)
-            .collect();
-        for ep in bridged_eps {
-            // Un appareil ponté peut être composé : ses sous-endpoints sont dans sa PartsList.
-            let children: Vec<u16> = read_attr(conn, ep, CLUSTER_DESCRIPTOR, 0x0003)
-                .await
-                .map(|v| u64_list(&v).into_iter().map(|e| e as u16).collect())
-                .unwrap_or_default();
-            let members: Vec<&EndpointDesc> = descs
-                .iter()
-                .filter(|d| d.ep == ep || children.contains(&d.ep))
-                .collect();
-            let b_label = text(read_attr(conn, ep, CLUSTER_BRIDGED_BASIC, 0x0005).await);
-            let b_product = text(read_attr(conn, ep, CLUSTER_BRIDGED_BASIC, 0x0003).await);
-            let b_vendor = text(read_attr(conn, ep, CLUSTER_BRIDGED_BASIC, 0x0001).await);
-            let endpoints = scan(conn, &members).await;
-            let device_types = type_names(&members);
-            claimed.extend(members.iter().map(|d| d.ep));
-            bridged.push(StoredBridgedDevice {
-                device_id: 0, // attribué (ou conservé) par `set_interview`
-                endpoint: ep,
-                name: b_label
-                    .or_else(|| b_product.clone())
-                    .unwrap_or_else(|| format!("Appareil {ep}")),
-                vendor: b_vendor,
-                product: b_product,
-                device_types,
-                endpoints,
-                custom_name: None,
-                icon: None,
-            });
-        }
-    }
+    let (bridged, claimed) = if is_bridge {
+        describe_bridged(src, &descs).await?
+    } else {
+        Default::default()
+    };
     let own: Vec<&EndpointDesc> = descs.iter().filter(|d| !claimed.contains(&d.ep)).collect();
-    let endpoints = scan(conn, &own).await;
-    let device_types = type_names(&own);
+    Ok(Interview {
+        name: label.or_else(|| product.clone()),
+        vendor,
+        product,
+        device_types: type_names(&own),
+        endpoints: scan(src, &own).await?,
+        bridged,
+    })
+}
 
-    let removed = ctx.set_interview(
-        node_id,
-        Interview {
-            name: label.or_else(|| product.clone()),
-            vendor,
-            product,
-            device_types,
-            endpoints,
-            bridged,
-        },
-    );
-    for id in removed {
-        ctx.history.remove(id);
+/// Décrit l'appareil et enregistre le résultat.
+async fn interview(ctx: &Ctx, node_id: u64, conn: &Connection) -> Result<()> {
+    let found = describe(conn).await?;
+    let known = ctx.node(node_id).context("nœud inconnu")?;
+    if found.bridged.is_empty() && !known.bridged.is_empty() {
+        // Un pont qui vient de redémarrer peut n'avoir encore rien à montrer.
+        bail!("le pont n'annonce plus aucun appareil : description précédente gardée");
+    }
+    for id in ctx.set_interview(node_id, found) {
+        // Son historique reste sur le disque ; il est mis de côté au prochain démarrage
+        // (`history_store::archive_orphans`).
         ctx.events.send(Event::NodeRemoved(id));
     }
+    announce_described(ctx, node_id);
+    Ok(())
+}
+
+fn announce_described(ctx: &Ctx, node_id: u64) {
     if let Some(n) = ctx.node(node_id) {
         super::announce(ctx, &n);
         if !n.bridged.is_empty() {
@@ -793,7 +915,50 @@ async fn interview(ctx: &Ctx, node_id: u64, conn: &Connection) -> Result<()> {
             )));
         }
     }
-    Ok(())
+}
+
+/// Les appareils qu'un pont déjà décrit expose en plus de ceux qu'on connaît. Ne dit jamais qu'un
+/// appareil a disparu : une liste courte peut venir d'un pont qui démarre.
+async fn new_bridged(src: &impl Attributes, node: &StoredNode) -> Result<Vec<StoredBridgedDevice>> {
+    let mut seen: HashSet<u16> = HashSet::from([0]);
+    for b in &node.bridged {
+        seen.insert(b.endpoint);
+        seen.extend(paths_of(&b.endpoints).into_iter().map(|(ep, _, _)| ep));
+    }
+    let mut unknown = all_endpoints(src).await?;
+    unknown.retain(|ep| !seen.contains(ep));
+    if unknown.is_empty() {
+        return Ok(Vec::new());
+    }
+    let descs = describe_endpoints(src, unknown).await?;
+    Ok(describe_bridged(src, &descs).await?.0)
+}
+
+/// À l'ouverture d'une session avec un pont déjà décrit : ajoute les appareils qu'il expose depuis.
+/// Un échec ne change rien, la session continue avec ce qu'on connaît.
+async fn look_for_new_bridged(ctx: &Ctx, node_id: u64, conn: &Connection) {
+    let Some(node) = ctx.node(node_id).filter(is_bridge) else {
+        return;
+    };
+    match new_bridged(conn, &node).await {
+        Ok(found) if found.is_empty() => {}
+        Ok(found) => {
+            log::info!(
+                "pont {node_id:016X} : {} nouvel(s) appareil(s)",
+                found.len()
+            );
+            ctx.add_bridged(node_id, found);
+            announce_described(ctx, node_id);
+            status(ctx, node_id, NodeStatus::Online);
+        }
+        Err(e) => log::warn!("pont {node_id:016X} : nouveaux appareils non cherchés : {e:#}"),
+    }
+}
+
+/// Un pont, même s'il n'expose encore rien.
+fn is_bridge(n: &StoredNode) -> bool {
+    let bridge = device_type_name(DEVICE_TYPE_AGGREGATOR as u32);
+    !n.bridged.is_empty() || n.device_types.iter().any(|t| Some(t) == bridge.as_ref())
 }
 
 /// Noms des types d'appareil (types « utilitaires » ignorés : nœud racine, alimentation…).
@@ -1339,6 +1504,155 @@ async fn alongside_fabric_label<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Un appareil d'essai : ses attributs, et ceux qui ne répondent pas (combien de fois).
+    #[derive(Default)]
+    struct FakeNode {
+        attrs: HashMap<(u16, u32, u32), Value>,
+        silent: std::sync::Mutex<HashMap<(u16, u32, u32), u32>>,
+    }
+
+    impl FakeNode {
+        fn set(&mut self, ep: u16, cluster: u32, attr: u32, v: Value) -> &mut Self {
+            self.attrs.insert((ep, cluster, attr), v);
+            self
+        }
+
+        fn endpoint(&mut self, ep: u16, types: &[u64], servers: &[u32], parts: &[u16]) {
+            let types = types
+                .iter()
+                .map(|t| (None, Value::Container(vec![(Some(0), Value::Unsigned(*t))])))
+                .collect();
+            let list = |l: Vec<u64>| {
+                Value::Container(l.into_iter().map(|v| (None, Value::Unsigned(v))).collect())
+            };
+            self.set(ep, CLUSTER_DESCRIPTOR, 0, Value::Container(types));
+            let servers = servers.iter().map(|c| u64::from(*c)).collect();
+            self.set(ep, CLUSTER_DESCRIPTOR, 1, list(servers));
+            let parts = parts.iter().map(|p| u64::from(*p)).collect();
+            self.set(ep, CLUSTER_DESCRIPTOR, 3, list(parts));
+        }
+
+        fn silent(&self, ep: u16, cluster: u32, attr: u32, times: u32) {
+            self.silent
+                .lock()
+                .unwrap()
+                .insert((ep, cluster, attr), times);
+        }
+
+        /// Un pont (endpoint 1) qui expose un volet (3) et une prise (4).
+        fn bridge() -> Self {
+            let mut n = Self::default();
+            n.endpoint(0, &[0x16], &[CLUSTER_POWER_SOURCE], &[1, 3, 4]);
+            n.set(
+                0,
+                CLUSTER_POWER_SOURCE,
+                ATTR_FEATURE_MAP,
+                Value::Unsigned(2),
+            );
+            n.endpoint(1, &[DEVICE_TYPE_AGGREGATOR], &[], &[3, 4]);
+            n.endpoint(
+                3,
+                &[0x0202],
+                &[CLUSTER_BRIDGED_BASIC, CLUSTER_WINDOW_COVERING],
+                &[],
+            );
+            n.set(
+                3,
+                CLUSTER_WINDOW_COVERING,
+                ATTR_FEATURE_MAP,
+                Value::Unsigned(5),
+            );
+            n.endpoint(4, &[0x010A], &[CLUSTER_BRIDGED_BASIC, CLUSTER_ON_OFF], &[]);
+            n
+        }
+    }
+
+    impl Attributes for FakeNode {
+        async fn read(&self, ep: u16, cluster: u32, attr: u32) -> Result<Value> {
+            let key = (ep, cluster, attr);
+            if let Some(left) = self.silent.lock().unwrap().get_mut(&key) {
+                if *left > 0 {
+                    *left -= 1;
+                    bail!("pas de réponse");
+                }
+            }
+            // Attribut non pris en charge : une vraie réponse.
+            let value = self.attrs.get(&key).cloned();
+            value.ok_or_else(|| NoValue::Status(0x86).into())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_description_without_an_answer_fails_instead_of_being_kept_as_true() {
+        let node = FakeNode::bridge();
+        let whole = describe(&node).await.unwrap();
+        assert_eq!(whole.bridged.len(), 2);
+        assert_eq!(whole.endpoints.battery_endpoint, Some(0));
+        assert!(whole.bridged[0].endpoints.cover_position);
+        let structural = [
+            (1, CLUSTER_DESCRIPTOR, 0), // un pont pris pour un appareil simple
+            (3, CLUSTER_DESCRIPTOR, 3),
+            (0, CLUSTER_POWER_SOURCE, ATTR_FEATURE_MAP), // une pile jamais suivie
+            (3, CLUSTER_WINDOW_COVERING, ATTR_FEATURE_MAP),
+            (3, CLUSTER_BRIDGED_BASIC, 5),
+        ];
+        for (ep, cluster, attr) in structural {
+            // Un échec isolé : un second essai suffit.
+            node.silent(ep, cluster, attr, 1);
+            let again = describe(&node).await.unwrap();
+            assert_eq!(again.bridged, whole.bridged);
+            assert_eq!(again.endpoints, whole.endpoints);
+            // Toujours muet : rien à enregistrer.
+            node.silent(ep, cluster, attr, 2);
+            assert!(
+                describe(&node).await.is_err(),
+                "{ep}/{cluster:#x}/{attr:#x}"
+            );
+            node.silent(ep, cluster, attr, 0);
+        }
+    }
+
+    #[test]
+    fn a_busy_device_has_not_answered() {
+        assert!(NoValue::Status(0x86).is_final());
+        assert!(NoValue::Missing.is_final());
+        assert!(!NoValue::Status(0x9C).is_final());
+    }
+
+    #[tokio::test]
+    async fn a_device_added_to_a_bridge_is_found_and_none_is_ever_removed() {
+        let mut node = FakeNode::bridge();
+        let stored = StoredNode {
+            bridged: describe(&node).await.unwrap().bridged,
+            ..Default::default()
+        };
+        assert!(is_bridge(&stored));
+        assert!(new_bridged(&node, &stored).await.unwrap().is_empty());
+        // Un volet composé de plus : son moteur est sur un sous-endpoint.
+        node.endpoint(0, &[0x16], &[CLUSTER_POWER_SOURCE], &[1, 3, 4, 7, 8]);
+        node.endpoint(7, &[0x0202], &[CLUSTER_BRIDGED_BASIC], &[8]);
+        node.endpoint(8, &[], &[CLUSTER_WINDOW_COVERING], &[]);
+        node.set(
+            7,
+            CLUSTER_BRIDGED_BASIC,
+            5,
+            Value::Str("Volet bureau".into()),
+        );
+        let found = new_bridged(&node, &stored).await.unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (found[0].endpoint, found[0].name.as_str()),
+            (7, "Volet bureau")
+        );
+        assert_eq!(found[0].endpoints.cover_endpoint, Some(8));
+        // Une lecture sans réponse : rien n'est ajouté à moitié.
+        node.silent(8, CLUSTER_DESCRIPTOR, 1, 2);
+        assert!(new_bridged(&node, &stored).await.is_err());
+        // Un pont qui démarre n'annonce rien : rien n'est retiré, il n'y a que des ajouts.
+        node.endpoint(0, &[0x16], &[], &[]);
+        assert!(new_bridged(&node, &stored).await.unwrap().is_empty());
+    }
 
     #[test]
     fn subscription_bounds_follow_power_and_reactivity() {

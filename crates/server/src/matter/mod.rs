@@ -81,6 +81,26 @@ pub(crate) struct Resolved {
     pub endpoints: TrackedEndpoints,
 }
 
+/// Un identifiant d'appareil ponté encore libre, ajouté à `taken`.
+fn free_bridged_id(taken: &mut HashSet<u64>) -> u64 {
+    let mut rng = rand::thread_rng();
+    loop {
+        let id = rng.gen_range(BRIDGED_ID_MIN..=BRIDGED_ID_MAX);
+        if taken.insert(id) {
+            return id;
+        }
+    }
+}
+
+fn add_bridged(n: &mut StoredNode, taken: &mut HashSet<u64>, found: Vec<StoredBridgedDevice>) {
+    for mut b in found {
+        if !n.bridged.iter().any(|o| o.endpoint == b.endpoint) {
+            b.device_id = free_bridged_id(taken);
+            n.bridged.push(b);
+        }
+    }
+}
+
 impl Ctx {
     pub fn node(&self, node_id: u64) -> Option<StoredNode> {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -158,14 +178,7 @@ impl Ctx {
                 b.custom_name = old.custom_name.clone();
                 b.icon = old.icon;
             } else {
-                let mut rng = rand::thread_rng();
-                loop {
-                    let id = rng.gen_range(BRIDGED_ID_MIN..=BRIDGED_ID_MAX);
-                    if taken.insert(id) {
-                        b.device_id = id;
-                        break;
-                    }
-                }
+                b.device_id = free_bridged_id(&mut taken);
             }
         }
         let removed: Vec<u64> = n
@@ -188,6 +201,18 @@ impl Ctx {
             log::error!("sauvegarde impossible : {e:#}");
         }
         removed
+    }
+
+    /// Ajoute des appareils que le pont expose depuis sa description. Aucun autre n'est touché.
+    pub fn add_bridged(&self, node_id: u64, found: Vec<StoredBridgedDevice>) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut taken: HashSet<u64> = state.device_ids().into_iter().collect();
+        if let Some(n) = state.nodes.iter_mut().find(|n| n.node_id == node_id) {
+            add_bridged(n, &mut taken, found);
+        }
+        if let Err(e) = persistence::save(&self.state_path, &state) {
+            log::error!("sauvegarde impossible : {e:#}");
+        }
     }
 
     /// Nom et icône choisis pour un appareil (nœud ou ponté) ; retourne sa fiche à jour.
@@ -1008,6 +1033,28 @@ fn explain_commission_error(err: &str) -> String {
 mod tests {
     use super::*;
     use crate::home::Symbol;
+
+    #[test]
+    fn new_bridged_devices_are_added_without_touching_the_others() {
+        let device = |endpoint, device_id| StoredBridgedDevice {
+            endpoint,
+            device_id,
+            custom_name: (device_id != 0).then(|| "Volet du salon".to_string()),
+            ..Default::default()
+        };
+        let mut node = StoredNode {
+            node_id: 0x10,
+            bridged: vec![device(3, BRIDGED_ID_MIN)],
+            ..Default::default()
+        };
+        let mut taken = HashSet::from([0x10, BRIDGED_ID_MIN]);
+        add_bridged(&mut node, &mut taken, vec![device(3, 0), device(4, 0)]);
+        let bridged = &node.bridged;
+        assert_eq!(bridged.len(), 2);
+        assert_eq!(bridged[0], device(3, BRIDGED_ID_MIN));
+        assert_eq!(bridged[1].endpoint, 4);
+        assert!((BRIDGED_ID_MIN + 1..=BRIDGED_ID_MAX).contains(&bridged[1].device_id));
+    }
 
     #[test]
     fn network_backoff_grows_then_caps() {

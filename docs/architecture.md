@@ -91,7 +91,9 @@ attributs qu'elle sait afficher :
   « Injoignable » ; nouvel essai de 5 s à 120 s. À la reconnexion, l'adresse connue est
   essayée d'abord, puis une redécouverte mDNS.
 - Quand l'application apprend à suivre de nouveaux clusters, la description des nœuds déjà
-  appairés est relue (`INTERVIEW_VERSION` dans `persistence.rs`).
+  appairés est relue (`INTERVIEW_VERSION` dans `persistence.rs`). Si une lecture reste sans réponse
+  (deux essais), rien n'est enregistré : la description d'avant sert encore, et la lecture est refaite
+  à la session suivante.
 
 ### Ponts (Aggregator)
 
@@ -102,7 +104,14 @@ de sa PartsList (appareil composé). Chaque appareil ponté reçoit un **identif
 tiré au hasard dans `0xFFFF_FFF0_0000_0000..=0xFFFF_FFFF_FFFF_FFFF`, plage que Matter réserve
 et que l'appairage ne tire jamais : interface, plan, règles et historique continuent de
 manipuler un `u64` par appareil sans savoir s'il est ponté. L'identifiant, le nom et l'icône
-choisis survivent aux relectures (même endpoint) ; un endpoint disparu retire l'appareil.
+choisis survivent aux relectures (même endpoint). Un endpoint disparu ne retire l'appareil qu'à une
+relecture complète (`INTERVIEW_VERSION`), et son historique est mis de côté, pas effacé.
+
+Un appareil **ajouté au pont après l'appairage** apparaît à la prochaine session avec le pont : quand
+celui-ci se reconnecte, ou au redémarrage d'Ostal Server. Seuls les endpoints inconnus sont alors
+décrits, et rien n'est jamais retiré. Limite : tant que la session tient, l'ajout ne se voit pas ; un
+appareil enlevé du pont reste « Injoignable » dans Ostal jusqu'à une relecture complète. Pas encore
+essayé avec un vrai pont.
 
 Une seule session CASE et une seule souscription par pont : `node.rs` route chaque rapport
 vers l'appareil de son endpoint (`Routes`), et répercute statut, « vu » et mode du nœud sur
