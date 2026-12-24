@@ -67,8 +67,8 @@ export function originInfo(loc, publicOrigin) {
     warning: usable
       ? ""
       : wanted !== ""
-        ? `Ouvrez l'app par son adresse publique (${wanted.replace(/^https:\/\//, "")}) ou en .ts.net (Tailscale) : les raccourcis et le widget ne savent pas joindre celle-ci.`
-        : "Ouvrez l'app par son adresse en .ts.net (Tailscale) : les raccourcis et le widget ne savent pas joindre celle-ci.",
+        ? `Ouvrez l'app par son adresse publique (${wanted.replace(/^https:\/\//, "")}) ou par celle de l'accès à distance (en .ts.net) : les raccourcis et le widget ne savent pas joindre celle-ci.`
+        : "Ouvrez l'app par son adresse d'accès à distance (en .ts.net) : les raccourcis et le widget ne savent pas joindre celle-ci.",
   };
 }
 

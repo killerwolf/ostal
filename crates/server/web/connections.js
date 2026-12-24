@@ -61,9 +61,6 @@ export function kindLabel(c) {
   return device ? `${app} · ${device}` : app;
 }
 
-/** « Sur place » ou « À distance (Tailscale) ». */
-export const viaLabel = (via) => (via === "tailscale" ? "À distance (Tailscale)" : "Sur place");
-
 /** « Sur place » ou « À distance » (Réglages › Compte : « Tailscale » n'y est jamais écrit). */
 export const viaShort = (via) => (via === "tailscale" ? "À distance" : "Sur place");
 

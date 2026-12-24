@@ -12,7 +12,8 @@ test("seule l'adresse en .ts.net convient ; sinon, un conseil", () => {
   for (const origin of ["https://192.168.1.20:8443", "https://mac.tailnet-1234.ts.net:8443", "http://mac.ts.net", "null"]) {
     const info = originInfo({ origin });
     assert.equal(info.usable, false, origin);
-    assert.match(info.warning, /\.ts\.net/);
+    assert.match(info.warning, /accès à distance \(en \.ts\.net\)/);
+    assert.doesNotMatch(info.warning + originInfo({ origin }, "https://maison.exemple.fr").warning, /Tailscale/);
   }
   assert.equal(originInfo(undefined).origin, "");
 });
