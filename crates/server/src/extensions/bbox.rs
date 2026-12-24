@@ -422,6 +422,10 @@ impl Bbox {
     /// nouvelle génération relance les relevés.
     pub fn proved(&self) {
         let mut st = self.lock();
+        // Une box qui allait bien garde ses relevés : les oublier ferait croire à une arrivée.
+        if st.refused_at.is_none() && st.busy_until.is_none() && st.no_session.is_none() {
+            return;
+        }
         st.generation += 1;
         st.refused_at = None;
         st.busy_until = None;
