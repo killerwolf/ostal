@@ -79,7 +79,9 @@ Chaque appareil choisit ses catégories (toutes cochées au départ) :
   fois l'annonce reçue, elle n'est refaite qu'après un vrai retour (ou une adresse modifiée), même si le mode
   change. Une caméra qui répond mais refuse le mot de passe ou le chemin : « refuse la connexion ».
 - **Panne que personne n'a reçue** (Internet coupé plus de 6 heures, refus du service de push) : elle est
-  annoncée de nouveau, une fois par heure au plus, jusqu'à ce qu'un appareil la reçoive ou qu'elle finisse. Si
+  annoncée de nouveau, une fois par heure au plus, jusqu'à ce qu'un appareil la reçoive ou qu'elle finisse. Une
+  fois reçue par un appareil, elle n'est pas refaite pour un autre qui l'aurait manquée (son service de push
+  était coupé et le mode a changé entre-temps). Si
   personne ne voulait cette catégorie, elle s'annonce dès que quelqu'un la coche. Ce qui est déjà annoncé
   n'est pas retenu sur le disque : **un redémarrage du serveur annonce de nouveau**, après 10 minutes, une
   panne toujours en cours.
