@@ -13,6 +13,12 @@ on:
       - '**'
   workflow_dispatch:
 
+# Lecture seule partout ; seul le job « publish », qui ne construit rien, peut écrire.
+# Les actions sont désignées par leur identifiant de commit (un tag peut être déplacé) ; la
+# version est en commentaire. rust-toolchain doit rester un commit de sa branche master.
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -23,7 +29,9 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Les tests de l'app web, d'abord : quelques secondes, sans dépendance (le Node du runner
       # suffit). `git ls-files` les trouve tous, ceux de web-mock compris ; une liste vide
@@ -35,12 +43,13 @@ jobs:
           node --test $FILES
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: stable
           components: rustfmt, clippy
 
       - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Check formatting
         run: cargo fmt --check
@@ -70,36 +79,36 @@ jobs:
         run: scripts/test-server-package.sh
 
   build:
-    name: Build & Publish macOS (universal)
+    name: Build macOS (universal)
     runs-on: macos-latest
     needs: test
     # Sur un tag de version (v*), ou à la demande depuis n'importe quelle branche
     # (le DMG est alors seulement attaché à l'exécution, sans publier de version).
     if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
-    permissions:
-      contents: write
-    env:
-      # Jeton fourni automatiquement par GitHub : aucun jeton personnel nécessaire
-      # pour publier une version sur ce même dépôt.
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      artifact-digest: ${{ steps.upload.outputs.artifact-digest }}
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: stable
           # Un seul binaire universel pour les Mac Apple Silicon et Intel.
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       # scripts/bundle.sh installe dmgbuild dans un venv du python3 du PATH : le Python par
       # défaut du runner peut être une pré-version dont ensurepip échoue (3.15 le 2026-11-03).
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
 
@@ -139,6 +148,59 @@ jobs:
       - name: Try install.sh and uninstall.sh on a fake prefix
         run: scripts/test-server-package.sh
 
+      - name: Upload artifacts
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ostal-mac
+          path: |
+            dist/*.dmg
+            dist/*.dmg.sha256
+            dist/ostal-server-*-macos.tar.gz
+            dist/ostal-server-*-macos.tar.gz.sha256
+          retention-days: 30
+          if-no-files-found: error
+
+  publish:
+    name: Check & Publish
+    runs-on: macos-latest
+    needs: build
+    # Aucun code du dépôt n'est compilé ici, et aucune action tierce n'est appelée. À la demande
+    # (essai à blanc), les fichiers sont relus et vérifiés, mais rien n'est publié.
+    permissions:
+      actions: read
+      contents: write
+    env:
+      # Jeton fourni automatiquement par GitHub : aucun jeton personnel nécessaire
+      # pour publier une version sur ce même dépôt.
+      GH_TOKEN: ${{ github.token }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Exactement l'archive envoyée par le job « build » : par son numéro, et son empreinte.
+      - name: Download the build
+        env:
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ needs.build.outputs.artifact-digest }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > "$RUNNER_TEMP/build.zip"
+          echo "${ARTIFACT_DIGEST#sha256:}  $RUNNER_TEMP/build.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/build.zip" -d dist
+
+      # Les trois fichiers attendus, chacun avec son empreinte ; un fichier absent arrête tout.
+      - name: Check the files
+        run: |
+          cd dist
+          ls -l
+          for f in Ostal-*-universal.dmg OstalServer-*-universal.dmg ostal-server-*-macos.tar.gz; do
+            shasum -a 256 -c "$f.sha256"
+          done
+          test "$(ls | wc -l)" -eq 6
+
       - name: Determine release channel
         id: channel
         run: |
@@ -165,18 +227,8 @@ jobs:
           fi
 
           gh release create "${GITHUB_REF_NAME}" \
-            dist/*.dmg dist/ostal-server-*-macos.tar.gz dist/ostal-server-*-macos.tar.gz.sha256 \
+            dist/*.dmg dist/*.dmg.sha256 \
+            dist/ostal-server-*-macos.tar.gz dist/ostal-server-*-macos.tar.gz.sha256 \
             --title "${GITHUB_REF_NAME}" \
             ${{ steps.channel.outputs.prerelease }} \
             "${NOTES[@]}"
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: ostal-mac
-          path: |
-            dist/*.dmg
-            dist/ostal-server-*-macos.tar.gz
-            dist/ostal-server-*-macos.tar.gz.sha256
-          retention-days: 30
-          if-no-files-found: ignore

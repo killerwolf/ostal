@@ -107,18 +107,22 @@ if [ "${1:-}" = "--dmg" ]; then
   # pas être confondu avec le DMG universel publié par la CI.
   DMG="$DIST/Ostal-$VERSION-$FLAVOUR.dmg"
   log "Construction de $(basename "$DMG")"
-  rm -f "$DMG"
+  rm -f "$DMG" "$DMG.sha256"
 
   # dmgbuild met en page la fenêtre (fond, taille, position des icônes) sans piloter le
   # Finder. Installé à une version fixe dans un environnement Python isolé, sous target/.
-  DMGBUILD_VERSION="1.6.7"
-  VENV="$ROOT/target/dmgbuild-$DMGBUILD_VERSION"
+  # Version et empreintes : scripts/dmgbuild-requirements.txt. Le nom du dossier dit que son contenu
+  # a été vérifié : un ancien venv (cache de la CI) installé sans empreinte n'est pas repris.
+  DMGBUILD_REQS="$ROOT/scripts/dmgbuild-requirements.txt"
+  DMGBUILD_VERSION="$(sed -n 's/^dmgbuild==\([^ ]*\).*/\1/p' "$DMGBUILD_REQS")"
+  VENV="$ROOT/target/dmgbuild-verifie-$DMGBUILD_VERSION"
   if [ ! -x "$VENV/bin/dmgbuild" ]; then
     log "Installation de dmgbuild $DMGBUILD_VERSION"
     # --clear : un venv restauré par le cache de la CI peut pointer vers un Python
     # disparu (sans pip ni dmgbuild exécutables) ; on le recrée entièrement.
     python3 -m venv --clear "$VENV"
-    "$VENV/bin/pip" install --quiet --disable-pip-version-check "dmgbuild==$DMGBUILD_VERSION"
+    "$VENV/bin/pip" install --quiet --disable-pip-version-check \
+      --require-hashes --only-binary :all: -r "$DMGBUILD_REQS"
   fi
 
   # Fond net en Retina : un TIFF qui contient l'image 1x et l'image 2x.
@@ -130,6 +134,8 @@ if [ "${1:-}" = "--dmg" ]; then
     -D app="$APP" -D background="$WORK/background.tiff" -D icon="$ROOT/assets/icon.icns" \
     "$NAME" "$DMG" >/dev/null
   rm -rf "$WORK"
+  # L'empreinte à côté du DMG, comme pour l'archive du serveur : shasum -a 256 -c <fichier>.sha256
+  (cd "$DIST" && shasum -a 256 "$(basename "$DMG")" > "$(basename "$DMG").sha256")
 
   echo "  $DMG  ($(du -sh "$DMG" | cut -f1))"
 fi
