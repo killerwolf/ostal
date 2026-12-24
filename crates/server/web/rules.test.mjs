@@ -45,8 +45,30 @@ test("le résultat d'une exécution : une règle arrêtée pendant son attente n
   assert.deepEqual(runOutcome({ ok: true, detail: "Volet : fermer" }), { outcome: "ok", why: "" });
   assert.deepEqual(runOutcome({ ok: true, detail: "attente 60 s ; arrêtée : la règle a été modifiée pendant l'attente" }), { outcome: "stopped", why: "l'automatisme a été modifié pendant l'attente" });
   assert.deepEqual(runOutcome({ ok: true, detail: "attente 60 s ; arrêtée : la maison a changé de mode" }), { outcome: "stopped", why: "la maison a changé de mode" });
-  assert.deepEqual(runOutcome({ ok: false, detail: "Lampe : allumer ; échec : Volet : fermer : injoignable" }), { outcome: "failed", why: "Volet : fermer : ne répond plus" });
-  assert.deepEqual(runOutcome({ ok: false, detail: "échec : webhook: réponse HTTP 500" }), { outcome: "failed", why: "l'adresse web a refusé (code 500)" });
+});
+
+test("un échec se dit en une phrase simple, jamais avec le texte technique du serveur", () => {
+  const why = (detail) => runOutcome({ ok: false, detail }).why;
+  const volet = "«\u00a0Volet\u00a0»";
+  // Les messages tels que le serveur les écrit (automation.rs, matter/mod.rs, cover_reply.rs, extensions/somfy.rs).
+  for (const [detail, text] of [
+    ["Lampe : allumer ; échec : Volet : ouvrir à 20 %: appareil non connecté pour l'instant", `${volet} ne répond plus`],
+    ["échec : Volet : fermer: pas de réponse à la commande", `${volet} n'a pas répondu`],
+    ["échec : Volet : fermer: commande refusée par l'appareil (statut 0x81)", `${volet} a refusé l'ordre`],
+    ["échec : 00000000000003E7 : éteindre: appareil inconnu", "un de ses appareils n'existe plus"],
+    ["échec : Volet : allumer: cet appareil ne se commande pas (pas de cluster On/Off)", `${volet} ne peut pas faire cela`],
+    ["échec : Volet : fermer : Somfy ne répond pas, même au second essai", "Somfy n'a pas répondu"],
+    ["échec : Volet : fermer : resté trop longtemps en attente", `l'ordre à ${volet} n'est pas parti`],
+    ["échec : Volet : fermer: réponse de commande illisible: tlv 0x15", `l'ordre à ${volet} a échoué`],
+    ["échec : 00000000000003E7 : éteindre: tlv 0x15", "l'ordre à un appareil a échoué"],
+    ["échec : webhook: réponse HTTP 500", "l'adresse web a refusé (code 500)"],
+    ["échec : webhook: adresse invalide (http:// ou https:// attendu, sans espace)", "l'adresse web n'est pas valable"],
+    ["échec : os error 35", "une action a échoué"],
+    ["refusé : une règle déclenchée par un visage ne peut pas changer le mode de la maison", "un automatisme déclenché par un visage n'a pas le droit de faire cela"],
+    // Le nom d'un appareil n'est pas une cause.
+    ["échec : Lampe en attente : allumer: tlv 0x15", "l'ordre à «\u00a0Lampe en attente\u00a0» a échoué"],
+  ]) assert.equal(why(detail), text, detail);
+  assert.equal(runOutcome({ ok: true, detail: "arrêtée : xyz 0x12" }).why, "la suite n'était plus voulue");
 });
 
 test("la dernière exécution est la plus récente de cette règle", () => {
@@ -68,6 +90,41 @@ test("ce qui bloque en ce moment : seulement ce qui se prouve", () => {
   assert.deepEqual(b({ type: "Time", hour: 7, minute: 0, days: Array(7).fill(false) }), [["aucun jour choisi"], []]);
   assert.deepEqual(b(onOpen, [], [{ type: "TimeBetween", from: [1, 0], to: [1, 0] }]), [[], []], "l'heure est celle du Mac : on ne la devine pas depuis un téléphone");
   assert.deepEqual(blockers(rule({ type: "Contact", node_id: "99", open: true }, [], [], { enabled: false }), house), { broken: [], waiting: [] }, "inactif : le mot « Inactif » suffit");
+});
+
+test("la caméra d'une règle : muette, arrêtée ou seulement en direct, elle ne déclenche rien", () => {
+  const cam = (id, name, present, state = "online") => ({ id, name, status: { state }, modes: { present, absent: "surveillance" } });
+  const b = (camera_id, list, mode = "present") => { const r = blockers(rule({ type: "Detection", camera_id }), { devices, cameras: list, mode }); return [r.broken, r.waiting]; };
+  const entree = "«\u00a0Entrée\u00a0»";
+  assert.deepEqual(b("a", [cam("a", "Entrée", "surveillance")]), [[], []]);
+  assert.deepEqual(b("a", [cam("a", "Entrée", "surveillance", "unreachable")]), [[`${entree} ne répond plus`], []]);
+  assert.deepEqual(b("a", [cam("a", "Entrée", "eteinte")]), [[], [`${entree} est arrêtée en mode Présent`]]);
+  assert.deepEqual(b("a", [cam("a", "Entrée", "diffusion")]), [[], [`${entree} n'est pas en surveillance en mode Présent`]]);
+  assert.deepEqual(b("a", [cam("a", "Entrée", "eteinte")], "absent"), [[], []]);
+  const both = blockers(rule({ type: "Detection", camera_id: "a" }, [], [{ type: "Mode", is: ["absent"] }]), { devices, cameras: [cam("a", "Entrée", "eteinte")], mode: "present" });
+  assert.deepEqual(both.waiting, ["la maison est en mode Présent", `${entree} est arrêtée dans ce mode`]);
+  assert.deepEqual(b("a", []), [["sa caméra n'existe plus"], []]);
+  // « Une caméra » : il suffit d'une seule en surveillance qui répond.
+  assert.deepEqual(b(null, [cam("a", "Entrée", "eteinte"), cam("b", "Jardin", "surveillance")]), [[], []]);
+  assert.deepEqual(b(null, [cam("a", "Entrée", "eteinte"), cam("b", "Jardin", "diffusion")]), [[], ["aucune caméra n'est en surveillance en mode Présent"]]);
+  assert.deepEqual(b(null, [cam("a", "Entrée", "surveillance", "unreachable"), cam("b", "Jardin", "diffusion")]), [[`${entree} ne répond plus`], []]);
+  assert.deepEqual(b("a", [{ id: "a", name: "Entrée", status: { state: "online" } }]), [[], []], "un ancien serveur ne dit pas les modes : on se tait");
+});
+
+test("une condition que le déclencheur remplit lui-même ne bloque pas", () => {
+  const b = (...a) => { const r = blockers(rule(...a), house); return [r.broken, r.waiting]; };
+  const temp = (above, value) => ({ type: "Threshold", node_id: "7", measure: "Temperature", above, value });
+  assert.deepEqual(b({ type: "Mode", to: "nuit" }, [], [{ type: "Mode", is: ["nuit"] }]), [[], []]);
+  assert.deepEqual(b(onOpen, [], [{ type: "Contact", node_id: "6", open: true }]), [[], []]);
+  assert.deepEqual(b({ type: "Switch", node_id: "1", on: false }, [], [{ type: "Switch", node_id: "1", on: false }]), [[], []]);
+  assert.deepEqual(b(temp(true, 26), [], [temp(true, 20)]), [[], []], "au-dessus de 26, on est au-dessus de 20");
+  assert.deepEqual(b(temp(true, 26), [], [temp(true, 28)]), [[], []], "la valeur de maintenant ne dit rien de celle du départ");
+  assert.deepEqual(b({ type: "Unreachable", node_id: "8", for_s: 60 }, [], [{ type: "Contact", node_id: "8", open: true }]), [[], []]);
+  // Jamais remplie : c'est à corriger, pas à attendre.
+  assert.deepEqual(b({ type: "Mode", to: "nuit" }, [], [{ type: "Mode", is: ["absent"] }]), [["son déclencheur et sa condition se contredisent (en mode Absent)"], []]);
+  assert.equal(b(temp(true, 26), [], [temp(false, 20)])[0].length, 1);
+  // Un autre appareil : la condition compte toujours.
+  assert.equal(b({ type: "Mode", to: "nuit" }, [], [{ type: "Contact", node_id: "6", open: true }])[1].length, 1);
 });
 
 test("la valeur de la rangée de Réglages", () => {

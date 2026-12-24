@@ -189,7 +189,8 @@ les mêmes besoins.
 - Une feuille se ferme par **« OK »** en haut à droite. « Fermer » est l'ordre d'un volet, rien d'autre.
 - **Ce qui alerte n'est jamais coupé.** Quand la place manque, c'est le nom (d'un capteur, d'une
   caméra) qui se termine par « … » ; « Ne répond plus », « Critique », « Pile faible » restent entiers.
-  Le niveau d'un événement s'écrit donc avant sa date.
+  Le niveau d'un événement s'écrit donc avant sa date, et son heure se lit toujours : l'heure seule veut dire
+  aujourd'hui (« 14:05 »), puis « hier 09:12 », « 3 nov. 22:40 ».
   Exception : sur le plan, un texte qui n'a de place nulle part laisse l'anneau de couleur alerter seul ;
   la fiche de l'appareil le dit en entier.
 - **On ne devine pas.** Un volet qui n'a jamais dit sa position se lit « Position inconnue », avec

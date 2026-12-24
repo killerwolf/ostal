@@ -24,6 +24,7 @@ const WEB = path.join(ROOT, "crates/server/web");
 export const SCENARIOS = {
   normal: "Les données des maquettes : tout va bien.",
   alerte: "Le volet de la chambre ne répond plus.",
+  "verification-lente": "Comme « alerte », mais « Vérifier maintenant » reste sans résultat.",
   revient: "Le volet de la chambre ne répond plus, mais « Vérifier maintenant » le retrouve.",
   "sans-plan": "Aucune pièce dessinée : tous les appareils sont « Sans pièce ».",
   "vide-temperatures": "Aucun thermomètre sur le serveur.",
@@ -276,7 +277,7 @@ function seedRules(now, scenario) {
   const run = (rule_id, at, ok, detail) => ({ rule_id, name: rules.find((r) => r.id === rule_id).name, at, ok, detail });
   const runs = [
     run("2", now - 3 * 86400, true, "Plafonnier : allumer ; attente 600 s ; Plafonnier : éteindre"),
-    run("1", now - 86400, false, "Volet : fermer ; échec : Volet : ouvrir à 20 % : injoignable"),
+    run("1", now - 86400, false, "Volet : fermer ; échec : Volet : ouvrir à 20 %: appareil non connecté pour l'instant"),
     run("2", now - 7200, true, "Plafonnier : allumer ; attente 600 s ; arrêtée : la règle a été modifiée pendant l'attente"),
   ];
   return { rules, runs };
@@ -306,7 +307,7 @@ function seedState(scenario, nowMs = Date.now()) {
   let devices = seedDevices(now);
   let plan = seedPlan();
   let cameras = seedCameras(now);
-  if (scenario === "alerte" || scenario === "revient") {
+  if (["alerte", "revient", "verification-lente"].includes(scenario)) {
     const v = devices.find((d) => d.device.node_id === "8");
     v.status = { state: "unreachable", code: "device_unreachable", detail: null, retry_in_s: 30 };
     v.last_seen = parisClock(nowMs, 0, 18, 2);
@@ -942,14 +943,15 @@ export function start({ port = 0, scenario = "normal", quiet = true, web = WEB }
       return sendJson(res, 202, accepted);
     }
     if (method === "POST" && (m = /^\/api\/devices\/(\d+)\/retry$/.exec(pathname))) {
-      // « Vérifier maintenant » : le serveur accepte et essaie, comme le vrai (« connecting »). L'appareil ne revient pas,
-      // sauf le volet 8 du scénario « revient ».
+      // « Vérifier maintenant » : le serveur accepte et essaie. Comme le vrai, il n'annonce pas l'essai (« connecting ») d'un
+      // appareil déjà muet (hub/mod.rs, `aggregate`) : seul le résultat arrive. L'appareil ne revient pas, sauf le volet 8
+      // du scénario « revient » ; « verification-lente » : l'essai dure, aucun résultat n'arrive.
       const d = dev(m[1]);
       if (!d) return apiError(res, 404, "not_found", "Appareil inconnu.");
       const before = d.status;
       const tell = (status) => { d.status = status; broadcast({ type: "status", node_id: m[1], status }); };
-      later(300, () => tell({ state: "connecting" }));
-      later(1500, () => tell(S.scenario === "revient" ? { state: "online" } : before));
+      if (before.state !== "unreachable") later(300, () => tell({ state: "connecting" }));
+      if (S.scenario !== "verification-lente") later(1500, () => tell(S.scenario === "revient" ? { state: "online" } : before));
       return sendJson(res, 202);
     }
     if (method === "GET" && (m = /^\/api\/devices\/(\d+)\/history$/.exec(pathname))) {
@@ -988,6 +990,13 @@ export function start({ port = 0, scenario = "normal", quiet = true, web = WEB }
     if (pathname === "/" || pathname === "/app") { res.writeHead(302, { Location: `/app/${url.search}` }); return res.end(); }
     if (pathname === "/__mock/scenarios") return sendJson(res, 200, { scenario: S.scenario, scenarios: SCENARIOS });
     if (pathname === "/__mock/etat") return sendJson(res, 200, { scenario: S.scenario, seq: S.seq, devices: S.devices.length, mode: S.mode, clients: wsClients.size });
+    // Une règle coupée depuis l'app de bureau : `rules_changed` arrive à toutes les apps ouvertes.
+    const cut = /^\/__mock\/regle\/(\d+)\/couper$/.exec(pathname);
+    if (cut && req.method === "POST") {
+      S.rules.rules = S.rules.rules.map((r) => (r.id === cut[1] ? { ...r, enabled: false } : r));
+      broadcast({ type: "rules_changed", rules: { version: 1, rules: S.rules.rules } });
+      return sendJson(res, 204);
+    }
     if ((req.method === "GET") && (pathname.startsWith("/__mock/scenario/"))) {
       const name = decodeURIComponent(pathname.slice("/__mock/scenario/".length));
       if (!(name in SCENARIOS)) return sendJson(res, 404, { error: { code: "not_found", detail: `Scénario inconnu : ${name}` } });

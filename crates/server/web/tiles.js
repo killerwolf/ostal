@@ -386,21 +386,22 @@ export const unreachableSince = (d, now = Date.now()) => sinceWhen(d.last_seen, 
 
 /**
  * « Vérifier maintenant » : où en est la vérification demandée. `check` : { phase, at } ou null ; `state` : l'état que
- * le serveur vient d'annoncer. L'essai commence à « connecting » ; le « unreachable » d'avant est celui d'un essai
- * plus ancien et ne compte pas.
+ * le serveur vient d'annoncer. « asked » : demandée ; « trying » : le serveur a dit oui, et le premier « unreachable » qui
+ * suit est le résultat. Le serveur n'annonce jamais le début d'un essai pour un appareil déjà muet (hub/mod.rs,
+ * `a_retry_does_not_hide_an_outage`) : « connecting » n'apprend rien. « slow » : pas de résultat à temps.
  */
 export function nextCheck(check, state, now = Date.now()) {
   if (!check || check.phase === "failed" || check.phase === "back") return check;
   if (state === "online") return { phase: "back", at: now };
-  if (state === "connecting") return { ...check, phase: "trying" };
-  return check.phase === "trying" || check.phase === "slow" ? { phase: "failed", at: now } : check;
+  if (state !== "unreachable" || check.phase === "asked") return check;
+  return { phase: "failed", at: now };
 }
 
 /** Ce que la fiche dit de la vérification ; `null` tant qu'elle court (le bouton dit « Vérification… »). */
 export function checkVerdict(check) {
   if (check?.phase === "failed") return `Vérifié à ${clockText(check.at)} : ne répond toujours pas.`;
   if (check?.phase === "back") return `Vérifié à ${clockText(check.at)} : répond de nouveau.`;
-  if (check?.phase === "slow") return "Toujours pas de réponse. Le Mac continue d'essayer.";
+  if (check?.phase === "slow") return `À ${clockText(check.at)}, toujours pas de réponse. Le Mac continue d'essayer.`;
   return null;
 }
 export const checkRunning = (check) => check?.phase === "asked" || check?.phase === "trying";

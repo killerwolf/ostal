@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { classLabel, classesText, descriptionText, niveauLabel, visibleLevel, whenText } from "./events.js";
+import { classLabel, classesText, descriptionText, niveauLabel, shortWhen, visibleLevel, whenText } from "./events.js";
 
 test("les classes en clair, la plus sûre d'abord", () => {
   assert.equal(classLabel("vehicule"), "Véhicule");
@@ -17,6 +17,9 @@ test("l'heure dit aujourd'hui, hier, ou la date", () => {
   assert.match(whenText(at(18, 14, 5), now), /^aujourd'hui 14:05$/);
   assert.match(whenText(at(17, 9, 12), now), /^hier 09:12$/);
   assert.match(whenText(at(3, 22, 40), now), /^3 nov\.? 22:40$/);
+  // Dans une rangée étroite, l'heure seule veut dire aujourd'hui ; les autres jours sont dits.
+  assert.deepEqual([shortWhen(at(18, 14, 5), now), shortWhen(at(17, 9, 12), now)], ["14:05", "hier 09:12"]);
+  assert.match(shortWhen(at(3, 22, 40), now), /^3 nov\.? 22:40$/);
 });
 
 test("le niveau de menace et la description en clair", () => {

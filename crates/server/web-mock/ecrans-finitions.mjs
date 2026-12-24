@@ -42,16 +42,21 @@ export default [
   ...partout("Plan-longs", { scenario: "noms-longs", etapes: [...charge, { clic: '#vue-seg [data-vue="plan"]' }, { pause: 900 }, pasDeDebord] }),
   // Le niveau d'alerte d'un événement est toujours lisible en entier, même avec un long nom et « en cours ».
   ...partout("Evenements", { scenario: "noms-longs", etapes: [...evenements,
-    { verifier: entiers(".ev-level"), message: "le niveau est montré en entier" },
+    { verifier: entiers(".ev-level, .ev-when, .ev-now"), message: "le niveau, l'heure et « en cours » sont montrés en entier" },
+    { verifier: "[...document.querySelectorAll('.ev-when')].every((n) => /\\d\\d:\\d\\d/.test(n.textContent))", message: "chaque rangée dit son heure" },
     { verifier: "(() => { const t = document.getElementById('title'); return Math.round(t.getBoundingClientRect().left + parseFloat(getComputedStyle(t).paddingLeft)) === 16; })()", message: "le titre est à 16 px du bord" }, pasDeDebord] }, [PETIT, ANCIEN, IPHONE, BUREAU]),
   // L'en-tête de pièce : un capteur muet se lit, le nom de la pièce n'est jamais coupé.
   ...partout("Piece", { scenario: "noms-longs", etapes: [...charge,
     { verifier: entiers(".room-name, .sensor-text"), message: "le nom de la pièce et ce que disent les capteurs sont entiers" },
-    { verifier: "[...document.querySelectorAll('.sensor-text')].filter((n) => n.textContent === 'Ne répond plus').length === 2", message: "les deux capteurs muets sont dits" }, marge, pasDeDebord] }),
+    { verifier: "[...document.querySelectorAll('.sensor-text')].filter((n) => n.textContent === 'Ne répond plus').length === 2", message: "les deux capteurs muets sont dits" },
+    { verifier: `[...document.querySelectorAll(".room-name")].every((n) => { const r = document.createRange(); r.selectNodeContents(n); return n.closest(".room").getBoundingClientRect().right - r.getBoundingClientRect().right >= 16; })`, message: "le nom de la pièce s'arrête à 16 px du bord" }, marge, pasDeDebord] }),
   // La feuille du mode dit ce que fait chacun des quatre modes avant de le choisir.
   ...partout("Mode", { scenario: "noms-longs", etapes: [...charge, { clic: "#mode-chip" }, { attendre: { texte: "Vacances" } }, { pause: 400 },
     { verifier: "document.querySelectorAll('.mode-list .mode-effect').length === 8", message: "deux lignes sous chaque mode" }, pasDeDebord] }),
   ...partout("Automatismes", { scenario: "noms-longs", etapes: [...charge, ...reglages, { clic: { texte: "Automatismes" } }, { attendre: { texte: "Entrée éclairée" } }, { pause: 300 },
+    { verifier: `["#sheet-back", "#sheet-close"].every((s) => document.querySelector(s).getBoundingClientRect().height >= 44)`, message: "« Retour » et « OK » font 44 px" },
+    { verifier: "!/non connecté|cluster|statut|HTTP/.test(document.getElementById('sheet-body').textContent)", message: "aucun texte technique" },
+    { verifier: "document.getElementById('sheet-body').textContent.includes(\"aucune caméra n'est en surveillance\")", message: "la caméra qui ne peut pas déclencher est dite" },
     { verifier: "!document.getElementById('sheet-body').textContent.includes('secret-jamais-montre')", message: "l'adresse web n'est pas montrée" },
     { verifier: "document.querySelectorAll('#sheet-body .list button, #sheet-body .list input').length === 0", message: "lecture seule" }, pasDeDebord] }),
   // « Vérifier maintenant » : la cause reste, puis le résultat est dit ; le bouton est à 16 px des bords.
@@ -60,6 +65,9 @@ export default [
     { clic: ".sheet-primary" }, { pause: 700 },
     { verifier: "!!document.querySelector('.sheet-cause') && document.querySelector('.sheet-primary').textContent === 'Vérification…'", message: "la cause reste pendant la vérification" },
     { pause: 1500 }, { verifier: "/^Vérifié à .* ne répond toujours pas/.test(document.querySelector('.sheet-verdict')?.textContent ?? '')", message: "le résultat est dit" }, pasDeDebord] }),
+  // Aucun résultat : après 30 s, la fiche le dit et le bouton revient.
+  { nom: "Fiche-lente", taille: IPHONE, scenario: "verification-lente", etapes: [...charge, { clic: "#alert-slot button" }, { attendre: { texte: "Vérifier maintenant" } }, { clic: ".sheet-primary" }, { pause: 31000 },
+    { verifier: "/^À .* toujours pas de réponse/.test(document.querySelector('.sheet-verdict')?.textContent ?? '') && document.querySelector('.sheet-primary').textContent === 'Vérifier maintenant'", message: "un verdict sans résultat du serveur" }] },
   { nom: "Fiche-revient", taille: IPHONE, scenario: "revient", etapes: [...charge, { clic: "#alert-slot button" }, { attendre: { texte: "Vérifier maintenant" } }, { clic: ".sheet-primary" }, { pause: 2300 },
     { verifier: "document.getElementById('sheet-body').textContent.includes('répond de nouveau')", message: "le retour est dit" }] },
   // Un volet sans position : deux boutons, jamais « ▲ ▼ ».
@@ -95,6 +103,9 @@ export default [
   { nom: "Focus-notifications", taille: IPHONE, etapes: [...charge, ...reglages, { clic: { texte: "Notifications" } }, { attendre: { texte: "Notifications de la maison" } }, { pause: 300 },
     { js: `(window.__sw = [...document.querySelectorAll("#sheet-body input")].at(-1), window.__sw.focus(), window.__sw.click())` }, { pause: 300 }, { clic: "#confirm-ok" }, { pause: 900 },
     { verifier: `!window.__sw.isConnected && document.activeElement?.closest("label")?.textContent.includes("Notifications de la maison")`, message: "le focus revient sur l'interrupteur" }] },
+  // Une règle coupée ailleurs : « n actifs » suit, Réglages ouvert.
+  { nom: "Reglages-actifs", taille: IPHONE, etapes: [...charge, ...reglages, { js: "window.__avant = document.getElementById('sheet-body').textContent" }, { js: "fetch('/__mock/regle/1/couper', { method: 'POST' })" }, { pause: 500 },
+    { verifier: "window.__avant.includes('4 actifs') && document.getElementById('sheet-body').textContent.includes('3 actifs')", message: "le compte suit" }] },
   // Le titre d'une page et le bandeau de connexion sont à 16 px, comme le reste.
   { nom: "Session-expiree", taille: IPHONE, scenario: "connexion", etapes: [{ attendre: "#login-form" }, { js: "document.querySelector('#login .notice').hidden = false" }, { pause: 200 },
     { verifier: "(() => { const r = document.querySelector('#login .notice').getBoundingClientRect(); return Math.round(r.left) === 16 && Math.round(innerWidth - r.right) === 16; })()", message: "le bandeau est à 16 px des bords" }] },

@@ -99,7 +99,7 @@ Pas d'URL par onglet aujourd'hui (§ 0) : à l'implémentation, un `#hash` par o
   l'image (En direct · Surveillance · Arrêtée), un seul flux vivant lu à la fois quand deux sont visibles ;
   icône Événements dans la rangée de titre. Caméra en grand : plein écran paysage possible, « ‹ Caméras ».
   Événements : liste de rangées de 72 pt (miniature 64 × 36, « Personne · Garage » sur deux lignes au plus, puis la gravité en icône et en mot,
-  **toujours entière et avant la date** : « Suspect · aujourd'hui 14:05 » ; si la place manque, c'est la date qui se coupe), 20 chargés puis « Afficher plus » ; la rangée ouvre une feuille (capture, clip, « Supprimer
+  **toujours entière et avant la date** : « Suspect · 14:05 » ; l'heure seule veut dire aujourd'hui, sinon « hier 09:12 » ou « 3 nov. 22:40 » ; rien ne se coupe, la suite passe à la ligne), 20 chargés puis « Afficher plus » ; la rangée ouvre une feuille (capture, clip, « Supprimer
   l'événement » avec confirmation).
 - **Retiré** : « Éteinte en mode Présent » → « Arrêtée » (décision 2) ; 11 messages centraux de `cameras.js` ramenés
   à 4 (« Connexion… », « Reconnexion… », « Ne répond plus », « Arrêtée ») ; « flux » (R5) ; la note « Détection

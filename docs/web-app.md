@@ -101,8 +101,10 @@ Caméras, Événements et Plan (lot 3).
     « Pour toute la maison » : l'interrupteur « Notifications de la maison » (il coupe tout, pour tous les appareils ;
     le couper demande une confirmation, « Couper pour tous ») ; puis les appareils abonnés (« Retirer l'accès »).
   - **Automatismes** (`rules.js`, **lecture seule**) : une rangée par règle, avec sa phrase (« Quand… : … »), Actif ou
-    Inactif, sa dernière exécution (réussie, échouée ou arrêtée en route, avec la cause), « À vérifier » (un appareil ne
-    répond plus ou n'existe plus) et « En ce moment » (la condition qui n'est pas remplie). Tout vient de l'état complet
+    Inactif, sa dernière exécution (réussie, échouée ou arrêtée en route, avec la cause en une phrase, jamais le
+    texte technique du serveur), « À vérifier » (un appareil ou la caméra ne répond plus ou n'existe plus, un déclencheur
+    et une condition qui se contredisent) et « En ce moment » (la condition qui n'est pas remplie, sauf si le déclencheur
+    la remplit lui-même ; la caméra arrêtée ou pas en surveillance dans le mode actuel). Tout vient de l'état complet
     (`rules`, `rule_runs`) et des événements `rules_changed` et `rule_run`. Limites : le serveur ne garde que les 200
     dernières exécutions depuis son démarrage et ne note pas les départs empêchés par une condition ; une plage horaire
     n'est pas vérifiée (l'heure est celle du Mac). L'adresse d'un appel web n'est jamais montrée. Pas de pause ici : la
@@ -177,7 +179,7 @@ Ce qui suit décrit l'app avant la refonte iPhone ; les points que le lot 1 remp
 - **Vocabulaire** : « Ne répond plus » dans les tuiles et les fiches (jamais « injoignable », « hors ligne » ni « en ligne »), et dans la phrase d'état, jumelle de `protocol::status`, un seul nom : « Ostal ».
 - Une page refaite garde la place de la personne : focus, sélection de texte et défilement (`keepPlace`, `app.js`).
   La page Visages attend la fin du formulaire de contact avant de se refaire quand une caméra voit quelqu'un.
-- Si un fichier de l'app manque au chargement, un message et un lien « Réessayer » apparaissent après 8 s
+- Si un fichier de l'app manque au chargement, « Le chargement est long… » et un lien « Réessayer » apparaissent après 8 s
   (`#boot`, dans `index.html` et `app.css`, sans script) ; `app.js` l'enlève une fois lancé.
 - Les couleurs viennent toutes de `var(--color-…)` ; aucun `style=`, aucune URL externe dans `index.html`.
 
@@ -237,7 +239,8 @@ pas de framework, pas de nouvelle dépendance Rust.
     (min et max, dans la couleur du capteur sur Températures) et « Voir toutes les températures » ; appareil muet :
     « Ne répond plus », « depuis 18:02 », « depuis hier 18:02 » ou « depuis le 3 nov. 18:02 » (d'après `last_seen`), la cause probable (le Mac, en cas de panne d'ensemble) et « Vérifier maintenant »
     (`POST /api/devices/{id}/retry` ; la cause reste pendant l'essai, puis la fiche dit « Vérifié à 18:40 : ne répond
-    toujours pas » ; `nextCheck` suit les états reçus, et au bout d'une minute « Le Mac continue d'essayer »). Un volet
+    toujours pas » ; `nextCheck` suit les états reçus, et sans résultat au bout de 30 s, « À 18:40, toujours pas de
+    réponse. Le Mac continue d'essayer. »). Un volet
     qui n'a jamais dit sa position : « Position inconnue », et deux boutons dans sa rangée. « Informations techniques » : repliées, sous le contenu.
   - Garde-fous : retour visuel immédiat (la tuile montre l'effet attendu et un contour pendant
     l'envoi), pas de double envoi (un nouveau tap est ignoré tant que la commande n'est pas

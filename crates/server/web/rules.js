@@ -5,7 +5,7 @@
 // Ce que le serveur ne dit pas, on ne l'invente pas : il ne note que les exécutions, depuis son démarrage (pas les fois
 // où une condition a empêché la règle de partir). La page montre donc ce qui bloque EN CE MOMENT, jamais « à cause de ».
 // L'adresse d'un appel web n'est jamais montrée : elle contient souvent une clé.
-import { modeLabel } from "./mode.js";
+import { cameraBehavior, modeLabel } from "./mode.js";
 import { whenText } from "./events.js";
 
 const METRICS = { Temperature: "temperature", Humidity: "humidity", Power: "power", Energy: "energy", Battery: "battery", Position: "position" };
@@ -100,23 +100,54 @@ export function ruleSentence(rule, names) {
   return `${when} : ${what.length ? what.join(", ") : "ne rien faire"}.`;
 }
 
+// Les causes connues d'un échec, en une phrase. Le détail du serveur est écrit pour le journal (« pas de cluster On/Off »,
+// un code de statut, un message de curl) : il n'est jamais montré tel quel. `who` : l'appareil visé.
+const CAUSES = [
+  [/non connecté|injoignable/, (who) => `${who} ne répond plus`],
+  [/pas de réponse à la commande/, (who) => `${who} n'a pas répondu`],
+  [/refusée par l'appareil/, (who) => `${who} a refusé l'ordre`],
+  [/appareil inconnu|n'est plus dans l'extension/, () => "un de ses appareils n'existe plus"],
+  [/ne se commande pas|n'est pas un volet/, (who) => `${who} ne peut pas faire cela`],
+  [/Somfy refuse l'identifiant/, () => "Somfy refuse l'identifiant ou le mot de passe"],
+  [/extension Somfy est éteinte/, () => "l'extension Somfy est éteinte ou sans mot de passe"],
+  [/Somfy ne répond pas|réponse inattendue de Somfy|pas de réponse de l'extension/, () => "Somfy n'a pas répondu"],
+  [/ordres en attente|en attente|ordre abandonné/, (who) => `l'ordre à ${who} n'est pas parti`],
+  [/action inconnue/, () => "le serveur ne connaît pas une de ses actions"],
+];
+const STOPS = [
+  [/supprimée/, "l'automatisme a été supprimé pendant l'attente"],
+  [/désactivée/, "l'automatisme a été coupé pendant l'attente"],
+  [/modifiée/, "l'automatisme a été modifié pendant l'attente"],
+  [/changé de mode/, "la maison a changé de mode"],
+];
+
+/** « Volet : ouvrir à 20 %: appareil non connecté… » → « Volet » ne répond plus. */
+function failureText(text) {
+  if (text.startsWith("webhook")) {
+    const code = /HTTP (\d{3})/.exec(text)?.[1];
+    if (code) return `l'adresse web a refusé (code ${code})`;
+    return text.includes("adresse invalide") ? "l'adresse web n'est pas valable" : "l'adresse web n'a pas répondu";
+  }
+  const m = /^(.+?) : (?:allumer|éteindre|inverser|ouvrir à \d+ %|ouvrir|fermer|arrêter)(?: ?: (.*))?$/.exec(text);
+  // Un appareil sans nom connu du serveur est écrit par son numéro : il n'est pas montré.
+  const who = m && !/^[0-9A-F]{16}$/.test(m[1]) ? quoted(m[1]) : "un appareil";
+  const cause = m ? m[2] ?? "" : text; // jamais cherchée dans le nom de l'appareil
+  const known = CAUSES.find(([re]) => re.test(cause));
+  if (known) return known[1](who);
+  return m ? `l'ordre à ${who} a échoué` : "une action a échoué";
+}
+
 /** Le compte rendu d'une exécution : `outcome` « ok », « stopped » (arrêté après une attente : le serveur le note
  *  « réussi », la suite n'a pourtant pas eu lieu) ou « failed », et la raison en mots simples (`""` si tout a réussi). */
 export function runOutcome(run) {
-  const parts = String(run.detail ?? "").split(" ; ");
-  const bad = [];
+  const bad = new Set();
   let stopped = false;
-  for (const p of parts) {
-    if (p.startsWith("échec : webhook")) {
-      const code = /HTTP (\d{3})/.exec(p)?.[1];
-      bad.push(code ? `l'adresse web a refusé (code ${code})` : "l'adresse web n'a pas répondu");
-    } else if (p.startsWith("échec : ")) bad.push(p.slice(8));
-    else if (p.startsWith("refusé : ")) bad.push(p.slice(9));
-    else if (p.startsWith("arrêtée : ")) { stopped = true; bad.push(p.slice(10)); }
+  for (const p of String(run.detail ?? "").split(" ; ")) {
+    if (p.startsWith("échec : ")) bad.add(failureText(p.slice(8)));
+    else if (p.startsWith("refusé : ")) bad.add("un automatisme déclenché par un visage n'a pas le droit de faire cela");
+    else if (p.startsWith("arrêtée : ")) { stopped = true; bad.add(STOPS.find(([re]) => re.test(p))?.[1] ?? "la suite n'était plus voulue"); }
   }
-  const outcome = !run.ok ? "failed" : stopped ? "stopped" : "ok";
-  const why = bad.join(" ; ").replace(/\bla règle a été (\S+?)e\b/g, "l'automatisme a été $1").replace(/\binjoignables?\b/g, "ne répond plus");
-  return { outcome, why };
+  return { outcome: !run.ok ? "failed" : stopped ? "stopped" : "ok", why: [...bad].join(", ") };
 }
 
 /** La dernière exécution connue d'une règle (`runs` : les plus récentes en dernier) ; `null` : aucune. */
@@ -134,6 +165,41 @@ function conditionFalse(c, { devices, mode }) {
   return null;
 }
 
+/** Ce que le déclencheur dit d'une condition au moment où la règle part (le serveur regarde les conditions après le
+ *  changement) : `true` toujours remplie, `false` jamais, `null` il ne la fixe pas, « later » elle porte sur la mesure même
+ *  qui déclenche : sa valeur de maintenant n'apprend rien. */
+function settledByTrigger(t, c) {
+  if (t.type === "Mode" && c.type === "Mode") return (c.is ?? []).includes(t.to);
+  if (t.type !== c.type || t.node_id !== c.node_id) return null;
+  if (t.type === "Contact") return t.open === c.open;
+  if (t.type === "Switch") return t.on === c.on;
+  if (t.type !== "Threshold" || t.measure !== c.measure) return null;
+  if (t.above === c.above && (t.above ? c.value <= t.value : c.value >= t.value)) return true;
+  if (t.above !== c.above && (t.above ? c.value <= t.value : c.value >= t.value)) return false;
+  return "later";
+}
+
+/** Une caméra ne déclenche rien si elle est muette, arrêtée, ou seulement en direct : le serveur n'analyse que les caméras
+ *  en Surveillance dans le mode actuel (hub/cameras.rs, `cameras_to_watch`). Un ancien serveur sans `modes` : on se tait. */
+function cameraBlockers(t, cameras, mode, broken, waiting) {
+  const inMode = waiting.size && [...waiting].some((w) => w.startsWith("la maison est en mode")) ? "dans ce mode" : `en mode ${modeLabel(mode)}`;
+  const muted = (c) => c.status?.state === "unreachable";
+  const doing = (c) => (c.modes ? cameraBehavior(c, mode) : "surveillance");
+  if (t.camera_id == null) {
+    const watching = cameras.filter((c) => doing(c) === "surveillance");
+    if (!cameras.length) broken.add("il n'y a aucune caméra");
+    else if (!watching.length) waiting.add(`aucune caméra n'est en surveillance ${inMode}`);
+    else if (watching.every(muted)) broken.add(watching.length > 1 ? "les caméras en surveillance ne répondent plus" : `${quoted(watching[0].name)} ne répond plus`);
+    return;
+  }
+  const cam = cameras.find((c) => c.id === t.camera_id);
+  if (!cam) { broken.add("sa caméra n'existe plus"); return; }
+  const does = doing(cam);
+  if (does === "eteinte") waiting.add(`${quoted(cam.name)} est arrêtée ${inMode}`);
+  else if (does === "diffusion") waiting.add(`${quoted(cam.name)} n'est pas en surveillance ${inMode}`);
+  if (does !== "eteinte" && muted(cam)) broken.add(`${quoted(cam.name)} ne répond plus`);
+}
+
 /** Ce qui empêche la règle de tourner en ce moment, seulement ce qui se prouve d'après l'état reçu. `broken` : quelque
  *  chose est à réparer (appareil muet ou disparu) ; `waiting` : tout va bien, une condition n'est pas remplie. */
 export function blockers(rule, { devices, cameras = [], mode }) {
@@ -144,19 +210,22 @@ export function blockers(rule, { devices, cameras = [], mode }) {
   const t = rule.trigger ?? {};
   if (!TRIGGERS.includes(t.type)) broken.add("déclencheur inconnu");
   if (t.type === "Time" && (t.days ?? []).length && t.days.every((d) => d === false)) broken.add("aucun jour choisi");
-  if (t.type === "Detection" && t.camera_id != null && !cameras.some((c) => c.id === t.camera_id)) broken.add("sa caméra n'existe plus");
   const check = (id) => {
     if (id == null) return;
     const d = devices.get(id);
     if (!d) broken.add("un de ses appareils n'existe plus");
     else if (d.status?.state === "unreachable") broken.add(`${quoted(d.info.name)} ne répond plus`);
   };
-  if (t.type !== "Unreachable" || !devices.has(t.node_id)) check(t.node_id);
-  for (const c of rule.conditions ?? []) check(c.node_id);
+  const awaited = t.type === "Unreachable" && devices.has(t.node_id) ? t.node_id : null; // son silence est ce que la règle attend
+  if (awaited === null) check(t.node_id);
+  for (const c of rule.conditions ?? []) if (awaited === null || c.node_id !== awaited) check(c.node_id);
   for (const a of rule.actions ?? []) check(a.node_id);
   for (const c of rule.conditions ?? []) {
-    if (conditionFalse(c, { devices, mode })) waiting.add(c.type === "Mode" ? `la maison est en mode ${modeLabel(mode)}` : `condition non remplie (${conditionText(c, names)})`);
+    const settled = settledByTrigger(t, c);
+    if (settled === false) broken.add(`son déclencheur et sa condition se contredisent (${conditionText(c, names)})`);
+    else if (settled === null && conditionFalse(c, { devices, mode })) waiting.add(c.type === "Mode" ? `la maison est en mode ${modeLabel(mode)}` : `condition non remplie (${conditionText(c, names)})`);
   }
+  if (t.type === "Detection") cameraBlockers(t, cameras, mode, broken, waiting);
   return { broken: [...broken], waiting: [...waiting] };
 }
 

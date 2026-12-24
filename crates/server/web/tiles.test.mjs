@@ -381,7 +381,8 @@ const home = (...list) => new Map(list);
   // « Vérifier maintenant » : la cause reste pendant l'essai, puis le résultat est dit.
   const asked = { phase: "asked", at };
   assert.equal(nextCheck(asked, "unreachable").phase, "asked", "le résultat d'un essai plus ancien ne compte pas");
-  const trying = nextCheck(asked, "connecting");
+  assert.equal(nextCheck(asked, "connecting").phase, "asked", "le serveur n'annonce pas l'essai d'un appareil muet : rien à en attendre");
+  const trying = { ...asked, phase: "trying" }; // le serveur a dit oui
   const during = sheetModel(d, { check: trying });
   assert.deepEqual([during.cause !== null, during.button, during.verdict], [true, { label: "Vérification…", busy: true }, null]);
   const failed = nextCheck(trying, "unreachable", new Date(2026, 10, 28, 19, 5).getTime());
@@ -389,6 +390,7 @@ const home = (...list) => new Map(list);
   assert.deepEqual([after.button, after.verdict], [{ label: "Vérifier maintenant", busy: false }, "Vérifié à 19:05 : ne répond toujours pas."]);
   assert.match(checkVerdict(nextCheck(trying, "online")), /répond de nouveau/);
   assert.equal(nextCheck({ phase: "slow", at }, "unreachable").phase, "failed", "un résultat tardif compte encore");
+  assert.equal(checkVerdict({ phase: "slow", at: new Date(2026, 10, 28, 19, 5).getTime() }), "À 19:05, toujours pas de réponse. Le Mac continue d'essayer.");
   assert.equal(nextCheck(null, "online"), null);
   assert.equal(m.cause, "Le volet n'envoie plus rien : il est peut-être éteint ou trop loin du Mac.");
   assert.equal(m.button.label, "Vérifier maintenant");

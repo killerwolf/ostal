@@ -19,7 +19,7 @@ import { mountTemps } from "./temps.js";
 import { mountPlan } from "./plan.js";
 import { arrange, floorTitle, isPlanHash, loadVue, mergeOrder, moveInFloor, movedText, orderToSave, saveVue } from "./affichage.js";
 import { VIDEO_UNSUPPORTED, cameraAlert, cameraFoot, cameraTrouble, createPlayer, createSnapshot, thumbState, webCodecsSupported } from "./cameras.js";
-import { classesText, createThumbCache, deleteEvent, descriptionText, loadEvents, niveauLabel, playClip, visibleLevel, whenText } from "./events.js";
+import { classesText, createThumbCache, deleteEvent, descriptionText, loadEvents, niveauLabel, playClip, shortWhen, visibleLevel, whenText } from "./events.js";
 import { CAMERA_WORDS_NOTE, DEFAULT_MODE, LOST_MODE_NOTE, MODES, cameraOff, effect, isMode, modeChangeNotice, modeLabel, offText, whenToUse } from "./mode.js";
 import * as push from "./push.js";
 import { countValue, lastSeenShort, sortConnections, viaShort } from "./connections.js";
@@ -87,6 +87,7 @@ function applySnapshot(s) {
   orders.settleAll();
   staleDetections();
   temps?.reloadIfFailed();
+  refreshSettingsRoot();
   scheduleRender(true);
 }
 
@@ -123,7 +124,7 @@ function applyEvent(e) {
     }
     case "cover_motion": if (d(e.node_id)) d(e.node_id).cover_motion = e.motion; break;
     case "plan_changed": state.plan = e.plan; scheduleRender(true); return;
-    case "rules_changed": state.rules = e.rules?.rules ?? []; scheduleRender(false); return;
+    case "rules_changed": state.rules = e.rules?.rules ?? []; refreshSettingsRoot(); scheduleRender(false); return;
     case "rule_run": state.ruleRuns = [...state.ruleRuns, e].slice(-RULE_RUNS_KEPT); scheduleRender(false); return;
     case "cameras_changed": state.cameras = e.cameras; scheduleRender(true); return;
     case "mode_changed": {
@@ -1767,8 +1768,8 @@ function showCamPage(page) {
 $("#events-open").addEventListener("click", () => showCamPage("events"));
 $("#back-link").addEventListener("click", () => showCamPage("list"));
 
-/** « Personne · Garage », puis « Suspect · aujourd'hui 14:05 · en cours ». Le niveau (seulement s'il est suspect ou
- *  critique) vient d'abord, avec son icône et son mot : quand la place manque, c'est la date qui se coupe, jamais lui. */
+/** « Personne · Garage », puis « Suspect · 14:05 · en cours ». Le niveau (seulement s'il est suspect ou critique) vient
+ *  d'abord, avec son icône et son mot. Ni lui ni l'heure ne se coupent : si la place manque, la suite passe à la ligne. */
 function eventRow(ev) {
   const li = document.createElement("li");
   const b = make("button", "ev");
@@ -1791,10 +1792,11 @@ function eventRow(ev) {
   const meta = make("span", "ev-meta");
   if (level) {
     const mark = make("span", `ev-level niv-${ev.niveau}`);
-    mark.append(icon(ev.niveau === 1 ? "alert" : "errorX"), level[0].toUpperCase() + level.slice(1));
-    meta.append(mark, make("span", "ev-sep", "·"));
+    mark.append(icon(ev.niveau === 1 ? "alert" : "errorX"), level[0].toUpperCase() + level.slice(1), make("span", "ev-sep", "·"));
+    meta.append(mark);
   }
-  meta.appendChild(make("span", "ev-when", when));
+  meta.appendChild(make("span", "ev-when", `${shortWhen(ev.start)}${ev.in_progress ? " ·" : ""}`));
+  if (ev.in_progress) meta.appendChild(make("span", "ev-now", "en cours"));
   text.append(make("strong", "", title), meta);
   b.append(thumb, text, icon("chevron", "ico chev"));
   b.addEventListener("click", () => openEvent(ev));
@@ -2265,7 +2267,7 @@ function sparkSlot(dev) {
 // puis la fiche dit ce qu'il a donné. Oubliées quand la fiche se ferme.
 const checks = new Map();
 /** Au-delà, on ne laisse plus « Vérification… » sans fin : le Mac, lui, continue d'essayer. */
-const CHECK_LIMIT_MS = 60_000;
+const CHECK_LIMIT_MS = 30_000;
 
 function noteCheck(id, status) {
   if (checks.has(id)) checks.set(id, nextCheck(checks.get(id), status));
@@ -2284,6 +2286,7 @@ async function recheck(dev) {
   }, CHECK_LIMIT_MS);
   try {
     await api.request("POST", `/api/devices/${dev.id}/retry`);
+    if (checks.get(dev.id) === mine) checks.set(dev.id, { ...mine, phase: "trying" }); // le prochain état annoncé est le résultat
   } catch (error) {
     checks.delete(dev.id);
     if (error.code !== "unauthorized") toast(reasonOf(error, "Vérification non lancée."), { error: true });
