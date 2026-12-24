@@ -452,12 +452,14 @@ export function createOrders({ post, matches, changed, tell }) {
       if (mine !== epoch) return;
       takeEarly(o);
       hide(o);
+      if (error?.status === 0 && o.settled && !blind(o)) return;
       if (error?.status !== 401) say(left && error?.status === 0 ? "unconfirmed" : "refused", o, error?.detail);
       return;
     }
     if (mine !== epoch) return;
     o.acked = true;
     settle(id);
+    if (o.settled) hide(o);
     const ended = takeEarly(o, answer?.command);
     if (typeof answer?.command !== "string") {
       // Un serveur plus ancien ne dit pas la fin d'un ordre : l'effet attendu n'est montré qu'un moment.
@@ -477,9 +479,9 @@ export function createOrders({ post, matches, changed, tell }) {
   /** La maison a changé : l'effet attendu est-il là ? (La fin de l'ordre reste attendue.) */
   function settle(id) {
     const o = shown.get(id);
-    if (!o?.acked || !matches(id, o)) return;
-    o.settled = true;
-    hide(o);
+    if (!o || !matches(id, o)) return;
+    o.settled = true; // vu même avant le « 202 », qui peut se perdre
+    if (o.acked) hide(o);
   }
 
   return {

@@ -212,6 +212,34 @@ test("l'état attendu est déjà arrivé : la réponse perdue ne dit rien", asyn
   assert.deepEqual(h.told, []);
 });
 
+test("le « 202 » se perd mais l'état attendu est là : rien à dire", async () => {
+  for (const order of [["on-off", "On", { on: true }], ["cover", "Open", { motion: "opening" }]]) {
+    let lose;
+    const h = house(() => new Promise((_, reject) => { lose = () => reject(Object.assign(new Error("x"), { status: 0 })); }));
+    h.orders.send("1", ...order);
+    h.on = true;
+    h.motion = "opening";
+    h.orders.settle("1");
+    h.motion = "stopped"; // le volet est déjà arrivé
+    lose();
+    await flush();
+    assert.deepEqual(h.told, []);
+    assert.equal(h.orders.of("1"), null);
+  }
+});
+
+test("le volet a bougé puis s'est arrêté avant le « 202 » : la tuile n'attend plus", async () => {
+  let accept;
+  const h = house(() => new Promise((resolve) => { accept = resolve; }));
+  h.orders.send("1", "cover", "Open", { motion: "opening" });
+  h.motion = "opening";
+  h.orders.settle("1");
+  h.motion = "stopped";
+  accept({ accepted: true, command: "5" });
+  await flush();
+  assert.equal(h.orders.of("1"), null);
+});
+
 test("la fin de l'ordre d'une autre personne ne sert jamais à un ordre suivant, même au même numéro", async () => {
   const accept = [];
   const h = house(() => new Promise((resolve) => { accept.push(resolve); }));
