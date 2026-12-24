@@ -49,6 +49,8 @@ pub enum Action {
     UserCreated,
     UserDisabled,
     UserEnabled,
+    /// Un compte devient administrateur ou membre (détail : `admin` ou `member`).
+    RoleChanged,
     ModeChanged,
     /// Commande d'un équipement (prise, volet…).
     DeviceCommand,
@@ -808,6 +810,8 @@ pub fn describe(entry: &Entry) -> (Tone, String) {
         Action::UserCreated => format!("Compte de {target} créé"),
         Action::UserDisabled => format!("Compte de {target} désactivé"),
         Action::UserEnabled => format!("Compte de {target} réactivé"),
+        Action::RoleChanged if detail == "admin" => format!("{target} devient administrateur"),
+        Action::RoleChanged => format!("{target} devient membre"),
         Action::ModeChanged => {
             let mode = mode_label(entry.target.as_deref());
             match entry.source {
@@ -928,6 +932,7 @@ pub fn describe(entry: &Entry) -> (Tone, String) {
             let why = match detail {
                 "scope" => "droit manquant",
                 "rights" => "droit retiré au compte",
+                "agent_rights" => "réservé aux administrateurs",
                 "control_rights" => "droit de commander retiré au compte",
                 "mode_rights" => "droit de changer le mode retiré au compte",
                 "device" => "appareil non permis à cet agent",

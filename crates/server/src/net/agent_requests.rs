@@ -27,6 +27,7 @@ use super::AppState;
 use crate::audit::{Action, Entry};
 use crate::confirmations::{self, DecideError};
 use crate::events::now_unix;
+use crate::rights::Capability;
 use crate::security::sessions::SessionInfo;
 
 pub fn router() -> Router<AppState> {
@@ -95,7 +96,12 @@ async fn decide(
         return Err(unknown());
     }
     let live = |agent_id: &str| state.auth.agents.live_agent(agent_id).is_some();
-    let can = |capability| state.hub.rights().can(&session.user_id, capability);
+    // Autoriser son agent demande d'avoir encore le droit d'en avoir un.
+    let rights = state.hub.rights();
+    let can = |capability| {
+        rights.can(&session.user_id, Capability::UseAgents)
+            && rights.can(&session.user_id, capability)
+    };
     let decided = state
         .auth
         .confirmations

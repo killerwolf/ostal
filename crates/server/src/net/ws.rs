@@ -2,6 +2,7 @@
 //! Le client n'écrit rien (ses commandes passent par l'API HTTPS) ; un client trop lent est
 //! resynchronisé avec l'état complet, ou déconnecté s'il ne suit toujours pas.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -92,6 +93,22 @@ fn text(json: &str) -> Message {
     Message::text(json.to_string())
 }
 
+/// Un message du hub, tel que cette personne peut le voir : les adresses de webhook des règles sont
+/// cachées à un membre. Le droit est relu à chaque message qui en porte.
+fn seen_by<'a>(state: &AppState, user_id: &str, json: &'a str) -> Cow<'a, str> {
+    if !json.contains("\"Webhook\"") || state.hub.rights().sees_webhooks(user_id) {
+        return Cow::Borrowed(json);
+    }
+    match serde_json::from_str::<serde_json::Value>(json) {
+        Ok(mut value) => {
+            crate::rights::hide_webhooks(&mut value);
+            Cow::Owned(value.to_string())
+        }
+        // Illisible : rien n'en sort.
+        Err(_) => Cow::Borrowed(ALIVE),
+    }
+}
+
 async fn close(socket: &mut WebSocket, code: u16, reason: &'static str, timeout: Duration) {
     let frame = CloseFrame {
         code,
@@ -120,7 +137,7 @@ async fn client_loop(
     }
     let subscription = state.hub.subscribe();
     let mut rx = subscription.rx;
-    if !send(&mut socket, text(&subscription.snapshot), timeout).await {
+    if !send(&mut socket, text(&seen_by(&state, &session.user_id, &subscription.snapshot)), timeout).await {
         return;
     }
 
@@ -133,7 +150,7 @@ async fn client_loop(
         tokio::select! {
             message = rx.recv() => match message {
                 Ok(json) => {
-                    if !send(&mut socket, text(&json), timeout).await {
+                    if !send(&mut socket, text(&seen_by(&state, &session.user_id, &json)), timeout).await {
                         return;
                     }
                 }
@@ -151,7 +168,7 @@ async fn client_loop(
                     // Les messages perdus ne se rattrapent pas : on repart de l'état complet.
                     let fresh = state.hub.subscribe();
                     rx = fresh.rx;
-                    if !send(&mut socket, text(&fresh.snapshot), timeout).await {
+                    if !send(&mut socket, text(&seen_by(&state, &session.user_id, &fresh.snapshot)), timeout).await {
                         return;
                     }
                 }

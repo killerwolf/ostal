@@ -173,7 +173,7 @@ async fn assign_group(
     Path(id): Path<String>,
     ApiJson(request): ApiJson<FaceAssignRequest>,
 ) -> Result<Response, ApiErr> {
-    require(&state, &session.user_id, Capability::ControlDevices)?;
+    require(&state, &session.user_id, Capability::ManageFaces)?;
     let group = checked_id(&id)?;
     let person = request.person.ok_or_else(|| bad("compte manquant"))?;
     active_account(&state, &person)?;
@@ -194,7 +194,7 @@ async fn merge_groups(
     Path(id): Path<String>,
     ApiJson(request): ApiJson<FaceMergeRequest>,
 ) -> Result<Response, ApiErr> {
-    require(&state, &session.user_id, Capability::ControlDevices)?;
+    require(&state, &session.user_id, Capability::ManageFaces)?;
     let (a, b) = (checked_id(&id)?, checked_id(&request.b)?);
     let hub = state.hub.clone();
     blocking(move || {
@@ -213,7 +213,7 @@ async fn ignore_group(
     Path(id): Path<String>,
     ApiJson(request): ApiJson<FaceIgnoreRequest>,
 ) -> Result<Response, ApiErr> {
-    require(&state, &session.user_id, Capability::ControlDevices)?;
+    require(&state, &session.user_id, Capability::ManageFaces)?;
     let group = checked_id(&id)?;
     let hub = state.hub.clone();
     blocking(move || {
@@ -232,7 +232,7 @@ async fn assign_signature(
     Path(signature): Path<String>,
     ApiJson(request): ApiJson<FaceAssignRequest>,
 ) -> Result<Response, ApiErr> {
-    require(&state, &session.user_id, Capability::ControlDevices)?;
+    require(&state, &session.user_id, Capability::ManageFaces)?;
     let signature = checked_id(&signature)?;
     if let Some(person) = &request.person {
         active_account(&state, person)?;
@@ -255,7 +255,7 @@ async fn assign_event_face(
     Path((id, slot)): Path<(String, usize)>,
     ApiJson(request): ApiJson<FaceAssignRequest>,
 ) -> Result<Response, ApiErr> {
-    require(&state, &session.user_id, Capability::ControlDevices)?;
+    require(&state, &session.user_id, Capability::ManageFaces)?;
     if !wire::is_event_id(&id) {
         return Err(bad("identifiant d'événement invalide").into());
     }
@@ -319,7 +319,7 @@ async fn forget_account(
     Extension(session): Extension<SessionInfo>,
     Path(id): Path<String>,
 ) -> Result<Response, ApiErr> {
-    require(&state, &session.user_id, Capability::ControlDevices)?;
+    require(&state, &session.user_id, Capability::ManageFaces)?;
     if !valid_account(&id) || is_contact_id(&id) {
         return Err(bad("compte invalide").into());
     }
@@ -344,7 +344,7 @@ async fn add_contact(
     Extension(session): Extension<SessionInfo>,
     ApiJson(request): ApiJson<FaceContactRequest>,
 ) -> Result<(StatusCode, Json<FaceContactView>), ApiErr> {
-    require(&state, &session.user_id, Capability::ControlDevices)?;
+    require(&state, &session.user_id, Capability::ManageFaces)?;
     if !request.agreed {
         return Err(bad("l'accord de la personne est requis").into());
     }
@@ -377,7 +377,7 @@ async fn update_contact(
     Path(id): Path<String>,
     ApiJson(request): ApiJson<FaceContactUpdate>,
 ) -> Result<Json<FaceContactView>, ApiErr> {
-    require(&state, &session.user_id, Capability::ControlDevices)?;
+    require(&state, &session.user_id, Capability::ManageFaces)?;
     let id = checked_contact(&id)?;
     let (hub, st) = (state.hub.clone(), state.clone());
     let view = blocking(move || {
@@ -404,7 +404,7 @@ async fn forget_contact(
     Extension(session): Extension<SessionInfo>,
     Path(id): Path<String>,
 ) -> Result<Response, ApiErr> {
-    require(&state, &session.user_id, Capability::ControlDevices)?;
+    require(&state, &session.user_id, Capability::ManageFaces)?;
     let id = checked_contact(&id)?;
     let hub = state.hub.clone();
     blocking(move || {

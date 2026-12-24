@@ -391,7 +391,7 @@ impl Hub {
             wifi,
             extensions,
             audit: Arc::new(audit),
-            rights: crate::rights::Rights::new(),
+            rights: crate::rights::Rights::of_accounts(server_dir.as_deref().ok()),
             shortcut_downloads: Default::default(),
             tx,
             commands: Mutex::new(Some(config.commands)),
@@ -420,7 +420,7 @@ impl Hub {
         }
     }
 
-    /// Les droits des comptes (V1 : tout le monde peut tout faire).
+    /// Les droits des comptes, administrateur ou membre.
     pub fn rights(&self) -> &crate::rights::Rights {
         &self.rights
     }

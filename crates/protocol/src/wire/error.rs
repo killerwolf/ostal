@@ -9,9 +9,8 @@ use serde::{Deserialize, Serialize};
 pub enum ErrorCode {
     /// Jeton absent, invalide, expiré ou révoqué.
     Unauthorized,
-    /// La personne est connue, mais son compte n'a pas le droit de faire cela. Jamais envoyé en V1
-    /// (tout le monde peut tout faire) : le code existe pour que les droits par compte arrivent
-    /// sans changer le protocole.
+    /// La personne est connue, mais son compte n'a pas le droit de faire cela
+    /// (réservé aux administrateurs), ou cela ne se fait que sur le Mac.
     Forbidden,
     /// Identifiant ou mot de passe incorrect.
     InvalidCredentials,
