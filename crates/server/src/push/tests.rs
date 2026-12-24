@@ -2237,6 +2237,7 @@ fn an_outage_nobody_was_told_about_is_announced_again() {
             tick();
             push.advance(minutes(30));
         }
+        tick();
         // Le refus compte comme un envoi pour le faux service.
         let before = fake.count();
         let expected = match case {
@@ -2247,6 +2248,10 @@ fn an_outage_nobody_was_told_about_is_announced_again() {
         assert_eq!(before, expected, "{case} {camera_down}");
         fake.cut(&[]);
         wants(true);
+        if case == "decochee" {
+            tick();
+            assert_eq!(fake.count(), 1, "dès que la catégorie est cochée");
+        }
         for _ in 0..48 {
             push.advance(minutes(30));
             tick();
