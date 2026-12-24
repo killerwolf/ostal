@@ -265,8 +265,11 @@ pas de framework, pas de nouvelle dépendance Rust.
 - **Caméras** (lot 3) : une **vignette 16:9 pleine largeur par caméra** (flux `sub`) décodée avec WebCodecs
   (`VideoDecoder`, H.264 AVCC) et dessinée dans un canvas. Au **pied** : le nom et l'état en un mot, **En direct**
   (vert), **Surveillance**, **Arrêtée** (gris) ou **Ne répond plus** (orange, avec un trait orange de 2 px autour
-  de la vignette) ; rien au centre, sauf « Connexion… » ou « Reconnexion… » le temps qu'il faut. Une caméra qui
-  ne répond plus ajoute une ligne d'alerte « Garage ne répond plus · Voir › » sous le titre ; une vidéo que ce
+  de la vignette) ; rien au centre, sauf « Connexion… » ou « Reconnexion… » le temps qu'il faut, et le pied dit
+  alors la même chose (« En direct » seulement une fois la première image à l'écran). Une caméra qui
+  ne répond plus ajoute une ligne d'alerte « Garage ne répond plus · Voir › » sous le titre ; « Voir › » ou un toucher
+  sur la vignette ouvre sa fiche (`cameraTrouble` : depuis quand si le serveur le sait, la cause d'après `problem`,
+  « Le Mac la revérifie tout seul »). Pas de « Vérifier maintenant » : aucune route ne le permet. Une vidéo que ce
   navigateur ne sait pas lire, une seule ligne « Vidéo non prise en charge · iOS 17 requis » (les vignettes ne la
   répètent pas). L'icône **Événements** est dans la rangée de titre. **Un toucher sur la vignette (un vrai
   bouton, nommé « Garage, En direct : ouvrir en grand ») la passe en plein écran** : l'API Fullscreen sur la

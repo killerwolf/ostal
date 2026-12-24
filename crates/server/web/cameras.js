@@ -6,6 +6,7 @@
 // pas, définitif).
 import { ApiError, checkSession, hasToken, openSocket, requestBlob } from "./api.js";
 import { cameraBehavior, cameraOff } from "./mode.js";
+import { sinceWhen } from "./tiles.js";
 
 export const webCodecsSupported = () => typeof VideoDecoder === "function" && typeof EncodedVideoChunk === "function";
 
@@ -21,6 +22,7 @@ export function createPlayer(cameraId, kind, canvas, onState) {
   let needKey = true;
   let fatal = false; // codec non pris en charge, ou décodage impossible : inutile de réessayer
   let configToken = 0;
+  let shown = false; // une image de cette liaison est à l'écran : avant, « en direct » serait faux
 
   const ctx = canvas.getContext("2d");
   const closeDecoder = () => {
@@ -62,7 +64,11 @@ export function createPlayer(cameraId, kind, canvas, onState) {
       if (mine !== configToken || stopped) return;
       if (!support.supported) { fail("Ce navigateur ne décode pas ce flux vidéo.", "unsupported"); return; }
       decoder = new VideoDecoder({
-        output: (frame) => { ctx.drawImage(frame, 0, 0, canvas.width, canvas.height); frame.close(); },
+        output: (frame) => {
+          ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
+          frame.close();
+          if (!shown && !stopped) { shown = true; onState({ kind: "live", text: "" }); }
+        },
         error: () => { fail("Erreur de décodage de la vidéo.", "unsupported"); },
       });
       decoder.configure(config);
@@ -93,6 +99,7 @@ export function createPlayer(cameraId, kind, canvas, onState) {
 
   const open = () => {
     if (stopped || fatal || !hasToken()) return;
+    shown = false;
     onState({ kind: "connecting", text: "Connexion…" });
     let received = false;
     const current = openSocket(`/api/cameras/${cameraId}/stream?kind=${kind}`);
@@ -103,9 +110,10 @@ export function createPlayer(cameraId, kind, canvas, onState) {
         let status;
         try { status = JSON.parse(message.data); } catch { return; }
         const state = status.state;
-        if (state === "live") onState({ kind: "live", text: "" });
-        else if (state === "connecting") onState({ kind: "connecting", text: "Connexion…" });
-        else if (state === "retrying") onState({ kind: "retry", text: "Flux interrompu, reprise…" });
+        // « live » : le serveur a le flux, l'image n'est pas encore décodée ; c'est la première image qui le dira (`output`).
+        if (state === "live") { if (shown) onState({ kind: "live", text: "" }); }
+        else if (state === "connecting") { shown = false; onState({ kind: "connecting", text: "Connexion…" }); }
+        else if (state === "retrying") { shown = false; onState({ kind: "retry", text: "Flux interrompu, reprise…" }); }
         else if (state === "unsupported") fail(`Codec ${String(status.codec ?? "").toUpperCase()} non pris en charge`, "unsupported");
         return;
       }
@@ -205,14 +213,36 @@ export function thumbState(st) {
 }
 
 /** Le pied d'une vignette : l'état en un mot et sa teinte (« ok », « warn », « muted »). `problem` : le
- *  lecteur a échoué ; `still` : une image fixe tient lieu de direct. */
-export function cameraFoot(cam, mode, { problem = false, still = false } = {}) {
+ *  lecteur a échoué ; `still` : une image fixe tient lieu de direct ; `waiting` : « Connexion… » ou « Reconnexion… »,
+ *  tant qu'aucune image n'est arrivée (« En direct » au pied d'un cadre vide serait faux). */
+export function cameraFoot(cam, mode, { problem = false, still = false, waiting = "" } = {}) {
   if (cameraOff(cam, mode)) return { text: "Arrêtée", tone: "muted" };
   const state = cam?.status?.state;
   if (state === "unreachable" || problem) return { text: "Ne répond plus", tone: "warn" };
   if (state !== "online") return { text: "Connexion…", tone: "muted" };
+  if (waiting) return { text: waiting, tone: "muted" };
   if (still) return { text: "Image fixe", tone: "muted" };
   return cameraBehavior(cam, mode) === "surveillance" ? { text: "Surveillance", tone: "ok" } : { text: "En direct", tone: "ok" };
+}
+
+const CAMERA_CAUSES = {
+  unreachable: "Elle n'envoie plus rien : elle est peut-être débranchée ou hors du réseau de la maison.",
+  unauthorized: "Elle refuse l'identifiant ou le mot de passe enregistré : corrigez-le dans Ostal Server, sur le Mac.",
+  not_found: "Elle répond, mais pas à l'adresse enregistrée : corrigez-la dans Ostal Server, sur le Mac.",
+  protocol: "Elle répond, mais pas comme une caméra : vérifiez son adresse dans Ostal Server, sur le Mac.",
+};
+
+/** La fiche d'une caméra muette : { title, since, cause, note }. `since` (« depuis hier 18:02 ») vaut `null` quand le
+ *  serveur ne sait pas depuis quand : c'est le début de la panne, pas le dernier contact, on ne le dit donc pas comme tel.
+ *  Pas de « Vérifier maintenant » : aucune route ne le permet, le serveur la revérifie seul (`MONITOR_EVERY`, 60 s). */
+export function cameraTrouble(cam, now = Date.now()) {
+  const st = cam.status ?? {};
+  return {
+    title: cam.name,
+    since: sinceWhen(st.since, now),
+    cause: CAMERA_CAUSES[st.problem] ?? "Le Mac n'arrive pas à s'y connecter.",
+    note: "Le Mac la revérifie tout seul, toutes les minutes environ.",
+  };
 }
 
 /** La ligne d'alerte de l'onglet Caméras : « Garage ne répond plus » ou « 2 caméras ne répondent plus »

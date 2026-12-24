@@ -662,10 +662,10 @@ button.ev:active { background-color: var(--color-state-hover); }
 /* La bande d'en-tête (44 pt) en aplat « surface » ; une lampe allumée : l'aplat « allumée » (surface + 16 % de lueur), sans bord. */
 .room-head { min-height: var(--h-band); display: flex; flex-wrap: wrap; align-items: center; padding: 0; background: var(--color-surface); }
 .room.lit .room-head { background: color-mix(in srgb, var(--color-lueur) calc(var(--tile-on-tint-alpha) * 100%), var(--color-surface)); }
-.room-name { flex: 1 0 auto; max-width: 100%; min-height: var(--h-band); margin: 0; margin-right: 8px; padding: 4px 16px; display: flex; align-items: center; overflow-wrap: anywhere; font-size: var(--fs-body); line-height: var(--lh-body); font-weight: var(--font-weight-strong); }
-.room-sensors { min-width: 0; display: flex; flex-wrap: wrap; align-items: stretch; justify-content: flex-end; margin-left: auto; }
+.room-name { flex: 1 0 auto; max-width: 100%; min-height: var(--h-band); margin: 0; margin-right: 8px; padding: 4px 0 4px 16px; display: flex; align-items: center; overflow-wrap: anywhere; font-size: var(--fs-body); line-height: var(--lh-body); font-weight: var(--font-weight-strong); }
+.room-sensors { min-width: 0; display: flex; flex-wrap: wrap; align-items: stretch; justify-content: flex-end; margin-left: auto; padding-left: 16px; }
 /* Chaque lecture est nue (icône + texte) et un lien de 44 pt de haut ; le bloc de température est collé au bord droit, sur toute la bande. */
-a.sensor { flex: 0 1 auto; min-width: var(--h-ctl); max-width: calc(100% - 32px); min-height: var(--h-band); margin-right: 16px; display: inline-flex; align-items: center; gap: 4px; color: var(--color-text); text-decoration: none; font-size: var(--fs-sub); line-height: var(--lh-sub); }
+a.sensor { flex: 0 1 auto; min-width: var(--h-ctl); max-width: calc(100% - 16px); min-height: var(--h-band); margin-right: 16px; display: inline-flex; align-items: center; gap: 4px; color: var(--color-text); text-decoration: none; font-size: var(--fs-sub); line-height: var(--lh-sub); }
 a.sensor .ico { flex: none; width: calc(16px + (1rem - 17px) * 2 / 3); height: calc(16px + (1rem - 17px) * 2 / 3); color: var(--color-text-secondary); }
 /* Le nom d'un capteur se coupe (…) ; ce qu'il dit (« Ne répond plus », « Ouverte », « 46 % ») jamais. */
 .sensor-who { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -749,6 +749,7 @@ input:disabled { cursor: default; }
 input:focus-visible + .sw-track { outline: 2px solid var(--color-accent-text); outline-offset: 2px; }
 /* Le bouton du volet : cible de 60 × 44 (8 + 36 × 36 visibles + 16). */
 .cover-btn { flex: none; width: calc(var(--h-face) + 24px); height: var(--h-row); margin: 0; padding: 0 16px 0 8px; border: 0; border-radius: 0; background: transparent; display: flex; align-items: center; justify-content: center; color: var(--color-text); }
+.cover-btn.also { padding-right: 0; width: calc(var(--h-face) + 8px); }
 .cover-face { width: var(--h-face); height: var(--h-face); display: flex; align-items: center; justify-content: center; border-radius: 8px; background: var(--color-surface-alt); border: var(--web-line) solid var(--color-line); }
 .cover-face .ico { width: 20px; height: 20px; }
 .cover-btn:disabled { opacity: 0.45; cursor: default; color: var(--color-text); }
@@ -771,7 +772,8 @@ input:focus-visible + .sw-track { outline: 2px solid var(--color-accent-text); o
 .sheet-pill .ico { width: 16px; height: 16px; }
 #sheet-body .sheet-sub { margin: 0; padding: 0 16px; font-size: var(--fs-sub); line-height: var(--lh-sub); color: var(--color-text-secondary); }
 #sheet-body .sheet-cause { margin: 0; padding: 0 16px 16px; font-size: var(--fs-body); line-height: var(--lh-body); }
-#sheet-body .sheet-primary { margin: 0; }
+#sheet-body .sheet-verdict { padding: 0 16px 16px; font-size: var(--fs-sub); line-height: var(--lh-sub); color: var(--color-text-secondary); }
+button.primary[aria-disabled="true"] { opacity: 0.45; cursor: default; }
 #sheet-body .sheet-note { margin: 0; padding: 8px 16px; background: var(--color-bg); font-size: var(--fs-foot); line-height: var(--lh-foot); color: var(--color-text-secondary); }
 .sheet-band { flex: none; height: 8px; background: var(--color-bg); }
 /* Les boutons d'un volet : trois cases égales pleine largeur, séparées par un trait vertical. */
@@ -925,8 +927,8 @@ button.secondary { border: var(--web-line) solid var(--color-line); }
   .room-head { display: grid; grid-template-columns: minmax(0, 1fr) fit-content(65%); align-items: stretch; }
   /* Les capteurs prennent au plus 65 % de la bande : au-delà, leurs noms se coupent (…) ou ils passent l'un sous
      l'autre. La note d'étage cède (…) ; le nom de la pièce passe au pire à la ligne, jamais caché ni coupé. */
-  .room-name { min-width: 0; margin-right: 0; overflow-wrap: break-word; }
-  .room-sensors { margin-left: 0; }
+  .room-name { min-width: 0; margin-right: 0; padding-right: 8px; overflow-wrap: break-word; }
+  .room-sensors { margin-left: 0; padding-left: 0; }
   .room-floor { flex: 1 1 0; contain: inline-size; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin-left: 8px; font-size: var(--fs-foot); line-height: var(--lh-foot); font-weight: var(--font-weight-normal); color: var(--color-text-secondary); }
   /* La fiche d'un appareil : panneau de 360 px à droite, sous les onglets, non modal ; le reste se resserre à côté. */
   #sheet.panel {

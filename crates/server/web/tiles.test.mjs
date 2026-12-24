@@ -2,7 +2,7 @@
 // La phrase d'état : jumelle de protocol::status (crates/protocol/src/status.rs), mêmes cas, mêmes
 // textes, mot pour mot. L'unité de compte est la catégorie, jamais l'appareil.
 import assert from "node:assert/strict";
-import { ROOMS_KEY, applyRoomOrder, differsFromPlan, loadRoomOrder, moveItem, orderGroups, positionText, saveRoomOrder, ASSUMED_NOTE, NOT_RESPONDING, NETWORK_CAUSE, alertLine, bridgeRows, cutConfirmation, kindOf, needsCutConfirmation, roomModel, sheetModel, sparkline, wholeOutage, droppedTogether, allReachable, clockText, headline, isAssumedCover, isExtensionDevice, roomOf, tileOf, unreachableSince, statusSummary, summarize, unreachablePhrase } from "./tiles.js";
+import { ROOMS_KEY, applyRoomOrder, differsFromPlan, loadRoomOrder, moveItem, orderGroups, positionText, saveRoomOrder, ASSUMED_NOTE, NOT_RESPONDING, NETWORK_CAUSE, alertLine, bridgeRows, cutConfirmation, kindOf, needsCutConfirmation, roomModel, sheetModel, sparkline, wholeOutage, droppedTogether, allReachable, clockText, headline, isAssumedCover, isExtensionDevice, roomOf, tileOf, unreachableSince, checkVerdict, nextCheck, statusSummary, summarize, unreachablePhrase } from "./tiles.js";
 
 const names = (...list) => list;
 const devices = (...p) => ({ kind: "devices", names: p });
@@ -143,7 +143,7 @@ assert.equal(clockText(new Date(2026, 10, 22, 18, 42).getTime()), "18:42");
 // « depuis HH:MM » : d'après last_seen (secondes) ; rien quand le serveur ne sait pas.
 {
   const at = new Date(2026, 10, 22, 18, 2).getTime() / 1000;
-  assert.equal(unreachableSince({ last_seen: at }), "depuis 18:02");
+  assert.equal(unreachableSince({ last_seen: at }, (at + 600) * 1000), "depuis 18:02");
   assert.equal(unreachableSince({ last_seen: null }), null);
   assert.equal(unreachableSince({}), null);
 }
@@ -372,9 +372,24 @@ const home = (...list) => new Map(list);
 {
   const at = Math.floor(new Date(2026, 10, 28, 18, 2).getTime() / 1000);
   const d = shutter("1", "Volet", 100, { state: "unreachable", last_seen: at })[1];
-  const m = sheetModel(d, { room: "Chambre" });
+  const m = sheetModel(d, { room: "Chambre", now: (at + 60) * 1000 });
   assert.deepEqual([m.head.text, m.head.warn, m.head.icon], ["Ne répond plus", true, "alert"]);
   assert.equal(m.sub, "Chambre · depuis 18:02");
+  // Pas aujourd'hui : le jour est écrit (« depuis 18:02 » trois jours après trompait).
+  assert.equal(unreachableSince(d, (at + 86400) * 1000), "depuis hier 18:02");
+  assert.equal(unreachableSince(d, (at + 3 * 86400) * 1000), "depuis le 28 nov. 18:02");
+  // « Vérifier maintenant » : la cause reste pendant l'essai, puis le résultat est dit.
+  const asked = { phase: "asked", at };
+  assert.equal(nextCheck(asked, "unreachable").phase, "asked", "le résultat d'un essai plus ancien ne compte pas");
+  const trying = nextCheck(asked, "connecting");
+  const during = sheetModel(d, { check: trying });
+  assert.deepEqual([during.cause !== null, during.button, during.verdict], [true, { label: "Vérification…", busy: true }, null]);
+  const failed = nextCheck(trying, "unreachable", new Date(2026, 10, 28, 19, 5).getTime());
+  const after = sheetModel(d, { check: failed });
+  assert.deepEqual([after.button, after.verdict], [{ label: "Vérifier maintenant", busy: false }, "Vérifié à 19:05 : ne répond toujours pas."]);
+  assert.match(checkVerdict(nextCheck(trying, "online")), /répond de nouveau/);
+  assert.equal(nextCheck({ phase: "slow", at }, "unreachable").phase, "failed", "un résultat tardif compte encore");
+  assert.equal(nextCheck(null, "online"), null);
   assert.equal(m.cause, "Le volet n'envoie plus rien : il est peut-être éteint ou trop loin du Mac.");
   assert.equal(m.button.label, "Vérifier maintenant");
   assert.equal(m.buttons, null);
@@ -470,3 +485,16 @@ const home = (...list) => new Map(list);
 }
 
 console.log("tiles.test.mjs : ok");
+
+// Un volet qui n'a jamais dit où il est : pas de « ▲ ▼ », deux boutons, et la fiche dit « Position inconnue ».
+{
+  const blind = mk("1", "Volet", { cover: true }, {})[1];
+  const row = roomModel(["1"], new Map([["1", blind]])).rows[0];
+  assert.deepEqual([row.value, row.control.action, row.control.also.action], ["", "cover-close", "cover-open"]);
+  assert.match(row.label, /position inconnue/);
+  assert.equal(sheetModel(blind).head.text, "Position\u00a0inconnue");
+  const moving = roomModel(["1"], new Map([["1", blind]]), { expectOf: () => ({ motion: "closing" }) }).rows[0];
+  assert.deepEqual([moving.value, moving.control.action, moving.control.also], ["Se ferme", "cover-stop", undefined]);
+  const known = roomModel(["2"], new Map([shutter("2", "Volet", 0)])).rows[0];
+  assert.deepEqual([known.control.action, known.control.also], ["cover-open", undefined], "une position connue : un seul bouton, comme avant");
+}

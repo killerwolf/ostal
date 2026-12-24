@@ -24,6 +24,7 @@ const WEB = path.join(ROOT, "crates/server/web");
 export const SCENARIOS = {
   normal: "Les données des maquettes : tout va bien.",
   alerte: "Le volet de la chambre ne répond plus.",
+  revient: "Le volet de la chambre ne répond plus, mais « Vérifier maintenant » le retrouve.",
   "sans-plan": "Aucune pièce dessinée : tous les appareils sont « Sans pièce ».",
   "vide-temperatures": "Aucun thermomètre sur le serveur.",
   "historique-vide": "Les thermomètres existent mais l'historique est vide.",
@@ -305,7 +306,7 @@ function seedState(scenario, nowMs = Date.now()) {
   let devices = seedDevices(now);
   let plan = seedPlan();
   let cameras = seedCameras(now);
-  if (scenario === "alerte") {
+  if (scenario === "alerte" || scenario === "revient") {
     const v = devices.find((d) => d.device.node_id === "8");
     v.status = { state: "unreachable", code: "device_unreachable", detail: null, retry_in_s: 30 };
     v.last_seen = parisClock(nowMs, 0, 18, 2);
@@ -371,8 +372,8 @@ function seedState(scenario, nowMs = Date.now()) {
     pushEnabled: true,
     pushSubs: [],
     connections: [
-      { id: INSTALLATION, name: "iPhone", kind: "web", device: "iphone", via: "local", last_seen: parisClock(nowMs, 0, 18, 31), current: true },
-      { id: "mock-installation-0002", name: "iPad", kind: "web", device: "ipad", via: "tailscale", last_seen: parisClock(nowMs, 1, 21, 4), current: false },
+      { id: INSTALLATION, name: "iPhone · Safari", kind: "web", device: "iphone", via: "local", last_seen: parisClock(nowMs, 0, 18, 31), current: true },
+      { id: "mock-installation-0002", name: "iPad · Safari", kind: "web", device: "ipad", via: "tailscale", last_seen: parisClock(nowMs, 1, 21, 4), current: false },
     ],
     tokens: new Set(),
   };
@@ -941,8 +942,15 @@ export function start({ port = 0, scenario = "normal", quiet = true, web = WEB }
       return sendJson(res, 202, accepted);
     }
     if (method === "POST" && (m = /^\/api\/devices\/(\d+)\/retry$/.exec(pathname))) {
-      // « Vérifier maintenant » : le serveur accepte, l'appareil ne revient pas (la fiche reste « Ne répond plus »).
-      return dev(m[1]) ? sendJson(res, 202) : apiError(res, 404, "not_found", "Appareil inconnu.");
+      // « Vérifier maintenant » : le serveur accepte et essaie, comme le vrai (« connecting »). L'appareil ne revient pas,
+      // sauf le volet 8 du scénario « revient ».
+      const d = dev(m[1]);
+      if (!d) return apiError(res, 404, "not_found", "Appareil inconnu.");
+      const before = d.status;
+      const tell = (status) => { d.status = status; broadcast({ type: "status", node_id: m[1], status }); };
+      later(300, () => tell({ state: "connecting" }));
+      later(1500, () => tell(S.scenario === "revient" ? { state: "online" } : before));
+      return sendJson(res, 202);
     }
     if (method === "GET" && (m = /^\/api\/devices\/(\d+)\/history$/.exec(pathname))) {
       if (!dev(m[1])) return apiError(res, 404, "not_found", "Appareil inconnu.");

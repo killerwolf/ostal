@@ -25,18 +25,53 @@ const pasDeDebord = { verifier: "document.documentElement.scrollWidth <= innerWi
 
 const evenements = [...charge, onglet("Caméras"), { pause: 300 }, { clic: "#events-open" }, { attendre: ".ev" }, { pause: 500 }];
 
+const marge = { verifier: "[...document.querySelectorAll('.room-head .sensor-text')].every((n) => n.closest('.room').getBoundingClientRect().right - n.getBoundingClientRect().right >= 16 && n.closest('.sensor').getBoundingClientRect().left - n.closest('.room').getBoundingClientRect().left >= 16)", message: "les capteurs restent à 16 px du bord de la carte" };
+
 export default [
+  ...partout("Maison", { etapes: [...charge, marge, pasDeDebord] }, [PETIT, ANCIEN, IPHONE, BUREAU]),
+  // Le plan avec des noms longs : sur un grand écran, un nom a la place d'être entier.
+  ...partout("Plan-longs", { scenario: "noms-longs", etapes: [...charge, { clic: '#vue-seg [data-vue="plan"]' }, { pause: 900 }, pasDeDebord] }),
   // Le niveau d'alerte d'un événement est toujours lisible en entier, même avec un long nom et « en cours ».
   ...partout("Evenements", { scenario: "noms-longs", etapes: [...evenements,
-    { verifier: entiers(".ev-level"), message: "le niveau est montré en entier" }, pasDeDebord] }, [PETIT, ANCIEN, IPHONE, BUREAU]),
+    { verifier: entiers(".ev-level"), message: "le niveau est montré en entier" },
+    { verifier: "(() => { const t = document.getElementById('title'); return Math.round(t.getBoundingClientRect().left + parseFloat(getComputedStyle(t).paddingLeft)) === 16; })()", message: "le titre est à 16 px du bord" }, pasDeDebord] }, [PETIT, ANCIEN, IPHONE, BUREAU]),
   // L'en-tête de pièce : un capteur muet se lit, le nom de la pièce n'est jamais coupé.
   ...partout("Piece", { scenario: "noms-longs", etapes: [...charge,
     { verifier: entiers(".room-name, .sensor-text"), message: "le nom de la pièce et ce que disent les capteurs sont entiers" },
-    { verifier: "[...document.querySelectorAll('.sensor-text')].filter((n) => n.textContent === 'Ne répond plus').length === 2", message: "les deux capteurs muets sont dits" }, pasDeDebord] }),
+    { verifier: "[...document.querySelectorAll('.sensor-text')].filter((n) => n.textContent === 'Ne répond plus').length === 2", message: "les deux capteurs muets sont dits" }, marge, pasDeDebord] }),
   // La feuille du mode dit ce que fait chacun des quatre modes avant de le choisir.
   ...partout("Mode", { scenario: "noms-longs", etapes: [...charge, { clic: "#mode-chip" }, { attendre: { texte: "Vacances" } }, { pause: 400 },
     { verifier: "document.querySelectorAll('.mode-list .mode-effect').length === 8", message: "deux lignes sous chaque mode" }, pasDeDebord] }),
   ...partout("Automatismes", { scenario: "noms-longs", etapes: [...charge, ...reglages, { clic: { texte: "Automatismes" } }, { attendre: { texte: "Entrée éclairée" } }, { pause: 300 },
     { verifier: "!document.getElementById('sheet-body').textContent.includes('secret-jamais-montre')", message: "l'adresse web n'est pas montrée" },
     { verifier: "document.querySelectorAll('#sheet-body .list button, #sheet-body .list input').length === 0", message: "lecture seule" }, pasDeDebord] }),
+  // « Vérifier maintenant » : la cause reste, puis le résultat est dit ; le bouton est à 16 px des bords.
+  ...partout("Fiche-muette", { scenario: "alerte", etapes: [...charge, { clic: "#alert-slot button" }, { attendre: { texte: "Vérifier maintenant" } }, { pause: 300 },
+    { verifier: `(() => { const b = document.querySelector(".sheet-primary").getBoundingClientRect(), s = document.getElementById("sheet-body").getBoundingClientRect(); return Math.round(b.left - s.left) === 16 && Math.round(s.right - b.right) === 16; })()`, message: "le bouton est à 16 px des bords" },
+    { clic: ".sheet-primary" }, { pause: 700 },
+    { verifier: "!!document.querySelector('.sheet-cause') && document.querySelector('.sheet-primary').textContent === 'Vérification…'", message: "la cause reste pendant la vérification" },
+    { pause: 1500 }, { verifier: "/^Vérifié à .* ne répond toujours pas/.test(document.querySelector('.sheet-verdict')?.textContent ?? '')", message: "le résultat est dit" }, pasDeDebord] }),
+  { nom: "Fiche-revient", taille: IPHONE, scenario: "revient", etapes: [...charge, { clic: "#alert-slot button" }, { attendre: { texte: "Vérifier maintenant" } }, { clic: ".sheet-primary" }, { pause: 2300 },
+    { verifier: "document.getElementById('sheet-body').textContent.includes('répond de nouveau')", message: "le retour est dit" }] },
+  // Un volet sans position : deux boutons, jamais « ▲ ▼ ».
+  ...partout("Volet-sans-position", { scenario: "noms-longs", etapes: [...charge,
+    { verifier: "document.querySelectorAll('.cover-btn.also').length === 1 && !document.getElementById('view').textContent.includes('▲ ▼')", message: "ouvrir et fermer, sans fausse valeur" },
+    { js: "document.querySelector('.cover-btn.also').scrollIntoView({ block: 'center' })" }, { pause: 200 }, pasDeDebord] }),
+  { nom: "Volet-sans-position-fiche", taille: ANCIEN, zonesSures: SANS_ZONES, scenario: "noms-longs", etapes: [...charge, { clic: '[data-open="8"]' }, { attendre: { texte: "Informations techniques" } }, { pause: 300 }, pasDeDebord] },
+  // Une caméra muette : sa fiche dit pourquoi et depuis quand.
+  ...partout("Camera-muette", { scenario: "camera-panne", etapes: [...charge, onglet("Caméras"), { pause: 500 }, { clic: "[data-trouble]" }, { attendre: { texte: "revérifie" } }, { pause: 300 }, pasDeDebord] }),
+  // En grand, sans image encore : le pied dit « Connexion… », pas « En direct ».
+  { nom: "Camera-plein-connexion", taille: IPHONE, scenario: "camera-connexion", etapes: [...charge, onglet("Caméras"), { pause: 500 }, { clic: ".cam.ok .cam-open" }, { pause: 700 },
+    { verifier: "document.querySelector('.cam.full .cap-state').textContent === 'Connexion…'", message: "le pied dit Connexion…" }] },
+  ...partout("Compte", { etapes: [...charge, ...reglages, { clic: { texte: "Hamdi" } }, { attendre: { texte: "Connexions ouvertes" } }, { pause: 300 }, pasDeDebord] }, [ANCIEN, BUREAU]),
+  // Le plan : un nom n'est coupé que s'il manque de place.
+  ...partout("Plan-noms", { scenario: "etages", etapes: [...charge, { clic: '#vue-seg [data-vue="plan"]' }, { attendre: { texte: "Chambre 1" } }, { pause: 800 }] }),
+  // 12 mois : « lire un mois » ; Maison : « Électricité, hier » et « Gaz, hier ».
+  ...partout("Energie-mois", { scenario: "gaz", etapes: [...charge, { verifier: "[...document.querySelectorAll('.energy-row .row-text')].map((n) => n.textContent).join() === 'Électricité, hier,Gaz, hier'", message: "chaque rangée nomme son fluide" },
+    { clic: ".energy-row" }, { attendre: { texte: "12 mois" } }, { clic: { texte: "12 mois" } }, { attendre: { texte: "pour lire un mois" } }, { pause: 300 }, pasDeDebord] }, [ANCIEN, BUREAU]),
+  { nom: "Courbe-fiche", taille: IPHONE, etapes: [...charge, { clic: '[data-open="7"]' }, { attendre: { texte: "maintenant" } }, { pause: 500 },
+    { verifier: "!!document.querySelector('.spark.s2')", message: "la couleur du capteur dans Températures" }] },
+  // Le titre d'une page et le bandeau de connexion sont à 16 px, comme le reste.
+  { nom: "Session-expiree", taille: IPHONE, scenario: "connexion", etapes: [{ attendre: "#login-form" }, { js: "document.querySelector('#login .notice').hidden = false" }, { pause: 200 },
+    { verifier: "(() => { const r = document.querySelector('#login .notice').getBoundingClientRect(); return Math.round(r.left) === 16 && Math.round(innerWidth - r.right) === 16; })()", message: "le bandeau est à 16 px des bords" }] },
 ];

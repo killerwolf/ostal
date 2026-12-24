@@ -137,9 +137,11 @@ Dessinée : lampe **219** (245 en v1). Volet, prise, capteur et muette : à reca
 - **Prise** : interrupteur 51 × 31 sur une rangée de 44 pt « Allumée » + puissance ; pas de bouton « Allumer ».
 - **Capteur** (thermomètre, porte) : valeur, humidité, pile, courbe 24 h de 140 pt avec min/max ; « Voir toutes les
   températures » (→ onglet) sur un thermomètre.
-- **Ne répond plus** (`Mob-Fiche-muet`) : « Ne répond plus » (warn) + « depuis 18:02 » au-dessus de tout, **la
+- **Volet qui ne dit pas sa position** : « Position inconnue » dans la fiche ; dans sa rangée, aucune valeur mais deux
+  boutons, ouvrir et fermer (jamais « ▲ ▼ », jamais une position devinée).
+- **Ne répond plus** (`Mob-Fiche-muet`) : « Ne répond plus » (warn) + « depuis 18:02 » (« depuis hier 18:02 », « depuis le 3 nov. 18:02 ») au-dessus de tout, **la
   cause probable** en une phrase (« Le thermomètre n'envoie plus rien : sa pile est peut-être vide ou il est trop loin
-  du Mac »), **l'action** « Vérifier maintenant » (48 pt) ; plus de commandes. Panne d'ensemble : « Le Mac n'est sans
+  du Mac »), **l'action** « Vérifier maintenant » (48 pt ; la cause reste à l'écran pendant l'essai, puis « Vérifié à 18:40 : ne répond toujours pas. ») ; plus de commandes. Panne d'ensemble : « Le Mac n'est sans
   doute plus sur le réseau de la maison : vérifiez son Wi-Fi » (texte de `tiles.js`, repris sans « IPv6 »).
 - **Retiré** : appui long 500 ms (M-05), poignée décorative (M-10), « Liaison : joignable / injoignable » (R3),
   trois touchers pour la dernière communication (M-21), courbe sur les prises.

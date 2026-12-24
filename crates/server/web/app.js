@@ -12,13 +12,13 @@
 import * as api from "./api.js";
 import { ICONS, eventIcon, modeIcon, mountIcons } from "./icons.js";
 import {
-  alertLine, bridgeRows, clockText, cutConfirmation, differsFromPlan, groups, isAssumedCover, isOn, isStale, loadRoomOrder, moveItem,
+  alertLine, bridgeRows, checkRunning, clockText, cutConfirmation, nextCheck, differsFromPlan, groups, isAssumedCover, isOn, isStale, loadRoomOrder, moveItem,
   needsCutConfirmation, roomModel, saveRoomOrder, sheetModel, sparkline, temperature, temperatureText, wholeOutage,
 } from "./tiles.js";
 import { mountTemps } from "./temps.js";
 import { mountPlan } from "./plan.js";
 import { arrange, floorTitle, isPlanHash, loadVue, mergeOrder, moveInFloor, movedText, orderToSave, saveVue } from "./affichage.js";
-import { VIDEO_UNSUPPORTED, cameraAlert, cameraFoot, createPlayer, createSnapshot, thumbState, webCodecsSupported } from "./cameras.js";
+import { VIDEO_UNSUPPORTED, cameraAlert, cameraFoot, cameraTrouble, createPlayer, createSnapshot, thumbState, webCodecsSupported } from "./cameras.js";
 import { classesText, createThumbCache, deleteEvent, descriptionText, loadEvents, niveauLabel, playClip, visibleLevel, whenText } from "./events.js";
 import { CAMERA_WORDS_NOTE, DEFAULT_MODE, LOST_MODE_NOTE, MODES, cameraOff, effect, isMode, modeChangeNotice, modeLabel, offText, whenToUse } from "./mode.js";
 import * as push from "./push.js";
@@ -106,7 +106,8 @@ function applyEvent(e) {
       const dev = d(e.node_id);
       if (!dev) return;
       // Un nouvel essai n'est pas un retour : l'appareil reste « Ne répond plus » jusqu'à « en ligne ».
-      if (e.status.state === "connecting" && dev.status.state === "unreachable") return;
+      noteCheck(e.node_id, e.status.state);
+      if (e.status.state === "connecting" && dev.status.state === "unreachable") { scheduleRender(false); return; }
       dev.status = e.status;
       break;
     }
@@ -736,18 +737,21 @@ function rowElement(r, lost) {
     }));
     wrap.appendChild(sw);
   } else if (c?.type === "cover") {
-    const b = make("button", "cover-btn");
-    b.type = "button";
-    b.disabled = lost;
-    b.dataset.focus = `cover:${r.id}`;
-    b.dataset.action = c.action;
-    b.setAttribute("aria-label", lost ? `${c.label}, commande indisponible` : c.label);
-    const face = make("span", "cover-face");
-    face.setAttribute("aria-hidden", "true");
-    face.appendChild(icon(c.icon));
-    b.appendChild(face);
-    b.addEventListener("click", () => { const dev = state.devices.get(r.id); if (dev) actOn(dev, c.action); });
-    wrap.appendChild(b);
+    // `also` : un second bouton, quand le volet n'a jamais dit où il est (ouvrir et fermer).
+    for (const one of [c.also, c].filter(Boolean)) {
+      const b = make("button", `cover-btn${one === c.also ? " also" : ""}`);
+      b.type = "button";
+      b.disabled = lost;
+      b.dataset.focus = `cover:${r.id}${one === c.also ? ":also" : ""}`;
+      b.dataset.action = one.action;
+      b.setAttribute("aria-label", lost ? `${one.label}, commande indisponible` : one.label);
+      const face = make("span", "cover-face");
+      face.setAttribute("aria-hidden", "true");
+      face.appendChild(icon(one.icon));
+      b.appendChild(face);
+      b.addEventListener("click", () => { const dev = state.devices.get(r.id); if (dev) actOn(dev, one.action); });
+      wrap.appendChild(b);
+    }
   }
   return wrap;
 }
@@ -1581,7 +1585,7 @@ function paintFoot(el, capState, cam, foot, open) {
 }
 
 function syncFoot(c) {
-  paintFoot(c.el, c.state, c.cam, cameraFoot(c.cam, state.mode, { problem: c.problem, still: Boolean(c.snap && !c.player) }), c.open);
+  paintFoot(c.el, c.state, c.cam, cameraFoot(c.cam, state.mode, { problem: c.problem, still: Boolean(c.snap && !c.player), waiting: c.waiting }), c.open);
 }
 
 /** Un état du lecteur : le message du centre (Connexion…, Reconnexion…), le pied, et la ligne d'alerte
@@ -1591,6 +1595,7 @@ function showCamState(c, st) {
   c.msg.textContent = t.center;
   c.msg.hidden = t.center === "";
   c.problem = t.problem;
+  c.waiting = t.center;
   syncFoot(c);
   if (t.unsupported !== c.unsupported) { c.unsupported = t.unsupported; patchAlert(); }
 }
@@ -1599,17 +1604,55 @@ function showCamState(c, st) {
 function idleCam(c) {
   c.msg.hidden = !c.thumb;
   c.msg.textContent = c.thumb ? "Connexion…" : "";
+  c.waiting = c.msg.textContent;
   syncFoot(c);
 }
 
-/** La ligne d'alerte de l'onglet Caméras : une caméra qui ne répond plus (« Voir › » la montre), sinon, une
+/** La fiche d'une caméra qui ne répond plus : depuis quand, la cause, ce que fait le Mac. Refaite à chaque état reçu ;
+ *  elle se ferme quand la caméra répond de nouveau ou change de mode. */
+const camSheet = { id: null };
+
+function openCameraSheet(id) {
+  closeSheet();
+  camSheet.id = id;
+  if (renderCameraSheet()) showSheet("", "");
+}
+
+function renderCameraSheet() {
+  const cam = state.cameras.find((c) => c.id === camSheet.id);
+  if (!cam || cam.status?.state !== "unreachable" || cameraOff(cam, state.mode)) {
+    if (!sheetEl.hidden) { closeSheet(); if (cam?.status?.state === "online") toast(`${cam.name} répond de nouveau.`); }
+    camSheet.id = null;
+    return false;
+  }
+  const t = cameraTrouble(cam);
+  const body = $("#sheet-body");
+  const key = JSON.stringify(t);
+  if (body.dataset.id === "camera" && body._camKey === key) return true;
+  body.dataset.id = "camera";
+  body._camKey = key;
+  $("#sheet-title").textContent = t.title;
+  const group = make("div", "sheet-group");
+  const head = make("div", "sheet-head");
+  head.append(icon("alert", "ico head-icon"), make("p", "sheet-value warn", "Ne répond plus"));
+  group.appendChild(head);
+  if (t.since) group.appendChild(make("p", "sheet-sub", t.since[0].toUpperCase() + t.since.slice(1)));
+  body.replaceChildren(group, make("p", "sheet-cause", t.cause), make("p", "sheet-note", t.note));
+  return true;
+}
+
+/** La ligne d'alerte de l'onglet Caméras : une caméra qui ne répond plus (« Voir › » ouvre sa fiche, ou montre la
+ *  première s'il y en a plusieurs), sinon, une
  *  fois, « Vidéo non prise en charge · iOS 17 requis ». */
 function cameraAlertNow() {
   const down = cameraAlert(state.cameras, state.mode);
   if (down) {
     return {
       ...down,
-      onActivate: () => document.querySelector(".cam.warn")?.scrollIntoView({ block: "center", behavior: reducedMotion() ? "auto" : "smooth" }),
+      onActivate: () => {
+        if (down.ids.length === 1) { openCameraSheet(down.ids[0]); return; }
+        document.querySelector(".cam.warn")?.scrollIntoView({ block: "center", behavior: reducedMotion() ? "auto" : "smooth" });
+      },
     };
   }
   if (state.cameras.length && (!webCodecsSupported() || camCards.some((c) => c.unsupported))) return { count: 0, ids: [], text: VIDEO_UNSUPPORTED, info: true };
@@ -1874,8 +1917,17 @@ function renderCameras() {
     // Seule une caméra qui répond, dans un mode où elle est en service, et que ce navigateur sait lire, s'ouvre.
     const playable = !cameraOff(cam, state.mode) && cam.status?.state === "online" && canPlay;
     if (!playable) {
-      el.setAttribute("role", "group");
-      paintFoot(el, capState, cam, cameraFoot(cam, state.mode), null);
+      const foot = cameraFoot(cam, state.mode);
+      if (foot.tone === "warn") {
+        // Une caméra muette se touche aussi : sa fiche dit pourquoi et depuis quand.
+        const why = make("button", "cam-open");
+        why.type = "button";
+        why.dataset.trouble = cam.id;
+        why.setAttribute("aria-label", `${cam.name}, ${foot.text} : voir pourquoi`);
+        el.appendChild(why);
+      } else el.setAttribute("role", "group");
+      paintFoot(el, capState, cam, foot, null);
+      if (foot.tone === "warn") el.removeAttribute("aria-label");
       continue;
     }
     el.classList.add("ok");
@@ -1888,7 +1940,7 @@ function renderCameras() {
     fs.append(icon("chevronBack"), "Caméras");
     el.append(open, fs);
     const thumb = Boolean(cam.has_sub_stream);
-    const c = { el, cam, canvas, msg, state: capState, open, fs, playable: true, thumb, problem: false, unsupported: false, player: null, snap: null, visible: false };
+    const c = { el, cam, canvas, msg, state: capState, open, fs, playable: true, thumb, problem: false, waiting: "", unsupported: false, player: null, snap: null, visible: false };
     camCards.push(c);
     idleCam(c);
   }
@@ -1953,6 +2005,8 @@ function enterFull(id) {
   card.el.classList.add("full");
   card.msg.hidden = false;
   card.msg.textContent = "Connexion…";
+  card.waiting = "Connexion…";
+  syncFoot(card);
   full.player = createPlayer(card.cam.id, "main", card.canvas, (s) => showCamState(card, s));
   if (pending) pending.catch(() => { if (fullCam === full) useCssFullscreen(full); });
   else useCssFullscreen(full);
@@ -2065,6 +2119,7 @@ function closeSheet() {
   $("#sheet-backdrop").classList.remove("clear");
   $("#app").inert = false;
   delete $("#sheet-body").dataset.id;
+  checks.delete(sheetId);
   sheetId = null;
   pushUi.open = false;
   modeUi.open = false;
@@ -2075,6 +2130,7 @@ function closeSheet() {
   facesUi.form = null;
   questionUi.open = false;
   eventSheet = null;
+  camSheet.id = null;
   extUi.open = false;
   energyUi.open = false;
   affUi.open = false;
@@ -2175,20 +2231,34 @@ function sparkSlot(dev) {
   return slot;
 }
 
+// Les vérifications demandées depuis une fiche (`nextCheck` de tiles.js) : la cause reste à l'écran pendant l'essai,
+// puis la fiche dit ce qu'il a donné. Oubliées quand la fiche se ferme.
+const checks = new Map();
+/** Au-delà, on ne laisse plus « Vérification… » sans fin : le Mac, lui, continue d'essayer. */
+const CHECK_LIMIT_MS = 60_000;
+
+function noteCheck(id, status) {
+  if (checks.has(id)) checks.set(id, nextCheck(checks.get(id), status));
+}
+
 /** « Vérifier maintenant » : demande au serveur de rejoindre l'appareil tout de suite. */
-async function recheck(dev, button) {
-  button.disabled = true;
-  button.textContent = "Vérification…";
+async function recheck(dev) {
+  const mine = { phase: "asked", at: Date.now() };
+  checks.set(dev.id, mine);
+  renderSheet(false);
+  setTimeout(() => {
+    const c = checks.get(dev.id);
+    if (!checkRunning(c) || c.at !== mine.at) return;
+    checks.set(dev.id, { phase: "slow", at: Date.now() });
+    if (sheetId === dev.id) renderSheet(false);
+  }, CHECK_LIMIT_MS);
   try {
     await api.request("POST", `/api/devices/${dev.id}/retry`);
   } catch (error) {
+    checks.delete(dev.id);
     if (error.code !== "unauthorized") toast(reasonOf(error, "Vérification non lancée."), { error: true });
+    if (sheetId === dev.id) renderSheet(false);
   }
-  setTimeout(() => {
-    if (!button.isConnected) return;
-    button.disabled = Boolean(state.lostAt);
-    button.textContent = "Vérifier maintenant";
-  }, 8000);
 }
 
 /** La fiche d'un appareil, en feuille à la hauteur de son contenu (maquettes Mob-Fiche-*). Elle n'est refaite
@@ -2197,7 +2267,7 @@ function renderSheet(rebuild) {
   const dev = state.devices.get(sheetId);
   if (!dev) { closeSheet(); return; }
   const via = dev.info.bridge && state.devices.get(dev.info.bridge.node_id);
-  const m = sheetModel(dev, { room: groupTitle(dev.id), expect: liveExpect(dev.id), bridge: via?.info.name ?? null, whole: wholeOutage(state.devices) });
+  const m = sheetModel(dev, { room: groupTitle(dev.id), expect: liveExpect(dev.id), bridge: via?.info.name ?? null, whole: wholeOutage(state.devices), check: checks.get(dev.id) ?? null });
   const lost = Boolean(state.lostAt);
   const body = $("#sheet-body");
   $("#sheet-title").textContent = dev.info.name;
@@ -2229,12 +2299,18 @@ function renderSheet(rebuild) {
 
   // Un appareil qui ne répond plus : la cause probable, puis l'action (bouton principal collé aux bords).
   if (m.cause) frag.appendChild(make("p", "sheet-cause", m.cause));
+  if (m.verdict) {
+    const verdict = make("p", "sheet-verdict", m.verdict);
+    verdict.setAttribute("role", "status");
+    frag.appendChild(verdict);
+  }
   if (m.button) {
     const b = make("button", "primary sheet-primary", m.button.label);
     b.type = "button";
     b.disabled = lost;
+    if (m.button.busy) b.setAttribute("aria-disabled", "true"); // pas `disabled` : le focus resterait perdu après l'essai
     b.dataset.focus = "recheck";
-    b.addEventListener("click", () => recheck(dev, b));
+    b.addEventListener("click", () => { if (!m.button.busy) recheck(dev); });
     frag.appendChild(b);
     if (lost) frag.appendChild(make("p", "why", "Modifiable quand la maison répond."));
   }
@@ -3863,6 +3939,7 @@ function render() {
   patchRequests();
   if (modeUi.open && !modeUi.pending) renderModeSheet();
   if (settingsUi.open && settingsUi.page === "rules") renderRules();
+  if (camSheet.id) renderCameraSheet();
   if (!state.loaded) { renderUnloaded(); return; }
   view.removeAttribute("aria-busy");
   view.removeAttribute("aria-label");
@@ -4103,6 +4180,8 @@ document.addEventListener("keydown", (e) => {
 // Maison : toucher une rangée ou une pastille de capteur ouvre la fiche ; les contrôles à droite (interrupteur,
 // flèche du volet) commandent, chacun par son propre écouteur (voir `rowElement`). Plus d'appui long.
 view.addEventListener("click", (e) => {
+  const trouble = e.target.closest("[data-trouble]");
+  if (trouble && !fullCam) { openCameraSheet(trouble.dataset.trouble); return; }
   const cam = e.target.closest(".cam");
   if (cam) {
     if (fullCam) { if (e.target.closest(".cam-fs")) exitFull(); } else if (cam.classList.contains("ok")) enterFull(cam.dataset.camera);
