@@ -101,17 +101,23 @@ Un nœud dont un endpoint a le type Aggregator `0x000E` est un pont : chaque end
 Bridged Device Basic Information `0x0039` est un appareil ponté, nommé par son NodeLabel
 (sinon ProductName), dont les clusters sont cherchés sur lui-même et sur les sous-endpoints
 de sa PartsList (appareil composé). Chaque appareil ponté reçoit un **identifiant propre**,
-tiré au hasard dans `0xFFFF_FFF0_0000_0000..=0xFFFF_FFFF_FFFF_FFFF`, plage que Matter réserve
-et que l'appairage ne tire jamais : interface, plan, règles et historique continuent de
+tiré au hasard dans `0xFFFF_FFF0_0000_0000..=0xFFFF_FFF7_FFFF_FFFF` (`CAMERA_ID_MIN - 1` : la suite est
+aux caméras), dans une plage que Matter réserve et que l'appairage ne tire jamais : interface, plan, règles et historique continuent de
 manipuler un `u64` par appareil sans savoir s'il est ponté. L'identifiant, le nom et l'icône
-choisis survivent aux relectures (même endpoint). Un endpoint disparu ne retire l'appareil qu'à une
-relecture complète (`INTERVIEW_VERSION`), et son historique est mis de côté, pas effacé.
+choisis survivent aux relectures (même endpoint). Une relecture ajoute et met à jour ; elle ne retire
+jamais un appareil d'elle-même : une liste courte vient peut-être d'un pont qui démarre.
+
+La description n'attend que la structure (endpoints, types, clusters, FeatureMap) : sans elle, rien n'est
+enregistré et la session suivante recommence. Un nom, un produit ou un fabricant sans réponse ne bloque
+rien (« Appareil 3 », renommé à une autre session). Derrière un pont, un appareil qui se tait est laissé de
+côté sans gêner les autres, et réessayé à la session suivante.
 
 Un appareil **ajouté au pont après l'appairage** apparaît à la prochaine session avec le pont : quand
 celui-ci se reconnecte, ou au redémarrage d'Ostal Server. Seuls les endpoints inconnus sont alors
-décrits, et rien n'est jamais retiré. Limite : tant que la session tient, l'ajout ne se voit pas ; un
-appareil enlevé du pont reste « Injoignable » dans Ostal jusqu'à une relecture complète. Pas encore
-essayé avec un vrai pont.
+décrits, une fois la souscription établie : aucun rapport n'attend cette recherche. S'il y a du neuf, une
+nouvelle souscription le comprend. Limites : tant que la session tient, l'ajout ne se voit pas ; un
+appareil enlevé du pont reste affiché, en ligne avec sa dernière valeur, tant qu'on n'oublie pas le pont.
+Pas encore essayé avec un vrai pont.
 
 Une seule session CASE et une seule souscription par pont : `node.rs` route chaque rapport
 vers l'appareil de son endpoint (`Routes`), et répercute statut, « vu » et mode du nœud sur
