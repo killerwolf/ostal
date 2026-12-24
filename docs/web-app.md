@@ -325,7 +325,8 @@ pas de framework, pas de nouvelle dépendance Rust.
   dans `sw.js` l'empreinte de tous les fichiers (`service_worker`, `net/webapp.rs`) : un fichier changé, et le navigateur
   prépare une autre copie à côté. Elle sert dès qu'elle est entière et que la page est chargée : l'app, si elle vient de
   s'ouvrir et que personne n'y a touché, se recharge alors une fois ; sinon, la nouvelle version vient à la prochaine
-  ouverture. Essai : `node --test crates/server/web/sw.test.mjs`.
+  ouverture (sur ordinateur, tant que deux onglets d'Ostal restent ouverts, elle
+  attend qu'un seul reste). Un appareil plein ou toujours sur un réseau très lent garde l'ancienne version. Essai : `node --test crates/server/web/sw.test.mjs`.
 - Hors périmètre : la **modification** du plan (elle reste dans l'application de bureau) et les automatisations.
 
 ## Widgets et raccourcis
