@@ -569,7 +569,7 @@ fn an_off_camera_is_refused_in_that_mode_only() {
     assert!(hub.camera_target(outdoor, StreamKind::Sub).is_some());
     assert!(hub.acquire_camera_viewer(indoor).is_none());
     assert!(hub.acquire_camera_viewer(outdoor).is_some());
-    assert_eq!(hub.camera_off_message(), "caméra éteinte en mode Présent");
+    assert_eq!(hub.camera_off_message(), "caméra arrêtée en mode Présent");
     // Absent : l'intérieure surveille, donc se regarde comme avant.
     assert!(hub
         .set_mode(HomeMode::Absent, protocol::mode::ModeSource::Other)

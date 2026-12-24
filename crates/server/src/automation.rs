@@ -972,7 +972,7 @@ impl Engine {
                                 r,
                                 clock,
                                 self.device_name(node_id),
-                                "injoignable".into(),
+                                "ne répond plus".into(),
                             ) {
                                 self.states.entry(r.id).or_default().done = true;
                                 out.push(f);

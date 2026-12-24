@@ -58,7 +58,7 @@ impl Place {
         (Place::Plan, "Maison › Plan", "2", false),
         (Place::Temperatures, "Températures", "3", false),
         (Place::Cameras, "Caméras", "4", false),
-        (Place::Rules, "Automatisations", "a", true),
+        (Place::Rules, "Automatismes", "a", true),
     ];
 }
 
@@ -808,7 +808,7 @@ mod tests {
                 ("Maison › Plan", "2"),
                 ("Températures", "3"),
                 ("Caméras", "4"),
-                ("Automatisations", "a"),
+                ("Automatismes", "a"),
             ]
         );
         assert!(!FileMenuState::new(false, true).allows(MenuCommand::Go(Place::Plan)));

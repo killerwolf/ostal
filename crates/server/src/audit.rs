@@ -89,7 +89,7 @@ pub enum Action {
     AgentOccupation,
     /// Un appel d'agent refusé : outil inconnu, droit manquant, droit de lecture ou de commande
     /// retiré au compte, appareil non permis (hors de la liste du jeton ou de la liste « jamais »),
-    /// commande qui ferait partir une automatisation réservée aux personnes, ou débit dépassé
+    /// commande qui ferait partir un automatisme réservé aux personnes, ou débit dépassé
     /// (détail : `unknown`, `scope`, `rights`, `control_rights`, `mode_rights`, `device`, `rule` ou `rate` ;
     /// jamais le nom d'un outil inconnu ni un argument).
     AgentDenied,
@@ -712,7 +712,7 @@ pub fn who_label(entry: &Entry) -> String {
         return name.to_string();
     }
     if entry.source == Some(Origin::Automation) {
-        return "Automatisation".to_string();
+        return "Automatisme".to_string();
     }
     if entry
         .connection
@@ -816,9 +816,9 @@ pub fn describe(entry: &Entry) -> (Tone, String) {
                 }
                 Some(Origin::Automatic) => format!("La maison passe en {mode} (automatique)"),
                 Some(Origin::Automation) if !detail.is_empty() => {
-                    format!("Mode {mode}, par l'automatisation « {detail} »")
+                    format!("Mode {mode}, par l'automatisme « {detail} »")
                 }
-                Some(Origin::Automation) => format!("Mode {mode}, par une automatisation"),
+                Some(Origin::Automation) => format!("Mode {mode}, par un automatisme"),
                 Some(Origin::Shortcut) if !detail.is_empty() => {
                     format!("Mode {mode}, par le raccourci « {detail} »")
                 }
@@ -850,8 +850,8 @@ pub fn describe(entry: &Entry) -> (Tone, String) {
                 format!("{target} : {what}")
             }
         }
-        Action::AutomationChanged => "Automatisations modifiées".to_string(),
-        Action::AutomationTested => format!("Automatisation « {target} » testée"),
+        Action::AutomationChanged => "Automatismes modifiés".to_string(),
+        Action::AutomationTested => format!("Automatisme « {target} » testé"),
         Action::DevicePaired => "Appairage d'un équipement demandé".to_string(),
         Action::DeviceRemoved => format!("Équipement « {target} » supprimé"),
         Action::EventDeleted if target.is_empty() => "Événement de caméra effacé".to_string(),
@@ -931,7 +931,7 @@ pub fn describe(entry: &Entry) -> (Tone, String) {
                 "control_rights" => "droit de commander retiré au compte",
                 "mode_rights" => "droit de changer le mode retiré au compte",
                 "device" => "appareil non permis à cet agent",
-                "rule" => "ferait partir une automatisation réservée aux personnes",
+                "rule" => "ferait partir un automatisme réservé aux personnes",
                 "rate" => "trop d'appels",
                 _ => "outil inconnu",
             };
@@ -1436,10 +1436,10 @@ mod tests {
             .target("absent")
             .source(Origin::Automation)
             .detail("Départ");
-        assert_eq!(who_label(&rule), "Automatisation");
+        assert_eq!(who_label(&rule), "Automatisme");
         assert_eq!(
             describe(&rule).1,
-            "Mode Absent, par l'automatisation « Départ »"
+            "Mode Absent, par l'automatisme « Départ »"
         );
         let cut = Entry::new(Action::ConnectionCut, &Who::server_app()).target("iPhone de Sam");
         assert_eq!(

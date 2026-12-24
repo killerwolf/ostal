@@ -89,7 +89,7 @@ impl View {
     fn title(self) -> &'static str {
         match self {
             View::Maison => "Maison",
-            View::Rules => "Automatisations",
+            View::Rules => "Automatismes",
             View::Temperatures => "Températures",
             View::Cameras => "Caméras",
             View::Connections => "Mes connexions",
@@ -2583,7 +2583,7 @@ impl MatterApp {
                 if let WireStatus::Unreachable { retry_in_s, .. } = &device.status {
                     theme::banner_frame(ui, theme::Banner::Warn).show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.label(RichText::new("Appareil injoignable").strong());
+                        ui.label(RichText::new("Cet appareil ne répond plus").strong());
                         if let Some(why) = unreachable_text(&device.status) {
                             ui.label(why);
                         }
@@ -3052,9 +3052,9 @@ fn describe_backup(s: &ImportSummary) -> String {
 
 fn status_badge(p: &theme::Palette, status: &WireStatus) -> (Color32, &'static str) {
     match status {
-        WireStatus::Online => (p.ok, "Joignable"),
+        WireStatus::Online => (p.ok, "Répond"),
         WireStatus::Connecting => (p.warn, "Connexion…"),
-        WireStatus::Unreachable { .. } => (p.error, "Injoignable"),
+        WireStatus::Unreachable { .. } => (p.error, "Ne répond plus"),
     }
 }
 

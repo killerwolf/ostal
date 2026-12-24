@@ -702,7 +702,7 @@ impl ConnectScreen {
                             );
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            theme::state_word(ui, theme::StateWord::Ok, "joignable");
+                            theme::state_word(ui, theme::StateWord::Ok, "répond");
                         });
                     });
                 })

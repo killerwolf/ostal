@@ -183,7 +183,7 @@ impl MatterApp {
                                 ui.horizontal(|ui| {
                                     ui.label(RichText::new(card.title()).strong());
                                     ui.label(
-                                        RichText::new(requests::remaining_text(card.expires, now))
+                                        RichText::new(requests::expiry_text(card.expires, now))
                                             .size(12.0)
                                             .color(p.text_secondary),
                                     );

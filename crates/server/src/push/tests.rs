@@ -1005,7 +1005,7 @@ fn a_device_back_online_is_not_announced_as_unreachable() {
     push.advance(Duration::from_secs(30));
     let got = fake.to(APPLE);
     assert_eq!(got.len(), 1);
-    assert_eq!(got[0].title, "Appareil injoignable");
+    assert_eq!(got[0].title, "Un appareil ne répond plus");
     assert_eq!(got[0].body, "Prise B ne répond plus depuis 11 minutes.");
 }
 
@@ -1911,7 +1911,7 @@ fn an_unreachable_device_is_announced_once_per_outage() {
     push.run_pending();
     assert_eq!(fake.count(), 1);
     let p = fake.last();
-    assert_eq!(p.title, "Appareil injoignable");
+    assert_eq!(p.title, "Un appareil ne répond plus");
     assert!(
         p.body.starts_with("Prise du four ne répond plus depuis 1"),
         "{}",
@@ -1983,7 +1983,7 @@ fn a_common_outage_makes_one_message() {
     assert_eq!(tick(0), 0, "pas avant 10 minutes");
     assert_eq!(tick(30), 1);
     let got = fake.last();
-    assert_eq!(got.title, "Appareils injoignables");
+    assert_eq!(got.title, "Des appareils ne répondent plus");
     assert_eq!(
         got.body,
         "6 appareils ne répondent plus : Prise 0, Prise 1, Prise 2, Prise 3 et 2 autres."
@@ -2079,7 +2079,7 @@ fn a_camera_that_stops_watching_is_announced_once_until_it_really_returns() {
     tick(20);
     assert_eq!(fake.count(), 1);
     let got = fake.last();
-    assert_eq!(got.title, "Caméra injoignable");
+    assert_eq!(got.title, "Une caméra ne répond plus");
     assert_eq!(
         got.body,
         "La caméra Entrée ne répond plus depuis 10 minutes : elle ne surveille plus."
@@ -2361,7 +2361,7 @@ fn a_camera_that_refuses_is_not_said_silent() {
         text(&[None, Some(Unauthorized)]),
         "2 appareils ne sont plus accessibles : caméra Entrée, Entrée. La caméra ne surveille plus."
     );
-    // La cause vient bien du suivi de la caméra.
+    // La cause vient bien du suivi de la caméra ; le titre ne dit « ne répond plus » que si c'est vrai.
     let (push, fake, _dir) = rig("camera-refuse");
     push.subscribe(request(APPLE), "").unwrap();
     let list = cameras(&push);
@@ -2377,6 +2377,7 @@ fn a_camera_that_refuses_is_not_said_silent() {
     push.check_outages(now + minutes(10), UNREACHABLE_AFTER);
     push.run_pending();
     assert!(fake.last().body.contains("refuse la connexion"));
+    assert_eq!(fake.last().title, "Une caméra ne surveille plus");
 }
 
 #[test]
@@ -2400,7 +2401,7 @@ fn a_grouped_outage_text_always_fits() {
         late.body
     );
     let cams = text(&[down(true, Some("Entrée")), down(true, Some("Jardin"))]);
-    assert_eq!(cams.title, "Caméras injoignables");
+    assert_eq!(cams.title, "Des caméras ne répondent plus");
     assert_eq!(
         cams.body,
         "2 caméras ne répondent plus : Entrée, Jardin. Elles ne surveillent plus."

@@ -74,7 +74,7 @@ const HEADER_MISMATCH: i64 = -32020;
 const UNSUPPORTED_VERSION: i64 = -32022;
 
 const INSTRUCTIONS: &str = "Ostal : lecture de la maison (appareils, pièces, historique, \
-    automatisations, caméras) et, avec des droits à part, commander les prises, lampes et volets \
+    automatismes, caméras) et, avec des droits à part, commander les prises, lampes et volets \
     permis, et changer le mode. Ce qui est sensible n'est jamais exécuté sur votre seule demande : \
     la réponse est confirmation_required, une personne valide dans l'app Ostal, puis vous rappelez le \
     même outil avec confirmation_id (ostal_confirmation_status donne l'état de la demande). Les noms \

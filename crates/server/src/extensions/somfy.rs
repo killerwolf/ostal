@@ -71,7 +71,7 @@ pub static DESCRIPTOR: Descriptor = Descriptor {
     id: ID,
     name: "Volets Somfy",
     description: "Ouvrir et fermer vos volets roulants Somfy (Kit de connectivité) depuis Ostal : \
-tuiles, plan de la maison, automatisations.",
+tuiles, plan de la maison, automatismes.",
     disclosure: "Une fois activée, Ostal se connecte au cloud de Somfy (ha101-1.overkiz.com, sur \
 Internet) avec l'identifiant et le mot de passe de votre compte TaHoma : le mot de passe part chez \
 Somfy à chaque connexion, et chaque ordre (ouvrir, fermer) y passe aussi. Ostal lit la liste de vos \

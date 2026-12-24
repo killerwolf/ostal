@@ -53,7 +53,7 @@ impl Reason {
     fn phrase(self) -> &'static str {
         match self {
             Reason::Sensitive => "Un des appareils est marqué « sensible ».",
-            Reason::Rules => "Cela ferait partir des automatisations qui changent le mode, appellent une adresse web ou commandent un appareil protégé.",
+            Reason::Rules => "Cela ferait partir des automatismes qui changent le mode, appellent une adresse web ou commandent un appareil protégé.",
             Reason::Disarm => "Une caméra qui surveille cesserait de surveiller.",
             Reason::Privacy => "Une caméra intérieure se mettrait à filmer alors que quelqu'un est à la maison (ou que la présence est inconnue).",
             Reason::Vacances => "Le mode Vacances dit que la maison est vide.",

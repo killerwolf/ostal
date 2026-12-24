@@ -207,7 +207,7 @@ impl CameraBehavior {
 
     pub fn label(self) -> &'static str {
         match self {
-            CameraBehavior::Eteinte => "Éteinte",
+            CameraBehavior::Eteinte => "Arrêtée",
             CameraBehavior::Diffusion => "Diffusion",
             CameraBehavior::Surveillance => "Surveillance",
         }

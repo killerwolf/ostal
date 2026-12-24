@@ -343,7 +343,7 @@ impl Hub {
 
     /// La phrase du refus d'une caméra éteinte, avec le mode en cours.
     pub fn camera_off_message(&self) -> String {
-        format!("caméra éteinte en mode {}", self.mode().label())
+        format!("caméra arrêtée en mode {}", self.mode().label())
     }
 
     // -----------------------------------------------------------------------

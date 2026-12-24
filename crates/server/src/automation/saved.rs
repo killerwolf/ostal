@@ -151,7 +151,7 @@ impl Keeper {
                 }
                 log::error!("enregistrement de {STATE_FILE} : {e:#}");
                 Some(
-                    "La mémoire des automatisations ne s'enregistre pas (disque plein ?) : si Ostal \
+                    "La mémoire des automatismes ne s'enregistre pas (disque plein ?) : si Ostal \
                      Server redémarre, les suites en attente seront perdues."
                         .into(),
                 )

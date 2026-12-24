@@ -27,7 +27,7 @@ pub struct AgentRequest {
     pub text: String,
     /// Pourquoi elle attend un accord.
     pub details: Vec<String>,
-    /// Les automatisations qu'elle ferait partir.
+    /// Les automatismes qu'elle ferait partir.
     pub rules: Vec<String>,
     pub created: f64,
     pub expires: f64,
@@ -126,7 +126,15 @@ pub fn remaining_text(expires: f64, now: f64) -> String {
     }
 }
 
-/// « Elle ferait partir 2 automatisations : « A », « B ». » (rien quand il n'y en a pas).
+/// Ce que dit la carte : « Expire dans 4 min 12 s ».
+pub fn expiry_text(expires: f64, now: f64) -> String {
+    match remaining_text(expires, now).as_str() {
+        "expirée" => "Expirée".into(),
+        left => format!("Expire dans {left}"),
+    }
+}
+
+/// « Elle ferait partir 2 automatismes : « A », « B ». » (rien quand il n'y en a pas).
 pub fn rules_text(rules: &[String]) -> Option<String> {
     let names = rules
         .iter()
@@ -135,8 +143,8 @@ pub fn rules_text(rules: &[String]) -> Option<String> {
         .join(", ");
     match rules.len() {
         0 => None,
-        1 => Some(format!("Elle ferait partir l'automatisation {names}.")),
-        n => Some(format!("Elle ferait partir {n} automatisations : {names}.")),
+        1 => Some(format!("Elle ferait partir l'automatisme {names}.")),
+        n => Some(format!("Elle ferait partir {n} automatismes : {names}.")),
     }
 }
 
@@ -199,6 +207,8 @@ mod tests {
             assert_eq!(remaining_text(400.0, now), expected, "{now}");
         }
         assert_eq!(remaining_text(f64::NAN, 0.0), "expirée");
+        assert_eq!(expiry_text(400.0, 124.0), "Expire dans 4 min 36 s");
+        assert_eq!(expiry_text(400.0, 400.0), "Expirée");
     }
 
     #[test]
@@ -232,7 +242,7 @@ mod tests {
         assert_eq!(c.text.chars().count(), 1000);
         assert_eq!(c.details, ["ok", "<b>"]);
         let sentence = rules_text(&c.rules).unwrap();
-        assert!(sentence.starts_with("Elle ferait partir 12 automatisations"));
+        assert!(sentence.starts_with("Elle ferait partir 12 automatismes"));
         assert!(sentence.ends_with("« Règle 12 »."), "{sentence}");
     }
 
@@ -249,11 +259,11 @@ mod tests {
         assert_eq!(rules_text(&[]), None);
         assert_eq!(
             rules_text(&["Nuit".into()]).unwrap(),
-            "Elle ferait partir l'automatisation « Nuit »."
+            "Elle ferait partir l'automatisme « Nuit »."
         );
         assert_eq!(
             rules_text(&["A".into(), "B".into()]).unwrap(),
-            "Elle ferait partir 2 automatisations : « A », « B »."
+            "Elle ferait partir 2 automatismes : « A », « B »."
         );
         let api = |status| NetError::Api {
             status,

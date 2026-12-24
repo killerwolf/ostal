@@ -2367,7 +2367,7 @@ fn the_home_mode_follows_the_server_and_changes_are_requested_not_assumed() {
         .app
         .log
         .back()
-        .is_some_and(|l| l.ends_with("Mode : Nuit (automatisation « Nuit à 23 h »)")));
+        .is_some_and(|l| l.ends_with("Mode : Nuit (automatisme « Nuit à 23 h »)")));
 
     f.app.set_mode(HomeMode::Vacances);
     let sent = pending_of(
@@ -2579,7 +2579,7 @@ fn a_command_error_stays_and_can_be_retried() {
 fn the_tabs_follow_the_web_app() {
     let titles: Vec<_> = View::ALL.iter().map(|v| v.title()).collect();
     assert_eq!(titles, ["Maison", "Températures", "Caméras"]);
-    assert_eq!(View::Rules.title(), "Automatisations");
+    assert_eq!(View::Rules.title(), "Automatismes");
 }
 
 /// ⌘1 Maison, ⌘2 Maison › Plan (puis bascule Liste · Plan), ⌘3 Températures, ⌘4 Caméras,
@@ -2986,7 +2986,7 @@ fn a_camera_tile_is_named_for_voiceover_and_takes_the_keyboard_focus() {
     let mut view = Screen::new();
     let plan = HomePlan::default();
     view.frame(vec![], |ui| cameras::show(ui, &f.app.model, &plan));
-    let name = "Caméra Garage, injoignable";
+    let name = "Caméra Garage, ne répond plus";
     assert!(view.has(name));
     let focus = view.focus_on(name);
     view.frame(vec![focus], |ui| cameras::show(ui, &f.app.model, &plan));
@@ -3076,7 +3076,7 @@ fn a_request_shows_the_exact_action_and_enter_never_approves_it() {
         "Claude Code demande",
         "Mettre la maison en mode Vacances.",
         "• Le mode Vacances dit que la maison est vide.",
-        "Elle ferait partir l'automatisation « Nuit ».",
+        "Elle ferait partir l'automatisme « Nuit ».",
     ] {
         assert!(view.has(text), "{text}");
     }
@@ -3317,6 +3317,6 @@ fn a_failed_device_shows_the_attempt_in_progress_on_its_sheet() {
     sheet(&mut f, &mut view);
     sheet(&mut f, &mut view);
     assert!(view.has("Connexion… (nouvel essai en cours)"));
-    assert!(view.has("Appareil injoignable"), "toujours en panne");
+    assert!(view.has("Cet appareil ne répond plus"), "toujours en panne");
     assert!(!view.has("Nouvel essai automatique sous 8 s."));
 }

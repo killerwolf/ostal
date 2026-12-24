@@ -324,15 +324,16 @@ impl Model {
                 let was_unreachable = matches!(d.status, WireStatus::Unreachable { .. });
                 let line = match &status {
                     WireStatus::Unreachable { detail, .. } if !was_unreachable => Some(format!(
-                        "{} injoignable{}",
+                        "{} ne répond plus{}",
                         d.info.name,
                         detail
                             .as_deref()
+                            .filter(|e| *e != "ne répond pas")
                             .map(|e| format!(" : {e}"))
                             .unwrap_or_default()
                     )),
                     WireStatus::Online if was_unreachable => {
-                        Some(format!("{} de nouveau joignable", d.info.name))
+                        Some(format!("{} répond de nouveau", d.info.name))
                     }
                     _ => None,
                 };
@@ -625,13 +626,13 @@ mod tests {
             node_id: 1,
             status: WireStatus::Unreachable {
                 code: ErrorCode::DeviceUnreachable,
-                detail: Some("muet".into()),
+                detail: Some("occupé".into()),
                 retry_in_s: n,
             },
         };
         assert_eq!(
             event(&mut m, down(5)),
-            Change::Journal("Salon injoignable : muet".into())
+            Change::Journal("Salon ne répond plus : occupé".into())
         );
         assert_eq!(event(&mut m, down(10)), Change::Nothing);
         assert_eq!(
@@ -642,7 +643,7 @@ mod tests {
                     status: WireStatus::Online
                 }
             ),
-            Change::Journal("Salon de nouveau joignable".into())
+            Change::Journal("Salon répond de nouveau".into())
         );
     }
 
@@ -680,7 +681,7 @@ mod tests {
         // Le retour réel l'efface ; un essai qui suit un retour n'est pas une panne.
         assert_eq!(
             event(&mut m, status(WireStatus::Online)),
-            Change::Journal("Salon de nouveau joignable".into())
+            Change::Journal("Salon répond de nouveau".into())
         );
         assert!(!m.devices[&1].retrying);
         event(&mut m, status(WireStatus::Connecting));

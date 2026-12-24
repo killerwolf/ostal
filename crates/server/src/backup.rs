@@ -98,7 +98,7 @@ impl Summary {
             parts.push(format!("plan de la maison ({} pièce(s))", self.rooms));
         }
         if self.has_rules {
-            parts.push(format!("{} automatisation(s)", self.rules));
+            parts.push(format!("{} automatisme(s)", self.rules));
         }
         if self.cameras > 0 {
             parts.push(format!("{} caméra(s)", self.cameras));

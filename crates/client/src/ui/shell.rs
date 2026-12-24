@@ -260,7 +260,7 @@ impl MatterApp {
             self.model.mode.label(),
             if auto { " · automatique" } else { "" }
         );
-        let hint = "Mode de la maison : commande les caméras et les automatisations";
+        let hint = "Mode de la maison : commande les caméras et les automatismes";
         // Un serveur sans modes : pas de pastille du tout.
         if self.connected() && !self.model.has_mode {
             return;
@@ -326,7 +326,7 @@ impl MatterApp {
     /// La liaison avec le serveur : une pastille verte quand tout va bien, sans texte. L'adresse,
     /// la version et « à distance » sont dans l'infobulle ; un clic propose de copier l'adresse ou
     /// de changer de serveur. Liaison perdue ou en cours : la pastille et un mot court
-    /// (« injoignable » en orange, « connexion… »), l'adresse toujours dans l'infobulle.
+    /// (« plus de connexion » en orange, « connexion… »), l'adresse toujours dans l'infobulle.
     fn address_button(&mut self, ui: &mut egui::Ui, logout: &mut bool) {
         let p = *theme::palette(ui);
         let size = theme::tokens().font.size.body - 1.0;
@@ -358,7 +358,7 @@ impl MatterApp {
                     .unwrap_or_default();
                 let lost = matches!(self.link, Link::Reconnecting { .. });
                 let (color, word, what) = if lost {
-                    (p.warn, "injoignable", "Serveur injoignable")
+                    (p.warn, "plus de connexion", "Plus de connexion à la maison")
                 } else {
                     (p.text_secondary, "connexion…", "Connexion au serveur")
                 };

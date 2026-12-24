@@ -329,7 +329,7 @@ fn an_off_camera_refuses_snapshot_and_live_with_the_mode_in_the_message() {
         assert_eq!((snap.status, snap.code().as_str()), (503, "unavailable"));
         assert_eq!(
             snap.json()["error"]["detail"],
-            "caméra éteinte en mode Présent"
+            "caméra arrêtée en mode Présent"
         );
         assert!(snap.json()["error"]["retry_after_s"].is_null());
         let tcp = client.connect().await;

@@ -98,7 +98,7 @@ fn show(ui: &mut egui::Ui, model: &Model, camera_id: u64, requested: StreamKind,
     // Éteinte dans le mode actuel : on n'ouvre rien (ne plus appeler le lecteur coupe la liaison
     // en cours) et on le dit, au lieu de laisser le serveur refuser en boucle.
     if model.camera_is_off(camera_id) {
-        ui.label(format!("Caméra éteinte en mode {}.", model.mode.label()));
+        ui.label(format!("Caméra arrêtée en mode {}.", model.mode.label()));
         return;
     }
     let kind = effective_kind(ui, camera_id, requested, camera.has_sub_stream, toggle);

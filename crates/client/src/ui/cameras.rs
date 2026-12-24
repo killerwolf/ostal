@@ -185,26 +185,29 @@ fn repeats(detail: &str, problem: &str) -> bool {
 /// Phrase d'état d'une caméra : (état, détail éventuel, gravité si anormal).
 pub fn status_text(status: &CameraStatus) -> (&'static str, Option<String>, Option<Severity>) {
     match status {
-        CameraStatus::Online => ("Joignable", None, None),
+        CameraStatus::Online => ("Répond", None, None),
         CameraStatus::Unreachable {
             problem,
             detail,
             since,
         } => {
-            let mut text = format!("Injoignable : {}", problem_text(*problem));
+            let mut text = since.map_or_else(|| "Ne répond plus".to_string(), offline_since_now);
+            let why = problem_text(*problem);
+            // « Ne répond plus : ne répond pas (éteinte…) » : une seule fois.
+            match why.strip_prefix("ne répond pas ") {
+                Some(rest) => text.push_str(&format!(" {rest}")),
+                None => text.push_str(&format!(" : {why}")),
+            }
             // Le détail du serveur répète souvent le motif : on ne le dit qu'une fois.
             if let Some(detail) = detail
                 .as_deref()
-                .filter(|d| !d.is_empty() && !repeats(d, problem_text(*problem)))
+                .filter(|d| !d.is_empty() && !repeats(d, why))
             {
                 text.push_str(&format!(" ({detail})"));
             }
-            if let Some(since) = since {
-                text.push_str(&format!(" · {}", offline_since_now(*since)));
-            }
-            ("Injoignable", Some(text), Some(Severity::Warn))
+            ("Ne répond plus", Some(text), Some(Severity::Warn))
         }
-        CameraStatus::Off => ("Éteinte", None, None),
+        CameraStatus::Off => ("Arrêtée", None, None),
         CameraStatus::Unknown => ("Inconnu", Some("Pas encore vérifiée.".to_string()), None),
     }
 }
@@ -221,7 +224,7 @@ pub fn stream_summary(camera: &CameraView) -> Option<String> {
 
 /// Ce que dit la zone vidéo d'une caméra éteinte dans le mode actuel.
 pub fn off_text(mode: HomeMode) -> String {
-    format!("Éteinte en mode {}", mode.label())
+    format!("Arrêtée en mode {}", mode.label())
 }
 
 /// Texte de la zone vidéo quand rien n'est lu.
@@ -231,12 +234,12 @@ fn placeholder_text(video: TileVideo, camera: &CameraView, capped: bool) -> Stri
             "Pas de flux réduit : ouvrez la caméra pour voir le direct".into()
         }
         TileVideo::NotOnline => match &camera.status {
-            CameraStatus::Off => "Éteinte dans ce mode".into(),
+            CameraStatus::Off => "Arrêtée dans ce mode".into(),
             CameraStatus::Unknown => "Vérification en cours…".into(),
             CameraStatus::Unreachable {
                 since: Some(since), ..
             } => offline_since_now(*since),
-            _ => "Caméra injoignable".into(),
+            _ => "La caméra ne répond plus".into(),
         },
         TileVideo::Live(_) if capped => {
             format!("Trop de flux en même temps (maximum {MAX_LIVE_TILES}) : ouvrez la caméra")
@@ -273,16 +276,15 @@ fn empty_state(ui: &mut egui::Ui) {
     });
 }
 
-/// Le mot d'une caméra qui ne répond pas : « injoignable » (la maquette), alors que les appareils
-/// disent « injoignable ».
-pub const CAMERA_OFFLINE: &str = "injoignable";
+/// Le mot d'une caméra qui ne répond plus, le même que pour un appareil.
+pub const CAMERA_OFFLINE: &str = "ne répond plus";
 
-/// Une caméra injoignable : « injoignable » en orange et un nom grisé.
+/// Une caméra qui ne répond plus : le mot en orange et un nom grisé.
 fn is_offline(camera: &CameraView) -> bool {
     matches!(camera.status, CameraStatus::Unreachable { .. })
 }
 
-/// Anomalie à signaler sur une vignette : seulement « injoignable ».
+/// Anomalie à signaler sur une vignette : seulement « ne répond plus ».
 fn badge_of(camera: &CameraView) -> Option<(Severity, &'static str)> {
     is_offline(camera).then_some((Severity::Warn, CAMERA_OFFLINE))
 }
@@ -742,13 +744,13 @@ mod tests {
 
     #[test]
     fn statuses_read_in_french_with_the_reason() {
-        assert_eq!(status_text(&CameraStatus::Online).0, "Joignable");
+        assert_eq!(status_text(&CameraStatus::Online).0, "Répond");
         let (label, text, _) = status_text(&CameraStatus::Unreachable {
             problem: CameraProblem::Unauthorized,
             detail: Some("401".into()),
             since: None,
         });
-        assert_eq!(label, "Injoignable");
+        assert_eq!(label, "Ne répond plus");
         let text = text.unwrap();
         assert!(
             text.contains("mot de passe refusé") && text.contains("401"),
@@ -761,7 +763,12 @@ mod tests {
             detail: None,
             since: Some(1_700_000_000),
         });
-        assert!(text.unwrap().contains("Ne répond plus depuis"));
+        let text = text.unwrap();
+        assert!(text.starts_with("Ne répond plus depuis"), "{text}");
+        assert!(
+            text.ends_with(" (éteinte, hors réseau ou RTSP désactivé)"),
+            "{text}"
+        );
     }
 
     #[test]

@@ -351,13 +351,18 @@ pub fn unreachable(clean: &dyn Fn(&str) -> String, down: &[Unreachable<'_>]) -> 
             };
             let name = name.map_or("Une caméra".into(), |n| format!("La caméra {n}"));
             let since = duration(*minutes);
+            let title = match problem {
+                CameraProblem::Unreachable => "Une caméra ne répond plus",
+                // Elle répond, mais refuse ou n'envoie rien.
+                _ => "Une caméra ne surveille plus",
+            };
             (
-                "Caméra injoignable",
+                title,
                 format!("{name} {what} depuis {since} : elle ne surveille plus."),
             )
         }
         [one] => (
-            "Appareil injoignable",
+            "Un appareil ne répond plus",
             format!(
                 "{} ne répond plus depuis {}.",
                 display_name(one.name),
@@ -400,10 +405,17 @@ pub fn unreachable(clean: &dyn Fn(&str) -> String, down: &[Unreachable<'_>]) -> 
                 "appareils"
             };
             // Vrai aussi pour une caméra qui répond, mais refuse.
-            let state = if down.iter().any(Unreachable::answers) {
-                "ne sont plus accessibles"
-            } else {
-                "ne répondent plus"
+            let (state, title) = match (down.iter().any(Unreachable::answers), only_cameras) {
+                (false, true) => ("ne répondent plus", "Des caméras ne répondent plus"),
+                (false, false) => ("ne répondent plus", "Des appareils ne répondent plus"),
+                (true, true) => (
+                    "ne sont plus accessibles",
+                    "Des caméras ne surveillent plus",
+                ),
+                (true, false) => (
+                    "ne sont plus accessibles",
+                    "Des appareils ne sont plus accessibles",
+                ),
             };
             let watch = match cameras {
                 0 => String::new(),
@@ -412,11 +424,7 @@ pub fn unreachable(clean: &dyn Fn(&str) -> String, down: &[Unreachable<'_>]) -> 
                 n => format!(" Les {n} caméras ne surveillent plus."),
             };
             (
-                if only_cameras {
-                    "Caméras injoignables"
-                } else {
-                    "Appareils injoignables"
-                },
+                title,
                 format!("{} {what} {state}{names}.{watch}", down.len()),
             )
         }

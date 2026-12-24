@@ -438,7 +438,7 @@ fn a_v021_backup_is_imported_on_the_server_with_the_same_identity() {
     let t = &done.text;
     assert!(t.contains("4 appareil(s)"), "{t}");
     assert!(t.contains("2 pièce(s)"), "{t}");
-    assert!(t.contains("6 automatisation(s)"), "{t}");
+    assert!(t.contains("6 automatisme(s)"), "{t}");
     assert!(t.contains("sauvegarde du 2026-11-09"), "{t}");
     assert!(
         t.contains("TOUS vos Mac, y compris celui-ci") && t.contains("données les plus récentes"),

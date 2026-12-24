@@ -1,7 +1,7 @@
 //! Mode global de la maison : un seul réglage, côté serveur, que tout le monde voit.
 //!
 //! Il pilote le comportement des caméras (voir `wire::CameraModes`) et sert de déclencheur
-//! et de condition aux automatisations (`Trigger::Mode`, `Condition::Mode`). Sur le fil et dans
+//! et de condition aux automatismes (`Trigger::Mode`, `Condition::Mode`). Sur le fil et dans
 //! les fichiers, un mode s'écrit `present`, `absent`, `nuit` ou `vacances`.
 
 use serde::{Deserialize, Serialize};
@@ -96,7 +96,7 @@ pub enum ModeSource {
     Desktop,
     /// La fenêtre du serveur (app de la barre de menus).
     ServerApp,
-    /// Une automatisation (« Alors : changer le mode »), avec le nom de la règle.
+    /// Un automatisme (« Alors : changer le mode »), avec le nom de la règle.
     Rule {
         #[serde(default)]
         name: String,
@@ -117,15 +117,15 @@ pub enum ModeSource {
 
 impl ModeSource {
     /// En quelques mots, pour le journal et les notifications : « raccourci iPhone »,
-    /// « automatisation « Nuit à 23 h » »…
+    /// « automatisme « Nuit à 23 h » »…
     pub fn label(&self) -> String {
         match self {
             ModeSource::Shortcut => "raccourci iPhone".into(),
             ModeSource::Web => "app web".into(),
             ModeSource::Desktop => "app de bureau".into(),
             ModeSource::ServerApp => "fenêtre du serveur".into(),
-            ModeSource::Rule { name } if name.is_empty() => "automatisation".into(),
-            ModeSource::Rule { name } => format!("automatisation « {name} »"),
+            ModeSource::Rule { name } if name.is_empty() => "automatisme".into(),
+            ModeSource::Rule { name } => format!("automatisme « {name} »"),
             ModeSource::Widget => "widget iPhone".into(),
             ModeSource::Presence => "présence (Wi-Fi)".into(),
             ModeSource::Agent => "agent d'IA".into(),
@@ -135,7 +135,7 @@ impl ModeSource {
 
     /// Ce qu'un client peut annoncer lui-même dans `PUT /api/mode`, selon son jeton : avec le
     /// jeton de mode, raccourci ou widget (raccourci par défaut) ; avec une session, app web ou
-    /// app de bureau (autre par défaut). Jamais une automatisation ni la fenêtre du serveur.
+    /// app de bureau (autre par défaut). Jamais un automatisme ni la fenêtre du serveur.
     pub fn claimed(declared: Option<ModeSource>, mode_token: bool) -> ModeSource {
         match (mode_token, declared) {
             (true, Some(ModeSource::Widget)) => ModeSource::Widget,
@@ -180,7 +180,7 @@ mod tests {
         // Un serveur plus récent : une source inconnue se lit « autre ».
         let unknown: ModeSource = serde_json::from_str(r#"{"kind":"montre","extra":1}"#).unwrap();
         assert_eq!(unknown, ModeSource::Other);
-        assert_eq!(rule.label(), "automatisation « Nuit à 23 h »");
+        assert_eq!(rule.label(), "automatisme « Nuit à 23 h »");
         assert_eq!(ModeSource::Shortcut.label(), "raccourci iPhone");
     }
 
