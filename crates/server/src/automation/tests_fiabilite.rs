@@ -1202,8 +1202,34 @@ async fn a_failed_order_never_undoes_what_someone_did_since() {
     };
     let off = || switch(OnOffCommand::Off);
     let manual: Act = |e, d| {
-        d.orders.next(LAMP);
+        d.orders.by_hand(LAMP, ON);
         lamp(e, true);
+    };
+    // Des ordres donnés à la main pendant la panne, ratés eux aussi : la prise est restée allumée.
+    let tapped_off: Act = |e, d| {
+        d.orders.by_hand(LAMP, OFF);
+        lamp(e, true);
+    };
+    let tapped_on: Act = |e, d| {
+        d.orders.by_hand(LAMP, ON);
+        lamp(e, true);
+    };
+    let tapped_toggle: Act = |e, d| {
+        d.orders.by_hand(LAMP, TOGGLE);
+        lamp(e, true);
+    };
+    // Ou réussi : elle est déjà éteinte.
+    let turned_off: Act = |e, d| {
+        d.orders.by_hand(LAMP, OFF);
+        lamp(e, false);
+    };
+    let tapped_close: Act = |e, d| {
+        d.orders.by_hand(LAMP, Order::Cover(CoverCommand::Close));
+        position(e, 80.0);
+    };
+    let tapped_open: Act = |e, d| {
+        d.orders.by_hand(LAMP, Order::Cover(CoverCommand::Open));
+        position(e, 80.0);
     };
     // (action, avant, au retour, ordres envoyés, réussie, notifiée)
     let cases: Vec<(&str, Action, Act, Act, usize, bool, bool)> = vec![
@@ -1217,6 +1243,69 @@ async fn a_failed_order_never_undoes_what_someone_did_since() {
             false,
         ),
         ("app", off(), |e, _| lamp(e, true), manual, 1, false, false),
+        (
+            "même ordre raté dans l'app",
+            off(),
+            |e, _| lamp(e, true),
+            tapped_off,
+            2,
+            true,
+            false,
+        ),
+        (
+            "ordre contraire raté dans l'app",
+            off(),
+            |e, _| lamp(e, true),
+            tapped_on,
+            1,
+            false,
+            false,
+        ),
+        (
+            "inverser raté dans l'app",
+            off(),
+            |e, _| lamp(e, true),
+            tapped_toggle,
+            1,
+            false,
+            false,
+        ),
+        (
+            "inverser deux fois",
+            switch(OnOffCommand::Toggle),
+            |e, _| lamp(e, true),
+            tapped_toggle,
+            1,
+            false,
+            false,
+        ),
+        (
+            "même ordre réussi dans l'app",
+            off(),
+            |e, _| lamp(e, true),
+            turned_off,
+            1,
+            true,
+            false,
+        ),
+        (
+            "volet, même ordre raté",
+            cover.clone(),
+            |e, _| position(e, 80.0),
+            tapped_close,
+            2,
+            true,
+            false,
+        ),
+        (
+            "volet, ordre contraire raté",
+            cover.clone(),
+            |e, _| position(e, 80.0),
+            tapped_open,
+            1,
+            false,
+            false,
+        ),
         (
             "éteinte au mur",
             off(),
@@ -1310,9 +1399,17 @@ async fn a_failed_order_never_undoes_what_someone_did_since() {
     }
 }
 
-/// Un volet Somfy commandé à la main entre l'échec et le second essai : pas de second essai.
+/// Un volet Somfy commandé à la main entre l'échec et le second essai : l'ordre contraire annule le
+/// second essai, même refusé ; le même ordre non (Somfy a pu le refuser aussi, et le volet resterait
+/// ouvert).
 #[tokio::test]
-async fn a_failed_somfy_order_is_dropped_after_a_newer_one() {
+async fn a_failed_somfy_order_is_dropped_only_after_a_different_one() {
+    assert_eq!(somfy_orders_after(CoverCommand::Open).await, 1);
+    assert_eq!(somfy_orders_after(CoverCommand::Close).await, 2);
+}
+
+/// Une règle ferme un volet, Somfy ne répond pas, quelqu'un tape `tapped` : les ordres de la règle.
+async fn somfy_orders_after(tapped: CoverCommand) -> usize {
     let shutter = protocol::events::EXTENSION_ID_MIN + 77;
     let mut rule = daily(21, 30);
     rule.actions = vec![Action::SetCover {
@@ -1330,7 +1427,7 @@ async fn a_failed_somfy_order_is_dropped_after_a_newer_one() {
         for event in rx.iter() {
             if let Event::CoverRequested { request, .. } = event {
                 asked += 1;
-                hand.orders.next(shutter);
+                hand.orders.by_hand(shutter, Order::Cover(tapped));
                 crate::cover_reply::answer(
                     crate::cover_reply::take(request),
                     Err(crate::cover_reply::Failure {
@@ -1351,7 +1448,7 @@ async fn a_failed_somfy_order_is_dropped_after_a_newer_one() {
         Watch::default(),
     )
     .await;
-    assert_eq!(pump.join().unwrap(), 1);
+    pump.join().unwrap()
 }
 
 /// Pendant une action, une règle avec « Attendre » ne garde que le dernier déclenchement.

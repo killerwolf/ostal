@@ -1058,23 +1058,36 @@ pub trait Actuator: Send + Sync + 'static {
     fn set_cover(&self, node_id: u64, command: CoverCommand) -> BoxFuture<'_, Result<()>>;
 }
 
-/// Le numéro du dernier ordre donné à chaque appareil, d'où qu'il vienne (règle, app) : un ordre raté
-/// n'est refait que s'il est toujours le dernier.
+/// Le dernier ordre donné à chaque appareil et son numéro, d'où qu'il vienne (règle, app) : un ordre
+/// raté n'est refait que s'il est toujours le dernier.
 #[derive(Default)]
-pub struct Orders(std::sync::Mutex<HashMap<u64, u64>>);
+pub struct Orders(std::sync::Mutex<HashMap<u64, (u64, Order)>>);
 
 impl Orders {
-    /// Un nouvel ordre : son numéro.
-    pub fn next(&self, node_id: u64) -> u64 {
+    /// L'ordre d'une règle : son numéro.
+    fn next(&self, node_id: u64, order: Order) -> u64 {
         let mut last = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let n = last.entry(node_id).or_default();
-        *n += 1;
-        *n
+        let n = last.get(&node_id).map_or(1, |(n, _)| n + 1);
+        last.insert(node_id, (n, order));
+        n
+    }
+
+    /// L'ordre d'une personne, noté avant de savoir s'il aboutit. Le même que le dernier ne change
+    /// rien : s'il échoue lui aussi, la règle doit encore refaire le sien. « Inverser » n'est jamais
+    /// le même ordre.
+    pub fn by_hand(&self, node_id: u64, order: Order) {
+        let same = {
+            let last = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            last.get(&node_id).is_some_and(|(_, o)| *o == order)
+        };
+        if !same || order == Order::Switch(OnOffCommand::Toggle) {
+            self.next(node_id, order);
+        }
     }
 
     fn is_last(&self, node_id: u64, ticket: u64) -> bool {
         let last = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        last.get(&node_id) == Some(&ticket)
+        last.get(&node_id).is_some_and(|(n, _)| *n == ticket)
     }
 }
 
@@ -1099,9 +1112,9 @@ impl std::fmt::Display for Undelivered {
 
 impl std::error::Error for Undelivered {}
 
-/// Un ordre d'une règle à un appareil Matter.
+/// Un ordre à un appareil, donné par une règle ou une personne.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Order {
+pub enum Order {
     Switch(OnOffCommand),
     Cover(CoverCommand),
 }
@@ -1348,7 +1361,7 @@ async fn extension_cover(
     watch: &Watch,
     rule: &Rule,
 ) -> Result<(), String> {
-    let ticket = orders.next(node_id);
+    let ticket = orders.next(node_id, Order::Cover(command));
     let mut retried = false;
     loop {
         let (request, answer) = crate::cover_reply::register();
@@ -1615,7 +1628,7 @@ async fn run(
                     job.lines.push(format!("{what} (déjà fait)"));
                     continue;
                 }
-                let ticket = actuator.orders().next(*node_id);
+                let ticket = actuator.orders().next(*node_id, order);
                 let before = watch.known(*node_id);
                 match order.send(actuator.as_ref(), *node_id).await {
                     Ok(()) => {

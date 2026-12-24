@@ -1462,8 +1462,8 @@ impl Hub {
     ) -> ApiResult<()> {
         let info = self.device_info(node_id)?;
         if protocol::events::is_extension_id(node_id) {
-            // Un ordre donné à la main annule le second essai d'une règle, qui le déferait.
-            let _ = self.send(Command::ExtensionOrder(node_id));
+            // Un ordre contraire donné à la main annule le second essai d'une règle, qui le déferait.
+            let _ = self.send(Command::ExtensionOrder(node_id, command));
             let mut reply = crate::cover_reply::take(request);
             return self.extension_cover_replying(node_id, command, valid_until, &mut reply);
         }
