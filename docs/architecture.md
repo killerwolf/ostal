@@ -109,7 +109,7 @@ jamais un appareil d'elle-même : une liste courte vient peut-être d'un pont qu
 
 La description n'attend que la structure (endpoints, types, clusters, FeatureMap) : sans elle, rien n'est
 enregistré et la session suivante recommence. Un nom, un produit ou un fabricant sans réponse ne bloque
-rien (« Appareil 3 », renommé à une autre session). Derrière un pont, un appareil qui se tait est laissé de
+rien : il est redemandé à une autre session (sauf le nom d'un appareil ponté qui a déjà donné son produit). Derrière un pont, un appareil qui se tait est laissé de
 côté sans gêner les autres, et réessayé à la session suivante.
 
 Un appareil **ajouté au pont après l'appairage** apparaît à la prochaine session avec le pont : quand

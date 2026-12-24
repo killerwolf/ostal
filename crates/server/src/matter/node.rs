@@ -983,19 +983,28 @@ async fn describe(src: &impl Attributes) -> Result<Interview> {
     if aggregators.is_empty() && !silent.is_empty() || silent.contains(&0) {
         bail!("description incomplète : endpoint(s) sans réponse {silent:?}");
     }
+    // Ce qui est derrière le pont : ses appareils, et les morceaux des appareils composés (la liste d'un
+    // appareil muet manque : il est mis de côté juste après).
+    let mut others: HashSet<u16> = HashSet::new();
+    for ep in &aggregators {
+        others.extend(parts_of(src, *ep).await?);
+        for d in descs.iter().filter(|d| d.is_bridged()) {
+            others.extend(parts_of(src, d.ep).await.unwrap_or_default());
+        }
+    }
+    // Un endpoint muet du pont lui-même ne serait jamais redemandé : la description est à refaire.
+    if let Some(ep) = silent.iter().find(|ep| !others.contains(ep)) {
+        bail!("description incomplète : endpoint {ep} sans réponse");
+    }
     let bridged = if aggregators.is_empty() {
         BridgedDevices::default()
     } else {
         describe_bridged(src, &descs, &mut silent).await?
     };
-    let mut others = bridged.claimed;
-    if !silent.is_empty() {
-        // Les morceaux d'un appareil muet ne sont pas au pont : il ne garde que ce qui est hors de sa
-        // liste d'appareils exposés.
-        for ep in aggregators {
-            others.extend(parts_of(src, ep).await?);
-        }
+    if silent.is_empty() {
+        others.clear();
     }
+    others.extend(bridged.claimed);
     let own: Vec<&EndpointDesc> = descs.iter().filter(|d| !others.contains(&d.ep)).collect();
     let endpoints = scan(src, &own).await?;
     let names = names(src, 0, CLUSTER_BASIC_INFORMATION).await;
@@ -1067,12 +1076,33 @@ async fn missing_names(src: &impl Attributes, node: &StoredNode) -> Vec<(u16, Na
     out
 }
 
-/// Une fois par session avec un pont déjà décrit : ajoute les appareils qu'il expose en plus, et redemande
-/// les noms qui manquent. Un échec ne change rien. `true` : il y a de nouveaux appareils à suivre.
+/// Complète un nœud avec les noms qu'il donne enfin ; rien de connu n'est effacé.
+fn fill_names(n: &mut StoredNode, names: Names) {
+    let first_product = names.product.clone().filter(|_| n.product.is_none());
+    if let Some(name) = names.label.or(first_product) {
+        n.name = name;
+    }
+    n.product = names.product.or(n.product.take());
+    n.vendor = names.vendor.or(n.vendor.take());
+}
+
+/// Une fois par session avec un nœud déjà décrit : redemande les noms qui manquent et, pour un pont,
+/// ajoute les appareils qu'il expose en plus. Un échec ne change rien. `true` : il y a de nouveaux appareils à suivre.
 async fn complete_description(ctx: &Ctx, node_id: u64, conn: &Connection) -> bool {
-    let Some(node) = ctx.node(node_id).filter(is_bridge) else {
+    let Some(node) = ctx.node(node_id) else {
         return false;
     };
+    // Fabricant et produit sont obligatoires : s'il en manque un, c'est qu'il n'a pas répondu.
+    if node.vendor.is_none() || node.product.is_none() {
+        let names = names(conn, 0, CLUSTER_BASIC_INFORMATION).await;
+        if names.vendor.is_some() || names.product.is_some() {
+            ctx.update_node(node_id, |n| fill_names(n, names));
+            announce_described(ctx, node_id);
+        }
+    }
+    if !is_bridge(&node) {
+        return false;
+    }
     let found = new_bridged(conn, &node).await.unwrap_or_else(|e| {
         log::warn!("pont {node_id:016X} : nouveaux appareils non cherchés : {e:#}");
         Vec::new()
@@ -1266,6 +1296,14 @@ async fn subscribe(
     (floor_s, ceiling_s): (u16, u16),
 ) -> Result<u64> {
     let node_id = routes.node_id;
+    // Les rapports d'une souscription qu'on remplace passent d'abord : lus après, ils remettraient
+    // d'anciennes valeurs.
+    while let Some(ev) = conn.try_recv_event() {
+        if ev.protocol_header.opcode == Ph::INTERACTION_OPCODE_REPORT_DATA {
+            handle_reports(ctx, routes, &ev);
+            ack_report(conn, &ev).await?;
+        }
+    }
     let priming = timeout(
         REQUEST_TIMEOUT,
         conn.im_subscribe_request_paths(paths, false, floor_s, ceiling_s),
@@ -1787,6 +1825,42 @@ mod tests {
         assert_eq!(named.len(), 1);
         assert_eq!(named[0].0, 3);
         assert_eq!(named[0].1.label.as_deref(), Some("Volet salon"));
+        // Pour le nœud lui-même aussi, sans effacer ce qu'on savait.
+        let mut stored = StoredNode {
+            name: "Nom d'annonce".into(),
+            vendor: Some("Marque".into()),
+            ..Default::default()
+        };
+        let late = Names {
+            product: Some("Capteur".into()),
+            ..Default::default()
+        };
+        fill_names(&mut stored, late);
+        assert_eq!(stored.name, "Capteur");
+        assert_eq!(stored.product.as_deref(), Some("Capteur"));
+        assert_eq!(stored.vendor.as_deref(), Some("Marque"));
+    }
+
+    #[tokio::test]
+    async fn a_silent_endpoint_of_the_bridge_itself_is_never_forgotten() {
+        // La sonde du pont (2) n'est pas dans sa liste d'appareils exposés.
+        let mut node = FakeNode::bridge();
+        node.endpoint(0, &[0x16], &[CLUSTER_POWER_SOURCE], &[1, 2, 3, 4, 7, 8]);
+        node.endpoint(2, &[0x0302], &[CLUSTER_TEMPERATURE], &[]);
+        // Un volet composé, dont le moteur (8) n'est que dans sa propre liste.
+        node.endpoint(1, &[DEVICE_TYPE_AGGREGATOR], &[], &[3, 4, 7]);
+        node.endpoint(7, &[0x0202], &[CLUSTER_BRIDGED_BASIC], &[8]);
+        node.endpoint(8, &[], &[CLUSTER_WINDOW_COVERING], &[]);
+        let whole = describe(&node).await.unwrap();
+        assert_eq!(whole.endpoints.temperature_endpoint, Some(2));
+        assert_eq!(whole.bridged.len(), 3);
+        node.silent(2, CLUSTER_DESCRIPTOR, 1, u32::MAX);
+        assert!(describe(&node).await.is_err());
+        node.silent(2, CLUSTER_DESCRIPTOR, 1, 0);
+        node.silent(8, CLUSTER_DESCRIPTOR, 1, u32::MAX);
+        let found = describe(&node).await.unwrap();
+        assert_eq!(found.bridged.len(), 2);
+        assert_eq!(found.endpoints, whole.endpoints);
     }
 
     #[tokio::test]
