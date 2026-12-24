@@ -38,6 +38,8 @@
     <button id="affichage-open" class="bar-btn" type="button" aria-haspopup="dialog" aria-label="Affichage"><span class="ico" data-ico="sliders"></span><span class="bar-label">Affichage</span></button>
   </div>
   <div id="alert-slot" hidden></div>
+  <!-- La demande d'un agent d'IA à valider : au-dessus du contenu, dans tous les onglets. -->
+  <div id="requests-slot" class="requests-slot" hidden></div>
   <main id="view"></main>
   <nav id="tabs" aria-label="Navigation principale" hidden>
     <a href="#maison" id="tab-devices" data-tab="devices" aria-current="page"><span class="ico" data-ico="tabHome"></span><span>Maison</span></a>
@@ -84,6 +86,7 @@
     <h2 id="sheet-title"></h2>
     <button id="sheet-close" class="ghost" type="button">Fermer</button>
   </header>
+  <div id="sheet-requests" class="requests-slot" hidden></div>
   <div id="sheet-body"></div>
 </aside>
 

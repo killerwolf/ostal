@@ -48,6 +48,18 @@ pub fn rules_with(set: &RuleSet, is_light: &dyn Fn(u64) -> bool) -> Result<(), A
     face_rules(set, is_light)
 }
 
+/// Refuse une règle activée qui ne partirait jamais, sauf si elle était déjà ainsi dans `stored`. À part
+/// de [`rules`], que l'import d'une sauvegarde emploie : une vieille règle ne fait pas tout refuser.
+pub fn possible_rules(set: &RuleSet, stored: &RuleSet) -> Result<(), ApiError> {
+    match set.impossible_rule(Some(stored)) {
+        None => Ok(()),
+        Some((rule, why)) => Err(bad(&format!(
+            "la règle « {} » ne partirait jamais : {why}",
+            rule.name
+        ))),
+    }
+}
+
 fn face_rules(set: &RuleSet, is_light: &dyn Fn(u64) -> bool) -> Result<(), ApiError> {
     use std::collections::HashSet;
     // Les règles « sous visage » : celles du filtre, puis celles qu'une lumière allumée par elles
@@ -363,6 +375,44 @@ mod tests {
         assert_eq!(plan(&none).unwrap_err().code, ErrorCode::PlanWithoutFloor);
         p.floors[0].name = "x".repeat(MAX_NAME + 1);
         assert!(plan(&p).is_err());
+    }
+
+    #[test]
+    fn a_rule_that_can_never_run_is_refused_unless_it_was_already_there() {
+        use protocol::automation::{Condition, Trigger};
+        let days = |days| Trigger::Time {
+            hour: 21,
+            minute: 30,
+            days,
+        };
+        let mut no_day = Rule::new(1);
+        no_day.name = "Volets".into();
+        no_day.trigger = days([false; 7]);
+        let mut empty_range = Rule::new(2);
+        empty_range.conditions = vec![Condition::TimeBetween {
+            from: (22, 0),
+            to: (22, 0),
+        }];
+        for (rule, word) in [(no_day, "jour"), (empty_range, "plage")] {
+            let set = RuleSet {
+                rules: vec![rule.clone()],
+                ..RuleSet::default()
+            };
+            let none = RuleSet::default();
+            let error = possible_rules(&set, &none).unwrap_err();
+            let text = format!("{error:?}");
+            assert!(text.contains(word) && text.contains(&rule.name), "{text}");
+            // Une ancienne sauvegarde s'importe toujours.
+            assert!(rules(&set).is_ok());
+            // Déjà enregistrée ainsi : elle ne bloque ni les autres règles, ni son propre arrêt.
+            let mut more = set.clone();
+            more.rules.push(Rule::new(3));
+            assert!(possible_rules(&more, &set).is_ok());
+            more.rules[0].enabled = false;
+            assert!(possible_rules(&more, &none).is_ok());
+            // Désactivée ainsi, elle ne se réactive pas telle quelle.
+            assert!(possible_rules(&set, &more).is_err());
+        }
     }
 
     #[test]

@@ -496,7 +496,15 @@ impl Client {
     /// Ouvre un WebSocket (`protocol` = version annoncée dans l'URL).
     pub async fn ws(&self, token: &str, protocol: u32) -> Result<WebSocketStream<Tls>, Resp> {
         let tcp = TcpStream::connect(self.addr).await.unwrap();
-        self.ws_over(tcp, token, protocol).await
+        self.ws_over(tcp, token, &format!("protocol={protocol}"))
+            .await
+    }
+
+    /// Comme `ws`, en demandant le signe de vie régulier (`alive=1`).
+    pub async fn ws_alive(&self, token: &str, protocol: u32) -> Result<WebSocketStream<Tls>, Resp> {
+        let tcp = TcpStream::connect(self.addr).await.unwrap();
+        self.ws_over(tcp, token, &format!("protocol={protocol}&alive=1"))
+            .await
     }
 
     /// Comme `ws`, avec un tampon de réception minuscule : le client « avale » très peu.
@@ -504,22 +512,20 @@ impl Client {
         let socket = TcpSocket::new_v4().unwrap();
         socket.set_recv_buffer_size(2048).unwrap();
         let tcp = socket.connect(self.addr).await.unwrap();
-        self.ws_over(tcp, token, protocol).await
+        self.ws_over(tcp, token, &format!("protocol={protocol}"))
+            .await
     }
 
     async fn ws_over(
         &self,
         tcp: TcpStream,
         token: &str,
-        protocol: u32,
+        query: &str,
     ) -> Result<WebSocketStream<Tls>, Resp> {
         let tls = self.handshake(tcp).await;
-        let mut request = format!(
-            "wss://localhost:{}/api/ws?protocol={protocol}",
-            self.addr.port()
-        )
-        .into_client_request()
-        .unwrap();
+        let mut request = format!("wss://localhost:{}/api/ws?{query}", self.addr.port())
+            .into_client_request()
+            .unwrap();
         request
             .headers_mut()
             .insert("Authorization", format!("Bearer {token}").parse().unwrap());

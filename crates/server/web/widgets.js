@@ -67,8 +67,8 @@ export function originInfo(loc, publicOrigin) {
     warning: usable
       ? ""
       : wanted !== ""
-        ? `Ouvrez l'app par son adresse publique (${wanted.replace(/^https:\/\//, "")}) ou en .ts.net (Tailscale) : les raccourcis et le widget ne savent pas joindre celle-ci.`
-        : "Ouvrez l'app par son adresse en .ts.net (Tailscale) : les raccourcis et le widget ne savent pas joindre celle-ci.",
+        ? `Ouvrez l'app par son adresse publique (${wanted.replace(/^https:\/\//, "")}) ou par celle de l'accès à distance (en .ts.net) : les raccourcis et le widget ne savent pas joindre celle-ci.`
+        : "Ouvrez l'app par son adresse d'accès à distance (en .ts.net) : les raccourcis et le widget ne savent pas joindre celle-ci.",
   };
 }
 
@@ -80,7 +80,7 @@ function body(origin, label) {
 
 /** Prépare les quatre raccourcis (nouveau jeton de mode). `request` est `api.request`. */
 export async function prepareShortcuts(request, origin, label) {
-  const result = await request("POST", "/api/tokens/mode/shortcuts", body(origin, label));
+  const result = await request("POST", "/api/tokens/mode/shortcuts", body(origin, label), { timeout: 90_000 }); // le Mac signe les quatre en 55 s au plus
   const shortcuts = Array.isArray(result?.shortcuts) ? result.shortcuts : [];
   const ok = shortcuts.length === SHORTCUT_NAMES.length
     && shortcuts.every((s) => SHORTCUT_NAMES.includes(s?.name) && typeof s?.url === "string" && s.url.startsWith("/app/raccourcis/perso/"));

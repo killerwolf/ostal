@@ -324,6 +324,11 @@ impl Confirmations {
         }
     }
 
+    /// Cette personne a-t-elle encore une demande à valider ? `live` : voir [`Self::list_for_at`].
+    pub fn has_pending_for_at(&self, user_id: &str, now: f64, live: &dyn Fn(&str) -> bool) -> bool {
+        !self.list_for_at(user_id, now, live).is_empty()
+    }
+
     /// Les demandes à valider de cette personne, les plus anciennes d'abord. `live` dit si l'agent
     /// existe encore (révoqué ou expiré : sa demande ne se montre plus).
     pub fn list_for_at(
@@ -571,6 +576,8 @@ mod tests {
         assert_eq!(c.list_for_at("u1", 1.0, &alive).len(), 1);
         // L'agent révoqué : plus rien à valider.
         assert!(c.list_for_at("u1", 1.0, &|_| false).is_empty());
+        assert!(c.has_pending_for_at("u1", 1.0, &alive));
+        assert!(!c.has_pending_for_at("u1", 1.0, &|_| false));
         assert_eq!(
             c.decide_at("u1", &t.id, true, 1.0, &|_| false, &allowed),
             Err(DecideError::Unknown)

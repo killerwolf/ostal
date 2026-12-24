@@ -49,7 +49,7 @@ try {
   assert.equal(typeof snap.devices[0].device.node_id, "string");
 
   const off = await fetch(`${base}/api/devices/1/on-off`, { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ command: "Off" }) });
-  assert.equal(off.status, 204);
+  assert.equal(off.status, 202);
   const reading = await waitFor((m) => m.type === "event" && m.event.type === "reading" && m.event.node_id === "1" && m.event.metric === "on_off");
   assert.equal(reading.event.value, 0);
   assert.equal(reading.seq, snap.seq + 1);

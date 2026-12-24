@@ -509,8 +509,7 @@ export function mountPlan(root, ctx) {
         // par `opening` pour un capteur d'ouverture.
         const symbol = k.symbol ?? (dev.info.caps.contact && k.opening === "Window" ? "Window" : symbolOf(dev));
         const shown = symbol === dev.info.icon ? dev : { ...dev, info: { ...dev.info, icon: symbol } };
-        const e = ctx.getExpect(id);
-        const t = tileOf(shown, e && Date.now() - e.at < 5000 ? e : null);
+        const t = tileOf(shown, ctx.getExpect(id));
         group.setAttribute("class", `pi${t.lit ? " lit" : ""}${t.iconWarn || t.valueWarn || t.lowBattery ? " warn" : ""}${t.small?.kind === "err" ? " err" : ""}`);
         setIcon(icon, planIcon(symbol, t.iconWarn, t.icon));
         const shutter = shutterState(ctx.getPlan(), devices(), item.id);

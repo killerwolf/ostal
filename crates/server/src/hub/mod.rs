@@ -210,6 +210,13 @@ pub struct Hub {
 
 type ApiResult<T> = Result<T, ApiError>;
 
+/// Une commande acceptée dont on attend la fin (voir `Hub::track`).
+pub struct Tracked {
+    /// Le numéro donné à l'app, repris par l'événement `command_result`.
+    pub id: u64,
+    pub outcome: tokio::sync::oneshot::Receiver<crate::cover_reply::End>,
+}
+
 /// Le droit de changer les jetons, sans attendre : une préparation en cours (signature des
 /// raccourcis, quelques secondes) répond « occupé » au lieu de faire la queue.
 fn try_change(store: &UserTokens) -> ApiResult<Change<'_>> {
@@ -632,10 +639,7 @@ impl Hub {
         }
         if let (false, Event::NodeRemoved(id)) = (internal, event) {
             // Le plan ne garde pas un appareil oublié (c'est l'interface qui le faisait).
-            self.update_document(
-                |st| st.plan.remove_device(*id).then_some(()),
-                Document::Plan,
-            );
+            self.update_plan(|st| st.plan.remove_device(*id).then_some(()));
         }
     }
 
@@ -653,6 +657,13 @@ impl Hub {
             }
             Event::Status { node_id, status } => {
                 if let Some(d) = st.devices.get_mut(node_id) {
+                    // Un nouvel essai n'est pas un retour : l'appareil reste « ne répond plus »,
+                    // pour tous les clients (et dans l'état complet), jusqu'à « en ligne ».
+                    if *status == NodeStatus::Connecting
+                        && matches!(d.status, NodeStatus::Unreachable { .. })
+                    {
+                        return false;
+                    }
                     d.status = status.clone();
                 }
             }
@@ -741,6 +752,20 @@ impl Hub {
         let message = ServerMessage::Event { seq: st.seq, event };
         if let Some(json) = to_json(&message) {
             // `send` ne bloque jamais : au pire, les lecteurs trop lents perdent des messages.
+            let _ = self.tx.send(json);
+        }
+    }
+
+    /// Dit à toutes les apps comment une commande s'est terminée ; seule celle qui a reçu ce numéro
+    /// s'en sert.
+    pub fn publish_command_result(&self, result: wire::CommandResult) {
+        let mut st = self.lock();
+        st.seq += 1;
+        if self.tx.receiver_count() == 0 {
+            return;
+        }
+        let seq = st.seq;
+        if let Some(json) = to_json(&wire::ExtraEvent { seq, event: result }) {
             let _ = self.tx.send(json);
         }
     }
@@ -1374,20 +1399,61 @@ impl Hub {
         })
     }
 
+    /// Envoie une commande et garde de quoi apprendre comment elle finit : `send` reçoit le numéro
+    /// de l'attente ([`Hub::set_on_off_for`], [`Hub::set_cover_for`]).
+    pub fn track(&self, send: impl FnOnce(u64) -> ApiResult<()>) -> ApiResult<Tracked> {
+        let (id, outcome) = crate::cover_reply::register_person();
+        match send(id) {
+            Ok(()) => Ok(Tracked { id, outcome }),
+            Err(e) => {
+                drop(crate::cover_reply::take(id));
+                Err(e)
+            }
+        }
+    }
+
     pub fn set_on_off(&self, node_id: u64, command: OnOffCommand) -> ApiResult<()> {
+        self.set_on_off_for(node_id, command, 0)
+    }
+
+    pub fn set_on_off_for(
+        &self,
+        node_id: u64,
+        command: OnOffCommand,
+        request: u64,
+    ) -> ApiResult<()> {
         if !self.device_info(node_id)?.caps.on_off {
             return Err(ApiError::with_detail(
                 ErrorCode::BadRequest,
                 "cet appareil n'a pas de marche/arrêt",
             ));
         }
-        self.send(Command::SetOnOff { node_id, command })
+        self.send(Command::SetOnOff {
+            node_id,
+            command,
+            request,
+        })
     }
 
     pub fn set_cover(&self, node_id: u64, command: CoverCommand) -> ApiResult<()> {
+        self.set_cover_for(node_id, command, 0, None)
+    }
+
+    /// `valid_until` (secondes Unix) : passé cette date, un ordre encore dans la file d'une
+    /// extension n'est plus envoyé.
+    pub fn set_cover_for(
+        &self,
+        node_id: u64,
+        command: CoverCommand,
+        request: u64,
+        valid_until: Option<f64>,
+    ) -> ApiResult<()> {
         let info = self.device_info(node_id)?;
         if protocol::events::is_extension_id(node_id) {
-            return self.extension_cover(node_id, command);
+            // Un ordre donné à la main annule le second essai d'une règle, qui le déferait.
+            let _ = self.send(Command::ExtensionOrder(node_id));
+            let mut reply = crate::cover_reply::take(request);
+            return self.extension_cover_replying(node_id, command, valid_until, &mut reply);
         }
         if !info.caps.cover {
             return Err(ApiError::with_detail(
@@ -1401,13 +1467,11 @@ impl Hub {
                 "position invalide (0 à 100)",
             ));
         }
-        self.send(Command::SetCover { node_id, command })
-    }
-
-    /// Un ordre à un volet d'extension (Somfy) : mis en file (jamais d'appel réseau ici), montré
-    /// aussitôt comme « dernier ordre ». Un volet RTS ne sait qu'ouvrir et fermer.
-    fn extension_cover(&self, node_id: u64, command: CoverCommand) -> ApiResult<()> {
-        self.extension_cover_replying(node_id, command, &mut None)
+        self.send(Command::SetCover {
+            node_id,
+            command,
+            request,
+        })
     }
 
     /// Un ordre de volet demandé par une règle (`Event::CoverRequested`) : `reply` apprend si
@@ -1436,7 +1500,7 @@ impl Hub {
         let mut reply = reply;
         let result = self
             .device_info(node_id)
-            .and_then(|_| self.extension_cover_replying(node_id, command, &mut reply));
+            .and_then(|_| self.extension_cover_replying(node_id, command, None, &mut reply));
         // Refusé avant d'atteindre la file : on le dit (sinon la file a répondu, ou répondra).
         if let Err(e) = &result {
             crate::cover_reply::answer(
@@ -1450,11 +1514,14 @@ impl Hub {
         result
     }
 
+    /// Un ordre à un volet d'extension (Somfy) : mis en file (jamais d'appel réseau ici), montré
+    /// aussitôt comme « dernier ordre ». Un volet RTS ne sait qu'ouvrir et fermer.
     /// `reply` n'est pris (et répondu par la file) que si l'ordre atteint l'extension.
     fn extension_cover_replying(
         &self,
         node_id: u64,
         command: CoverCommand,
+        valid_until: Option<f64>,
         reply: &mut Option<crate::cover_reply::Reply>,
     ) -> ApiResult<()> {
         use crate::extensions::overkiz::Order;
@@ -1477,6 +1544,7 @@ impl Hub {
             node_id,
             order,
             now_unix(),
+            valid_until,
             reply.take(),
         );
         self.sync_extension_devices();
@@ -1490,9 +1558,22 @@ impl Hub {
                 ErrorCode::Unavailable,
                 "Somfy refuse l'identifiant ou le mot de passe : corrigez-les dans Ostal Server, sur le Mac",
             ),
-            OrderError::Offline => ApiError::with_detail(
+            OrderError::Offline { wait_s } => ApiError::with_detail(
                 ErrorCode::Unavailable,
-                "Somfy ne répond pas : réessayez dans une minute ou deux",
+                format!("Somfy ne répond pas, ordre non exécuté : réessayez dans {wait_s} s"),
+            ),
+            OrderError::Limited { wait_s } => ApiError::with_detail(
+                ErrorCode::Unavailable,
+                format!(
+                    "Somfy reçoit trop de demandes, ordre non exécuté : réessayez dans {} min",
+                    wait_s.div_ceil(60)
+                ),
+            ),
+            OrderError::Refused { wait_s } => ApiError::with_detail(
+                ErrorCode::Unavailable,
+                format!(
+                    "Somfy vient de refuser ce volet, ordre non exécuté : réessayez dans {wait_s} s"
+                ),
             ),
             OrderError::Busy => ApiError::with_detail(
                 ErrorCode::Busy,
@@ -1603,8 +1684,16 @@ impl Hub {
                 }
             }
         }
-        for event in &events {
-            self.apply_with(event, true);
+        for event in events {
+            self.apply_with(&event, true);
+            // Le moteur des règles apprend aussi ces appareils : leur nom, et s'ils sont injoignables
+            // (#46). Pas la position : un volet RTS n'en a pas, ce n'est que le dernier ordre.
+            if matches!(
+                event,
+                Event::Node(_) | Event::NodeRemoved(_) | Event::Status { .. }
+            ) {
+                let _ = self.send(Command::ExtensionDevice(Box::new(event)));
+            }
         }
     }
 
@@ -1621,17 +1710,23 @@ impl Hub {
 
     pub fn set_plan(&self, plan: HomePlan) -> ApiResult<()> {
         validate::plan(&plan)?;
-        self.replace_document(Document::Plan, move |st| {
-            // Un client plus ancien efface `opening` sans le savoir : on garde le réglage connu.
-            let mut plan = plan;
-            plan.keep_openings_from(&st.plan);
-            plan.keep_shutters_from(&st.plan);
-            plan.prune_shutters();
-            st.plan = plan;
-        })
+        let _write = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        // Un client plus ancien efface `opening` sans le savoir : on garde le réglage connu.
+        let mut plan = plan;
+        let known = self.plan();
+        plan.keep_openings_from(&known);
+        plan.keep_shutters_from(&known);
+        plan.prune_shutters();
+        self.save_document(PLAN_FILE, &plan)?;
+        let mut st = self.lock();
+        st.plan = plan;
+        self.publish_plan(&mut st);
+        Ok(())
     }
 
     pub fn set_rules(&self, rules: RuleSet) -> ApiResult<()> {
+        let _write = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        validate::possible_rules(&rules, &self.rules())?;
         {
             // Une lumière est un appareil que son propriétaire a rangé comme tel (icône « Lumière »).
             let st = self.lock();
@@ -1642,79 +1737,56 @@ impl Hub {
             })?;
         }
         let list: Vec<Rule> = rules.rules.clone();
-        self.replace_document(Document::Rules, move |st| st.rules = rules)?;
+        self.save_document(RULES_FILE, &rules)?;
+        let mut st = self.lock();
+        st.rules = rules;
+        let event = WireEvent::RulesChanged {
+            rules: TextIds(st.rules.clone()),
+        };
+        self.publish(&mut st, event);
+        drop(st);
+        // Toujours sous `write_lock` : deux enregistrements de suite arrivent au moteur dans l'ordre.
         self.send(Command::SetRules(list))
     }
 
-    fn replace_document(
-        &self,
-        document: Document,
-        set: impl FnOnce(&mut HubState),
-    ) -> ApiResult<()> {
-        let _write = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut st = self.lock();
-        set(&mut st);
-        self.persist_and_publish(st, document).1
+    /// Écrit un document envoyé par un client, **avant** de le montrer : si l'écriture échoue, rien ne
+    /// change, ni en mémoire, ni chez les clients, ni dans le moteur (#45), comme pour le mode.
+    /// Appelé avec `write_lock` pris, et sans le verrou de l'état : l'écriture (fsync) est lente.
+    fn save_document<T: serde::Serialize>(&self, file: &str, document: &T) -> ApiResult<()> {
+        if self.demo {
+            return Ok(());
+        }
+        persistence::save_json(&self.data_dir.join(file), document)
+            .map_err(|e| internal("enregistrement du plan ou des règles", &e))
     }
 
-    /// Modifie un document si `change` retourne `Some` ; l'écrit et le diffuse.
-    fn update_document(
-        &self,
-        change: impl FnOnce(&mut HubState) -> Option<()>,
-        document: Document,
-    ) {
+    fn publish_plan(&self, st: &mut HubState) {
+        let event = WireEvent::PlanChanged {
+            plan: TextIds(st.plan.clone()),
+        };
+        self.publish(st, event);
+    }
+
+    /// Le serveur corrige lui-même le plan (appareil oublié) si `change` rend `Some` ; l'écrit et le
+    /// diffuse.
+    fn update_plan(&self, change: impl FnOnce(&mut HubState) -> Option<()>) {
         let _write = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut st = self.lock();
         if change(&mut st).is_some() {
-            let _ = self.persist_and_publish(st, document);
+            self.persist_and_publish_plan(st);
         }
     }
 
-    /// Enregistre puis diffuse un document. **Appelé avec `write_lock` pris** (il sérialise les
-    /// écrivains : personne d'autre ne change le plan ni les règles entre-temps).
-    ///
-    /// L'écriture (fsync) se fait **sans** le verrou de l'état, comme pour le mode
-    /// (`change_mode_with`) : les lectures des clients et du moteur ne l'attendent pas. Le verrou
-    /// est donc rendu, puis repris pour diffuser ; l'appelant récupère le garde rendu (le verrou
-    /// n'est jamais tenu pendant l'écriture) et le résultat de l'écriture.
-    fn persist_and_publish<'a>(
-        &'a self,
-        st: MutexGuard<'a, HubState>,
-        document: Document,
-    ) -> (MutexGuard<'a, HubState>, ApiResult<()>) {
-        // Copie de ce qui s'écrit, prise sous le verrou ; le verrou est rendu avant l'écriture.
-        enum Payload {
-            Plan(HomePlan),
-            Rules(RuleSet),
-        }
-        let payload = match document {
-            Document::Plan => Payload::Plan(st.plan.clone()),
-            Document::Rules => Payload::Rules(st.rules.clone()),
-        };
+    /// Enregistre puis diffuse le plan que le serveur vient de corriger (appareil ou caméra oublié).
+    /// Diffusé même si l'écriture échoue : l'objet n'existe plus, la mémoire fait foi tant que le
+    /// serveur tourne. **Appelé avec `write_lock` pris** (personne d'autre ne change le plan
+    /// entre-temps) ; le verrou de l'état est rendu pendant l'écriture.
+    fn persist_and_publish_plan(&self, st: MutexGuard<'_, HubState>) {
+        let plan = st.plan.clone();
         drop(st);
-        let saved = if self.demo {
-            Ok(())
-        } else {
-            match &payload {
-                Payload::Plan(plan) => persistence::save_json(&self.data_dir.join(PLAN_FILE), plan),
-                Payload::Rules(rules) => {
-                    persistence::save_json(&self.data_dir.join(RULES_FILE), rules)
-                }
-            }
-        };
-        let mut st = self.lock();
-        // Diffusé même si l'écriture échoue : la mémoire fait foi tant que le serveur tourne.
-        let event = match document {
-            Document::Plan => WireEvent::PlanChanged {
-                plan: TextIds(st.plan.clone()),
-            },
-            Document::Rules => WireEvent::RulesChanged {
-                rules: TextIds(st.rules.clone()),
-            },
-        };
-        self.publish(&mut st, event);
-        let saved = saved.map_err(|e| internal("enregistrement du plan ou des règles", &e));
-        (st, saved)
+        // L'erreur est déjà au journal.
+        let _ = self.save_document(PLAN_FILE, &plan);
+        self.publish_plan(&mut self.lock());
     }
 
     // -----------------------------------------------------------------------
@@ -1986,12 +2058,6 @@ const CSV_MAX_POINTS: usize = 200_000;
 
 const PLAN_FILE: &str = "maison.json";
 const RULES_FILE: &str = "regles.json";
-
-#[derive(Clone, Copy)]
-enum Document {
-    Plan,
-    Rules,
-}
 
 /// L'appareil d'un événement (pour le nom dans une notification).
 fn event_node(event: &Event) -> Option<u64> {
@@ -2698,6 +2764,48 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// #45 : si l'écriture échoue, rien n'a changé : ni pour ce serveur, ni pour les clients, ni pour
+    /// le moteur des règles.
+    #[test]
+    fn a_plan_or_rules_that_cannot_be_saved_change_nothing() {
+        let dir = temp("docs-plein");
+        let (hub, mut commands) = hub_with(&dir, 16);
+        let mut sub = hub.subscribe();
+        for file in [PLAN_FILE, RULES_FILE] {
+            // Le fichier temporaire est un dossier : impossible d'écrire.
+            std::fs::create_dir(dir.join(file).with_extension("json.tmp")).unwrap();
+        }
+        let mut plan = HomePlan::default();
+        plan.floors[0].name = "Perdu".into();
+        assert!(hub.set_plan(plan).is_err());
+        let mut rules = RuleSet::default();
+        rules.rules.push(Rule::new(9));
+        assert!(hub.set_rules(rules).is_err());
+        assert_ne!(hub.plan().floors[0].name, "Perdu");
+        assert!(hub.rules().rules.is_empty());
+        assert!(commands.try_recv().is_err());
+        assert!(sub.rx.try_recv().is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_rule_that_can_never_run_is_not_saved() {
+        let dir = temp("regle-impossible");
+        let (hub, mut commands) = hub_with(&dir, 16);
+        let mut rule = Rule::new(9);
+        rule.trigger = protocol::automation::Trigger::Time {
+            hour: 8,
+            minute: 0,
+            days: [false; 7],
+        };
+        let mut rules = RuleSet::default();
+        rules.rules.push(rule);
+        let error = hub.set_rules(rules).unwrap_err();
+        assert_eq!(error.code, ErrorCode::BadRequest);
+        assert!(commands.try_recv().is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn history_is_windowed_and_bounded() {
         let dir = temp("hist");
@@ -2867,6 +2975,81 @@ pub(crate) mod tests {
         // L'export CSV ignore `buckets`.
         let csv = hub.history_csv(7, &q(Some(10), None)).unwrap();
         assert_eq!(csv.lines().count(), 6_001);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Un appareil en panne reste « ne répond plus » pendant les nouveaux essais, y compris dans
+    /// l'état complet d'une app qui vient de se connecter ; seul « en ligne » finit la panne.
+    #[test]
+    fn a_retry_does_not_hide_an_outage() {
+        let dir = temp("retry-outage");
+        let (hub, _rx) = hub_with(&dir, 16);
+        let status = |status| hub.apply(&Event::Status { node_id: 7, status });
+        let now = || hub.current_snapshot().devices[0].status.clone();
+        hub.apply(&node(7));
+        status(NodeStatus::Connecting);
+        assert_eq!(now(), WireStatus::Connecting, "premier essai, au démarrage");
+        status(NodeStatus::Unreachable {
+            error: "pas de réponse".into(),
+            retry_in_s: 5,
+        });
+        let seq = hub.current_snapshot().seq;
+        let mut rx = hub.subscribe().rx;
+        status(NodeStatus::Connecting);
+        assert!(matches!(now(), WireStatus::Unreachable { .. }));
+        assert!(rx.try_recv().is_err(), "le nouvel essai n'est pas diffusé");
+        assert_eq!(hub.current_snapshot().seq, seq, "pas de trou de numéro");
+        status(NodeStatus::Online);
+        assert_eq!(now(), WireStatus::Online);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Une commande suivie : l'appareil qui refuse est connu de celui qui attend ; l'événement est
+    /// ignoré par un client qui ne le connaît pas (app de bureau).
+    #[test]
+    fn a_tracked_command_tells_how_it_ended() {
+        let dir = temp("tracked");
+        let (hub, mut commands) = hub_with(&dir, 16);
+        hub.apply(&node(1));
+        let mut sent = hub
+            .track(|id| hub.set_on_off_for(1, OnOffCommand::Off, id))
+            .unwrap();
+        let Ok(Command::SetOnOff { request, .. }) = commands.try_recv() else {
+            panic!("commande non transmise");
+        };
+        assert_eq!(request, sent.id);
+        crate::cover_reply::answer_device(
+            crate::cover_reply::take(request),
+            &Err(anyhow::anyhow!("pas de réponse")),
+        );
+        assert_eq!(
+            sent.outcome.try_recv().unwrap(),
+            crate::cover_reply::End::Unknown("ne répond pas".into())
+        );
+        // Refusée tout de suite : aucune attente ne reste.
+        assert!(hub
+            .track(|id| hub.set_cover_for(1, CoverCommand::Position(101), id, None))
+            .is_err());
+
+        let mut rx = hub.subscribe().rx;
+        hub.publish_command_result(wire::CommandResult {
+            command: sent.id,
+            node_id: 1,
+            ok: false,
+            unknown: true,
+            detail: Some("ne répond pas".into()),
+        });
+        let json = rx.try_recv().unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["event"]["type"], "command_result");
+        assert_eq!(value["event"]["command"], sent.id.to_string());
+        let ServerMessage::Event { seq, event } = serde_json::from_str(&json).unwrap() else {
+            panic!("ce n'est pas un événement : {json}");
+        };
+        assert_eq!(
+            (seq, event),
+            (hub.current_snapshot().seq, WireEvent::Unknown)
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 

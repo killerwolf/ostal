@@ -536,7 +536,7 @@ fn room_openings(room: &Room, items: &[Item], devices: &BTreeMap<u64, Device>) -
 }
 
 /// Ce qui empêche d'envoyer un plan : le serveur exige au moins un étage.
-fn plan_problem(plan: &HomePlan) -> Option<String> {
+fn plan_problem(plan: &HomePlan, _: Option<&HomePlan>) -> Option<String> {
     if plan.floors.is_empty() {
         return Some("le plan doit avoir au moins un étage".to_string());
     }
@@ -2389,7 +2389,7 @@ mod tests {
     #[test]
     fn a_plan_with_a_bad_camera_value_is_never_sent() {
         let mut plan = HomePlan::default();
-        assert_eq!(plan_problem(&plan), None);
+        assert_eq!(plan_problem(&plan, None), None);
         let with = |fov: f32, range: f32, rotation: f32| {
             let mut plan = HomePlan::default();
             plan.floors[0].items.push(Item {
@@ -2406,19 +2406,19 @@ mod tests {
             });
             plan
         };
-        assert_eq!(plan_problem(&with(90.0, 3.0, 0.0)), None);
-        assert_eq!(plan_problem(&with(180.0, 50.0, 359.9)), None);
-        assert!(plan_problem(&with(5.0, 3.0, 0.0))
+        assert_eq!(plan_problem(&with(90.0, 3.0, 0.0), None), None);
+        assert_eq!(plan_problem(&with(180.0, 50.0, 359.9), None), None);
+        assert!(plan_problem(&with(5.0, 3.0, 0.0), None)
             .unwrap()
             .contains("ouverture"));
-        assert!(plan_problem(&with(90.0, 51.0, 0.0))
+        assert!(plan_problem(&with(90.0, 51.0, 0.0), None)
             .unwrap()
             .contains("portée"));
-        assert!(plan_problem(&with(90.0, 0.1, 0.0)).is_some());
-        assert!(plan_problem(&with(f32::NAN, 3.0, 0.0)).is_some());
-        assert!(plan_problem(&with(90.0, 3.0, 360.0)).is_some());
+        assert!(plan_problem(&with(90.0, 0.1, 0.0), None).is_some());
+        assert!(plan_problem(&with(f32::NAN, 3.0, 0.0), None).is_some());
+        assert!(plan_problem(&with(90.0, 3.0, 360.0), None).is_some());
         plan.floors.clear();
-        assert!(plan_problem(&plan).is_some());
+        assert!(plan_problem(&plan, None).is_some());
     }
 
     fn camera_item(id: u64, camera_id: u64, x: f32, rotation: f32) -> Item {

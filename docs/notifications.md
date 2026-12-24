@@ -34,7 +34,7 @@ Chaque appareil choisit ses catégories (toutes cochées au départ) :
 |---|---|---|
 | **Règles « Notifier »** | une règle d'automatisation exécute « Notifier » | le titre et le message de la règle (variables remplacées) |
 | **Détections caméra** | un passage détecté sur une caméra en **Surveillance** ([Détection](detection.md)) : **un seul message par événement** (voir plus bas), à la fin du passage ; si une [description](descriptions.md) est attendue, avec elle (45 s au plus après la fin) | « Personne · Entrée » ; la description et le niveau de menace, ou « Passage détecté à 14:05. » ; le toucher ouvre la fiche de l'événement |
-| **Pile faible** | une pile passe sous **15 %** ; un seul message, jusqu'à ce qu'elle remonte à 20 % ou plus (retenu même après un redémarrage du serveur). Un appareil qui ne donne pas de pourcentage : son signal « pile faible » (un message, jusqu'à ce qu'il redevienne correct). Dès qu'un pourcentage a été lu, c'est lui qui fait foi | « Capteur salon : pile à 12 %. » |
+| **Pile faible** | une pile passe sous **15 %** ; un seul message, jusqu'à ce qu'elle remonte à 20 % ou plus (retenu même après un redémarrage du serveur). Si aucun appareil n'a pu le recevoir, l'alerte revient à la mesure suivante. Un appareil qui ne donne pas de pourcentage : son signal « pile faible » (un message, jusqu'à ce qu'il redevienne correct). Dès qu'un pourcentage a été lu, c'est lui qui fait foi | « Capteur salon : pile à 12 %. » |
 | **Appareil injoignable** | un appareil ne répond plus depuis **10 minutes** ; un message par panne | « Prise du four ne répond plus depuis 10 minutes. » |
 | **Demandes d'un agent d'IA à valider** | un [agent d'IA](agents-ia.md#les-confirmations-e3) demande une action sensible (changer le mode, commander un appareil sensible…) ; **seulement les appareils de la personne à qui appartient l'agent**, jamais ceux des autres ; urgence haute, valable 5 minutes (la durée de la demande) | « Demande à valider : « Claude Code » attend votre accord dans l'app Ostal. » **Rien de plus** : ni le mode demandé, ni l'appareil, car le texte s'affiche sur l'écran verrouillé et « Vacances » dit que la maison est vide. Le toucher ouvre l'accueil, où la carte « Demandes à valider » attend |
 
@@ -69,12 +69,53 @@ Chaque appareil choisit ses catégories (toutes cochées au départ) :
 - Pour une alerte plus fine (seulement en mode Absent, seulement la porte d'entrée…), décochez
   « Détections caméra » et faites une règle « Quand une détection… seulement si le mode est Absent →
   Notifier » : elle arrive par la catégorie « Règles ».
+- **Internet coupé un moment** : le message attend et part au retour du réseau (voir
+  [plus bas](#internet-coupé-ou-service-saturé)).
 - Les alertes et détections partent en urgence **haute** (affichées tout de suite), valables 1 heure
   chez le service de push ; pile et pannes en urgence normale (24 h et 6 h).
 - **Jamais** dans le texte : l'adresse d'une caméra, un identifiant ou un mot de passe de caméra, un
   identifiant d'appareil brut, une adresse `rtsp://` ou IP, un chemin du Mac. Le serveur masque ce
   qui y ressemble (« <adresse> », « <appareil> », « ••• ») avant l'envoi, y compris dans les textes
   des règles. Un appareil sans nom s'appelle « Un appareil ».
+
+## Internet coupé ou service saturé
+
+Un message que le réseau n'a pas laissé passer (box qui redémarre, Internet coupé), ou que le service
+de push refuse pour l'instant (429, 5xx), **attend et repart** :
+
+- un nouvel essai 2 secondes après, puis 4, 8, 16, 32 et enfin toutes les 60 secondes ; si le service
+  dit combien de temps attendre (`Retry-After`), Ostal le respecte (10 minutes au plus, pour ne pas laisser périr une alerte). Un message neuf
+  fait essayer tout de suite. Dès qu'un message passe, les autres suivent ;
+- **chaque appareil a sa propre attente**, et les messages neufs passent avant les nouveaux essais : un
+  service muet ne retarde les autres appareils que de l'essai en cours (15 secondes au plus). Seule
+  exception, le premier message d'une panne : chaque appareil dont le service ne répond pas est essayé
+  une fois, à son tour, et les suivants attendent jusqu'à 15 secondes pour chacun ;
+- un message attend au plus **sa durée de vie** : 1 heure pour les règles et les détections (comptée
+  depuis le dernier passage de l'événement), 24 heures pour une pile, 6 heures pour un appareil
+  injoignable, 5 minutes pour une demande d'agent, 10 minutes pour un essai. **32 messages** au plus par
+  appareil : au-delà, sont abandonnés d'abord ceux dont un autre message en attente dit déjà
+  l'événement, puis les moins urgents (piles, appareils injoignables), puis les plus anciens ;
+- parti avec plus d'une minute de retard, il **dit l'heure de l'événement** : « À 14:05 : … » (« Le 22/12
+  à 14:05 : … » un autre jour), sauf si son texte la donne déjà ;
+- un message **devenu faux** ne part pas : l'appareil répond de nouveau, la pile a été changée, la demande
+  de l'agent a été traitée ou a expiré. Les choix de l'appareil sont relus avant chaque essai ;
+- **toujours un seul message par événement et par caméra** : les passages qui suivent pendant la coupure
+  s'ajoutent au message qui attend ; un passage plus grave le remplace. Une autre caméra a son propre
+  message. Si une règle et la détection parlent du même passage, une seule part ; décocher « Règles » ou
+  « Détections » pendant l'attente laisse partir l'autre ;
+- la question **« Est-ce bien vous ? »** remplace une alerte plus ancienne du même événement qui
+  attendait encore ; une alerte ne remplace jamais une question ;
+- si la connexion est coupée juste après l'envoi, Ostal ne sait pas si le message est arrivé : il le
+  renvoie. Les deux portent la même étiquette, pour que l'appareil n'en montre qu'un ;
+- un refus définitif n'est pas réessayé : abonnement disparu (404, 410), autre refus (400, 403…). Un
+  incident passager du Mac (disque plein, envoi impossible à lancer) est réessayé comme une coupure ;
+- l'attente est **en mémoire seulement** : si le serveur s'arrête ou redémarre, ces messages sont perdus
+  (l'arrêt n'attend pas). Une pile faible non reçue revient à la mesure suivante.
+
+L'erreur du dernier essai s'affiche sur la ligne de l'appareil dans la fenêtre du serveur, jusqu'au
+prochain envoi réussi.
+
+## Renouvellement de l'abonnement
 
 Le service de push renouvelle parfois un abonnement : le service worker se réabonne de lui-même,
 et l'app web renvoie l'abonnement au serveur **à chaque démarrage** (sans rien demander). Le nom
@@ -128,8 +169,8 @@ Dans `serveur/` (dossier 0700, fichiers 0600), **jamais exportés** dans une sau
   pas besoin d'être sur le tailnet pour **recevoir** une notification, seulement pour ouvrir la
   fiche ensuite.
 - 20 appareils abonnés au plus. Un message trop long est coupé (80 caractères de titre, 240 de corps).
-- Si le service de push est saturé (429, 5xx), un seul nouvel essai ; ensuite le message est perdu
-  (l'erreur s'affiche sur la ligne de l'appareil).
+- Une coupure d'Internet plus longue que la durée de vie d'un message, ou un redémarrage du serveur
+  pendant la coupure, le fait perdre ([détails](#internet-coupé-ou-service-saturé)).
 - Les seuils (15 % de pile, 10 minutes d'absence) ne se règlent pas : pour d'autres valeurs, faites
   une règle (« Quand la pile passe sous… », « Quand l'appareil reste injoignable N minutes ») avec
   « Notifier ».

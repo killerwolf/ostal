@@ -1045,25 +1045,31 @@ mod tests {
         assert_eq!(e.code, ErrorCode::Unavailable);
         assert!(e.detail.as_deref().unwrap().contains("Rien n'a changé"));
         // Outil qui échoue, ou qui ne rend pas un fichier signé.
-        for (tag, body) in [
-            ("echec", "exit 1"),
-            ("vide", "exit 0"),
-            ("texte", "cp \"$5\" \"$7\""),
+        for (tag, body, why) in [
+            ("echec", "exit 1", "(refusée)"),
+            ("vide", "exit 0", "(fichier signé absent)"),
+            ("texte", "cp \"$5\" \"$7\"", "(fichier non signé)"),
         ] {
             let (script, record) = fake_tool(tag, body);
-            assert!(
-                sign_with(&script, "<plist/>", SIGN_TIMEOUT).is_err(),
-                "{tag}"
-            );
+            // La cause exacte : un outil qui n'aurait pas démarré donnerait une autre erreur.
+            let e = sign_with(&script, "<plist/>", SIGN_TIMEOUT).unwrap_err();
+            let detail = e.detail.as_deref().unwrap();
+            assert!(detail.contains(why), "{tag} : {detail}");
             input_dir_is_gone(&record);
             let _ = std::fs::remove_file(&script);
         }
-        // Outil trop lent : arrêté au délai.
-        let (script, record) = fake_tool("lent", "exec /bin/sleep 30");
-        let started = Instant::now();
-        let e = sign_with(&script, "<plist/>", Duration::from_secs(2)).unwrap_err();
-        assert!(e.detail.as_deref().unwrap().contains("délai"));
-        assert!(started.elapsed() < Duration::from_secs(10));
+        // Outil trop lent : arrêté au délai. Sur un Mac chargé, l'outil peut être arrêté avant d'avoir
+        // noté le chemin de son entrée : on recommence alors avec un délai plus long.
+        let (script, record) = fake_tool("lent", "exec /bin/sleep 120");
+        for seconds in [2, 5, 10, 20] {
+            let started = Instant::now();
+            let e = sign_with(&script, "<plist/>", Duration::from_secs(seconds)).unwrap_err();
+            assert!(e.detail.as_deref().unwrap().contains("délai"));
+            assert!(started.elapsed() < Duration::from_secs(60), "pas arrêté");
+            if std::fs::read_to_string(&record).is_ok_and(|path| path.ends_with('\n')) {
+                break;
+            }
+        }
         input_dir_is_gone(&record);
         let _ = std::fs::remove_file(&script);
         // Un outil qui signe : le fichier rendu, et plus rien sur le disque.

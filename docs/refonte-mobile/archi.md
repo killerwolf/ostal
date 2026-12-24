@@ -167,8 +167,12 @@ n'apparaît que pour un élément installé (rien de grisé), les étapes sur un
 - **Liaison perdue** (`Mob-Liaison-perdue`) : **après un premier état**, ligne d'alerte « Plus de connexion à la
   maison · Réessayer » (44 pt), les tuiles gardent la dernière valeur, **inertes** (interrupteurs grisés, pas de
   toast d'échec). **Au démarrage à froid** : 3 s de squelettes, puis écran « Plus de connexion à la maison » +
-  « Vérifiez que le Mac serveur est allumé. » + « Réessayer » ; la reprise automatique continue (M-01, M-20).
+  un conseil selon l'endroit (« Le Mac serveur est éteint, en veille, ou n'est plus sur le Wi-Fi de la maison. » ; de
+  loin : le réseau de cet appareil et l'accès à distance) + « Réessayer » ; la reprise automatique continue (M-01, M-20).
   « Tailscale » n'est jamais écrit.
+- **Ordres** (notification brève, avec « Réessayer ») : « Commande non envoyée » (pas partie, ou refusée par le
+  serveur), « Ordre non exécuté » (l'appareil a refusé, ou l'ordre n'est jamais parti du serveur), « Ordre non confirmé »
+  (aucune réponse à temps : on ne sait pas). Rien si l'état attendu est déjà là. Jamais renvoyé tout seul.
 
 ## 5. La section de pièce (ex-tuile, v2 : coins droits, pleine largeur)
 

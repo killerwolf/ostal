@@ -83,8 +83,12 @@ pub struct RemoteDevice {
 pub enum OverkizError {
     /// Somfy refuse l'identifiant ou le mot de passe : ne jamais réessayer tel quel.
     Rejected,
-    /// Pas de réponse (hors ligne, délai, service en panne, limite de requêtes).
+    /// Pas de réponse (hors ligne, délai, service en panne).
     Unreachable,
+    /// « Trop de demandes » : Somfy veut qu'on attende, longtemps.
+    TooMany,
+    /// Somfy répond, mais refuse cet ordre-là (volet retiré du compte, file du Kit pleine…).
+    Refused,
     /// Réponse qui n'a pas la forme attendue.
     BadReply,
 }
@@ -196,9 +200,22 @@ pub fn parse_execution(body: &[u8]) -> Option<String> {
 
 /// La réponse de Somfy dit « trop de requêtes » (panne passagère, pas un refus du compte).
 fn too_many_requests(body: &[u8]) -> bool {
-    String::from_utf8_lossy(body)
-        .to_ascii_lowercase()
-        .contains("too many")
+    let body = String::from_utf8_lossy(body).to_ascii_lowercase();
+    ["too many", "too_many", "temporarily banned"]
+        .iter()
+        .any(|words| body.contains(words))
+}
+
+/// Une réponse autre que 200 à un appel de la session. (Le 401, session expirée, est vu avant.)
+fn refusal(status: u16, body: &[u8]) -> OverkizError {
+    match status {
+        // 403 : Somfy nous ferme la porte ; insister pourrait bloquer le compte.
+        403 | 429 => OverkizError::TooMany,
+        _ if too_many_requests(body) => OverkizError::TooMany,
+        408 => OverkizError::Unreachable,
+        400..=499 => OverkizError::Refused,
+        _ => OverkizError::Unreachable,
+    }
 }
 
 /// Le corps du formulaire de connexion : les deux valeurs en pourcentage, de sorte qu'un mot de
@@ -264,7 +281,8 @@ impl CurlOverkiz {
         curl::run(&config, TIMEOUT, self.proto, MAX_BYTES).map_err(|_| OverkizError::Unreachable)
     }
 
-    /// Ouvre une session. 4xx : identifiants refusés ; autre échec : injoignable.
+    /// Ouvre une session. 4xx : identifiants refusés, sauf 403 et 429 (trop de demandes) et 408 ;
+    /// autre échec : injoignable.
     fn login(&self, creds: &Credentials) -> Result<String, OverkizError> {
         let body = login_body(creds);
         let headers = [
@@ -281,10 +299,11 @@ impl CurlOverkiz {
                 .ok_or(OverkizError::BadReply),
             // Trop de requêtes : une panne passagère, pas un mauvais mot de passe. (Le texte exact
             // de Somfy n'est pas dans `overkiz-client` : on cherche « too many » sans casse.)
-            429 => Err(OverkizError::Unreachable),
-            400..=499 if too_many_requests(&reply.body) => Err(OverkizError::Unreachable),
-            400..=499 => Err(OverkizError::Rejected),
-            _ => Err(OverkizError::Unreachable),
+            // Un refus du compte est gardé sur le disque : un 403 ou un 408 n'en est pas un.
+            status => Err(match refusal(status, &reply.body) {
+                OverkizError::Refused => OverkizError::Rejected,
+                e => e,
+            }),
         }
     }
 
@@ -317,16 +336,14 @@ impl CurlOverkiz {
             let reply = self.send(method, path, &headers, body)?;
             match reply.status {
                 200 => return Ok(reply.body),
-                401 => {
+                401 if !too_many_requests(&reply.body) => {
                     *session = None;
                     // Un 401 juste après une connexion réussie : ce n'est pas le mot de passe.
                     if attempt == 1 {
                         return Err(OverkizError::Unreachable);
                     }
                 }
-                _ => {
-                    return Err(OverkizError::Unreachable);
-                }
+                status => return Err(refusal(status, &reply.body)),
             }
         }
         Err(OverkizError::Unreachable)
@@ -335,7 +352,13 @@ impl CurlOverkiz {
 
 impl OverkizApi for CurlOverkiz {
     fn devices(&self, creds: &Credentials) -> Result<Vec<RemoteDevice>, OverkizError> {
-        let body = self.call(creds, "GET", "/setup/devices", None)?;
+        let body = self
+            .call(creds, "GET", "/setup/devices", None)
+            .map_err(|e| match e {
+                // « Refusé » n'a de sens que pour un volet.
+                OverkizError::Refused => OverkizError::Unreachable,
+                e => e,
+            })?;
         parse_devices(&body).ok_or(OverkizError::BadReply)
     }
 
@@ -568,7 +591,7 @@ mod tests {
     }
 
     #[test]
-    fn too_many_requests_at_login_is_an_outage_not_a_refusal() {
+    fn too_many_requests_at_login_is_a_limit_not_a_refusal() {
         let (base, server) = serve(vec![
             "HTTP/1.1 400 Bad Request\r\nContent-Length: 40\r\nConnection: close\r\n\r\n{\"error\":\"Too many requests, try later\"}",
         ]);
@@ -577,8 +600,65 @@ mod tests {
             user: "a".into(),
             password: "b".into(),
         };
-        assert_eq!(api.devices(&creds), Err(OverkizError::Unreachable));
+        assert_eq!(api.devices(&creds), Err(OverkizError::TooMany));
         server.join().unwrap();
+    }
+
+    /// Seul un vrai refus de l'identifiant arrête tout : pas une porte fermée ni un délai.
+    #[test]
+    fn a_login_answer_is_a_refusal_only_when_somfy_says_so() {
+        for (reply, expected) in [
+            (
+                "HTTP/1.1 403 Forbidden\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                OverkizError::TooMany,
+            ),
+            (
+                "HTTP/1.1 408 Request Timeout\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                OverkizError::Unreachable,
+            ),
+            (
+                "HTTP/1.1 401 Unauthorized\r\nContent-Length: 27\r\nConnection: close\r\n\r\n{\"error\":\"Bad credentials\"}",
+                OverkizError::Rejected,
+            ),
+        ] {
+            let (base, server) = serve(vec![reply]);
+            let api = CurlOverkiz::local(base);
+            let creds = Credentials {
+                user: "a".into(),
+                password: "b".into(),
+            };
+            assert_eq!(api.devices(&creds), Err(expected));
+            server.join().unwrap();
+        }
+    }
+
+    /// Un volet refusé, « trop de demandes » et une panne de Somfy ne se confondent pas.
+    #[test]
+    fn a_refused_shutter_a_limit_and_an_outage_are_told_apart() {
+        let creds = Credentials {
+            user: "a".into(),
+            password: "b".into(),
+        };
+        for (reply, expected) in [
+            (
+                "HTTP/1.1 400 Bad Request\r\nContent-Length: 24\r\nConnection: close\r\n\r\n{\"error\":\"No such device\"}",
+                OverkizError::Refused,
+            ),
+            (
+                "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                OverkizError::TooMany,
+            ),
+            (
+                "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                OverkizError::Unreachable,
+            ),
+        ] {
+            let (base, server) = serve(vec![LOGIN_OK, reply]);
+            let api = CurlOverkiz::local(base);
+            let result = api.order(&creds, "rts://x/1", "Ostal", Order::Open);
+            assert_eq!(result, Err(expected));
+            server.join().unwrap();
+        }
     }
 
     #[test]

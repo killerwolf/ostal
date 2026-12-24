@@ -36,6 +36,11 @@ export const SCENARIOS = {
   "camera-connexion": "Les flux vidéo ne répondent jamais (« Connexion… »).",
   "camera-codec": "Les flux vidéo annoncent un codec non pris en charge.",
   "commande-erreur": "Toute commande d'appareil est refusée (erreur 500).",
+  "commande-refusee": "Une commande est acceptée, puis l'appareil la refuse (une seconde après).",
+  "commande-sans-reponse": "Une commande est acceptée, puis l'appareil ne répond pas (une seconde après) : la fin est inconnue.",
+  "commande-figee": "Une commande ne reçoit jamais de réponse (réseau figé) ; le reste marche.",
+  "demandes-trois": "Trois demandes courtes d'un agent d'IA (la première, la dernière et celle du milieu).",
+  demandes: "Deux demandes d'un agent d'IA attendent l'accord d'une personne (la première, longue, avec 11 automatisations).",
   meteo: "L'extension Météo a un relevé : « À l'extérieur » 8,4 °C, et sa courbe horaire sur 7 jours.",
   "sans-evenement": "Aucun événement de détection.",
   visages: "La reconnaissance des visages est active : trois comptes (Hamdi et Anna ont donné leur accord, Léa non), trois groupes à nommer dont un ignoré, des événements avec des visages ; nommer, fusionner, corriger et « Oublier mon visage » marchent en mémoire.",
@@ -253,6 +258,23 @@ function seedEvents(now, scenario) {
 
 const PUSH_KEY = "BM3Vbjq0mG2SyqW9v4q1c3o0k8m2l5n7p9r1t3v5x7z9B1D3F5H7J9L1N3P5R7T9V1X3Z5b7d9f1h3j5l7n9p1r3t5";
 const INSTALLATION = "mock-installation-0001";
+/** Les demandes d'un agent d'IA du scénario « demandes » (GET /api/agent-requests). */
+function seedRequests(scenario, now = Date.now() / 1000) {
+  if (scenario === "demandes-trois") {
+    return ["Ouvrir le volet de la chambre.", "Allumer la prise du salon.", "Mettre la maison en mode Absent."].map((text, i) => (
+      { id: "abc"[i].repeat(32), agent: "Claude Code", text, details: ["Un motif court."], rules: [], created: now + i, expires: now + 280 + i }));
+  }
+  if (scenario !== "demandes") return [];
+  return [
+    {
+      id: "a".repeat(32), agent: "Claude Code", text: "Mettre la maison en mode Vacances.", created: now, expires: now + 276,
+      details: ["Le mode Vacances dit que la maison est vide.", `Un long motif : ${"les volets se ferment et les lampes s'éteignent, ".repeat(9)}fin.`],
+      rules: ["Volets du soir", "Lampes éteintes", "Chauffage réduit", "Prise du salon", "Alarme caméra", "Volet de la chambre", "Simulation", "Rappel du soir", "Arrosage", "Portail", "Veilleuse"],
+    },
+    { id: "b".repeat(32), agent: "Claude Code", text: "Ouvrir le volet de la chambre.", details: [], rules: [], created: now + 1, expires: now + 290 },
+  ];
+}
+
 function seedState(scenario, nowMs = Date.now()) {
   const now = Math.floor(nowMs / 1000);
   let devices = seedDevices(now);
@@ -560,6 +582,7 @@ export function start({ port = 0, scenario = "normal", quiet = true, web = WEB }
   if (Number(port) === 8443) return Promise.reject(new Error("Le port 8443 est celui du vrai serveur Ostal : refusé."));
   if (!(scenario in SCENARIOS)) return Promise.reject(new Error(`Scénario inconnu : ${scenario}`));
   let S = seedState(scenario);
+  S.requests = seedRequests(S.scenario);
   const sockets = new Set(); // toutes les connexions TCP, pour les couper à l'arrêt
   const held = new Set(); // les requêtes laissées ouvertes (scénario « froid »)
   const wsClients = new Set(); // les WebSocket /api/ws
@@ -576,6 +599,7 @@ export function start({ port = 0, scenario = "normal", quiet = true, web = WEB }
 
   const setScenario = (name) => {
     S = seedState(name);
+    S.requests = seedRequests(name);
     for (const t of timers) clearTimeout(t);
     timers.clear();
     for (const c of wsClients) c.destroy();
@@ -827,8 +851,14 @@ export function start({ port = 0, scenario = "normal", quiet = true, web = WEB }
       S.connections = S.connections.filter((c) => c.id !== m[1]);
       return sendJson(res, 204);
     }
+    if (method === "GET" && pathname === "/api/version") return sendJson(res, 200, { protocol_version: 4, server_version: "2.1.0-rc.10", server_time: Date.now() / 1000 });
     if (method === "GET" && pathname === "/api/tokens") return sendJson(res, 200, { mode: { exists: false }, read: { exists: false }, items: [], label: "iPhone", public_origin: null });
-    if (method === "GET" && pathname === "/api/agent-requests") return sendJson(res, 200, { requests: [] });
+    if (method === "GET" && pathname === "/api/agent-requests") return sendJson(res, 200, { requests: S.requests });
+    if (method === "POST" && (m = /^\/api\/agent-requests\/([0-9a-f]{32})\/(approve|refuse)$/.exec(pathname))) {
+      if (!S.requests.some((r) => r.id === m[1])) return apiError(res, 404, "not_found", "Demande inconnue.");
+      S.requests = S.requests.filter((r) => r.id !== m[1]);
+      return sendJson(res, 204);
+    }
     if (method === "PUT" && pathname === "/api/mode") {
       if (!["present", "absent", "nuit", "vacances"].includes(body?.mode)) return apiError(res, 400, "bad_request", "Mode inconnu.");
       const changed = body.mode !== S.mode;
@@ -841,19 +871,29 @@ export function start({ port = 0, scenario = "normal", quiet = true, web = WEB }
       const d = dev(m[1]);
       if (!d) return apiError(res, 404, "not_found", "Appareil inconnu.");
       if (d.status.state !== "online") return apiError(res, 502, "device_unreachable", "L'appareil ne répond pas.");
+      if (S.scenario === "commande-figee") { held.add(req.socket); return; }
       const command = body?.command;
+      // Comme le vrai serveur : « 202 » avec un numéro, puis la fin de l'ordre par l'événement `command_result`.
+      S.command = (S.command ?? 0) + 1;
+      const accepted = { accepted: true, command: String(S.command) };
+      const refused = S.scenario === "commande-refusee";
+      const refusedLate = refused || S.scenario === "commande-sans-reponse";
+      const why = refused ? { detail: "l'appareil a refusé l'ordre" } : { unknown: true, detail: "ne répond pas" };
+      const result = { type: "command_result", command: accepted.command, node_id: m[1], ok: !refusedLate, ...(refusedLate ? why : {}) };
+      later(refusedLate ? 1000 : 50, () => broadcast(result));
+      if (refusedLate) return sendJson(res, 202, accepted);
       if (m[2] === "on-off") {
         const current = (d.latest.find((r) => r.metric === "on_off")?.value ?? 0) > 0.5;
         const on = command === "On" ? true : command === "Off" ? false : !current;
         setReading(d, "on_off", on ? 1 : 0);
         if (d.device.caps.power) setReading(d, "power", on ? (d.device.node_id === "4" ? 86 : 9) : 0);
-        return sendJson(res, 204);
+        return sendJson(res, 202, accepted);
       }
-      if (command === "Stop") { setMotion(d, "stopped"); return sendJson(res, 204); }
+      if (command === "Stop") { setMotion(d, "stopped"); return sendJson(res, 202, accepted); }
       const opening = command === "Open";
       setMotion(d, opening ? "opening" : "closing");
       later(700, () => { setReading(d, "position", opening ? 100 : 0); setMotion(d, "stopped"); });
-      return sendJson(res, 204);
+      return sendJson(res, 202, accepted);
     }
     if (method === "POST" && (m = /^\/api\/devices\/(\d+)\/retry$/.exec(pathname))) {
       // « Vérifier maintenant » : le serveur accepte, l'appareil ne revient pas (la fiche reste « Ne répond plus »).
@@ -949,6 +989,10 @@ export function start({ port = 0, scenario = "normal", quiet = true, web = WEB }
       wsClients.add(socket);
       socket.write(textFrame(JSON.stringify({ type: "hello", protocol_version: 4, server_version: "2.1.0-rc.10" })));
       socket.write(textFrame(JSON.stringify(snapshot())));
+      if (url.searchParams.get("alive") === "1") {
+        const beat = () => { if (!socket.destroyed) { socket.write(textFrame('{"type":"alive"}')); later(20_000, beat); } };
+        beat();
+      }
     } else {
       // Un flux de caméra : aucune image, seulement l'état annoncé.
       const cam = S.cameras.find((c) => c.id === stream[1]);

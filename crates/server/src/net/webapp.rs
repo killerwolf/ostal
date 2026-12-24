@@ -200,11 +200,42 @@ fn not_found() -> Response {
     .into_response()
 }
 
+/// `sw.js` tel qu'il est servi : il porte l'empreinte de toute la coquille. Un seul fichier changé, et
+/// le navigateur installe un nouveau service worker, donc une nouvelle copie entière de l'app.
+fn service_worker() -> &'static [u8] {
+    static BODY: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    BODY.get_or_init(|| {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        for asset in ASSETS {
+            hash.update(asset.name);
+            hash.update((asset.body.len() as u64).to_be_bytes());
+            hash.update(asset.body);
+        }
+        let build: String = hash.finalize()[..8]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let source = ASSETS.iter().find(|a| a.name == "sw.js").map(|a| a.body);
+        String::from_utf8_lossy(source.unwrap_or_default())
+            .replacen(BUILD_MARK, &format!("const BUILD = \"{build}\";"), 1)
+            .into_bytes()
+    })
+}
+
+/// La ligne de `sw.js` que [`service_worker`] remplace.
+const BUILD_MARK: &str = "const BUILD = \"source\";";
+
 fn serve(name: &str) -> Response {
     let Some(asset) = ASSETS.iter().find(|a| a.name == name) else {
         return not_found();
     };
-    let mut response = (StatusCode::OK, asset.body).into_response();
+    let body = if asset.name == "sw.js" {
+        service_worker()
+    } else {
+        asset.body
+    };
+    let mut response = (StatusCode::OK, body).into_response();
     let headers = response.headers_mut();
     headers.insert(
         header::CONTENT_TYPE,
@@ -288,6 +319,19 @@ mod tests {
                 a.name
             );
         }
+    }
+
+    /// Sans cette marque, une nouvelle version du serveur ne serait jamais vue par les téléphones.
+    #[test]
+    fn the_served_service_worker_carries_the_print_of_the_whole_shell() {
+        let served = std::str::from_utf8(service_worker()).unwrap();
+        assert!(
+            !served.contains(BUILD_MARK),
+            "la marque n'est pas remplacée"
+        );
+        let build = served.split("const BUILD = \"").nth(1).unwrap();
+        let build = build.split('"').next().unwrap();
+        assert!(build.len() == 16 && build.bytes().all(|b| b.is_ascii_hexdigit()));
     }
 
     #[test]

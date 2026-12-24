@@ -253,7 +253,15 @@ fn every_event_of_the_plan_is_written_with_who_where_and_the_result() {
             )
             .await;
         assert_eq!(r.status, 404);
-        let now = entries(&dir);
+        // La ligne d'une commande acceptée s'écrit quand l'appareil a répondu.
+        let mut now = entries(&dir);
+        for _ in 0..100 {
+            if of(&now, Action::DeviceCommand).len() == 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            now = entries(&dir);
+        }
         let commands = of(&now, Action::DeviceCommand);
         assert_eq!(commands.len(), 2);
         assert_eq!(commands[1].detail.as_deref(), Some("off"));

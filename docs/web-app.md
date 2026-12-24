@@ -68,14 +68,19 @@ Caméras, Événements et Plan (lot 3).
   (`alertLine` de `tiles.js` : « Garage ne répond plus » + « Voir › » qui ouvre sa fiche ; plusieurs :
   « 2 appareils ne répondent plus » + « Voir › » qui mène à la première pièce touchée ; un nom qui existe plusieurs
   fois dans la maison est précédé de sa pièce : « Chambre · Volet ne répond plus »). Exception gardée : la
-  carte « Demande à valider » d'un agent d'IA (voir plus bas) n'apparaît que quand une demande existe.
+  carte « Demande à valider » d'un agent d'IA (voir plus bas) n'apparaît que quand une demande existe, dans **toutes**
+  les vues (Liste, Plan, Températures, Caméras) et en haut de la feuille de Réglages.
 - **Liaison perdue** : après un premier état, la ligne d'alerte « Plus de connexion à la maison · Réessayer »
   (toutes vues), les dernières valeurs restent, les commandes sont inertes (`sendCommand` ne part pas, aucun
   message d'échec ; la fiche grise ses boutons). **Au démarrage à froid** (`coldStartPhase` de `api.js`) :
-  des squelettes pendant 3 s, puis « Plus de connexion à la maison » / « Vérifiez que le Mac serveur est
-  allumé. » / « Réessayer » ; la reprise automatique continue derrière. Un seul rendu pour les quatre vues.
-  Les mots (`LOST_TITLE`, `LOST_HINT`) sont dans `api.js` ; `HOUSE_SILENT` et `HOUSE_HINT*` restent la phrase
-  jumelle des textes du Mac (voir « À reprendre côté Mac » dans le CHANGELOG).
+  des squelettes pendant 3 s, puis « Plus de connexion à la maison » / un conseil / « Réessayer » ; la reprise
+  automatique continue derrière. Un seul rendu pour les quatre vues. Le conseil (`houseHint` de `api.js`, repris par
+  l'écran de connexion) dépend de l'endroit : appareil sans réseau ; adresse d'accès à distance (le réseau de
+  l'appareil, puis l'accès à distance) ; sinon le Mac et le Wi-Fi de la maison. « Tailscale » n'y est jamais écrit.
+- **Liaison figée** (Mac endormi, réseau muet) : l'app demande un signe de vie (`/api/ws?…&alive=1`, toutes les 20 s) ;
+  sans rien pendant 45 s, ou sans premier état après 10 s, elle annonce la liaison perdue et repart d'une connexion
+  neuve. Toute requête a un délai (30 s, 8 s pour un ordre, plus pour un clip). Au retour, la liste des événements
+  et les courbes ratées sont relues ; une lecture ratée ne vide pas une courbe déjà affichée.
 - **Feuille** (`showSheet` / `closeSheet` / `enableSheetDrag` dans `app.js`) : poignée de 16 pt, barre de 52
   (titre centré, « Fermer »), **hauteur du contenu** plafonnée (au-delà, le contenu défile dans la feuille),
   se ferme par « Fermer », le voile, Échap, ou **en la tirant vers le bas** (poignée et barre de titre) ; le
@@ -91,10 +96,10 @@ Caméras, Événements et Plan (lot 3).
   **Se déconnecter** (alerte de confirmation) ; une seule phrase en pied : « Agents IA et journal : dans Ostal Server,
   sur le Mac. Plan : à dessiner dans l'app de bureau. ». Le journal d'activité n'existe pas dans l'app web ; le plan s'y lit, mais se dessine dans l'app de bureau. Les valeurs (Activées, Installés, 1 active, 2 connexions) arrivent en tâche de
   fond et se posent sur place. Les pages s'empilent dans la même feuille (« ‹ Retour ») :
-  - **Notifications** : « Autoriser » (cet appareil) ; « Me prévenir pour » (détections de caméra, pile
+  - **Notifications** : « Sur cet appareil » : « Autoriser » ; « Me prévenir pour » (détections de caméra, pile
     faible, un appareil ne répond plus, demande d'un agent, automatismes « Notifier ») ; « Envoyer un essai » ;
-    l'interrupteur « Notifications de la maison » (il coupe tout, pour tous les appareils) et les appareils
-    abonnés (« Retirer l'accès ») restent dessous.
+    « Pour toute la maison » : l'interrupteur « Notifications de la maison » (il coupe tout, pour tous les appareils ;
+    le couper demande une confirmation, « Couper pour tous ») ; puis les appareils abonnés (« Retirer l'accès »).
   - **Raccourcis et widget** : une rangée par élément (« Installés » / « À installer »), « Retirer l'accès »
     seulement pour ce qui est installé, les liens des raccourcis et les 4 étapes du widget après l'installation.
   - **Extensions** (lecture seule) : nom, Active / Inactive, « Se règle dans Ostal Server, sur le Mac ».
@@ -108,7 +113,10 @@ Caméras, Événements et Plan (lot 3).
   actif : sans choix, un message sous la liste demande d'en choisir un), sans phrase d'explication.
 - **Alertes et notifications brèves** : l'alerte de confirmation est une carte de 270 pt, boutons empilés
   (« Annuler » puis l'action, en rouge si elle détruit). Une erreur de commande est une ligne de 44 pt posée
-  au-dessus de la barre d'onglets : « Commande non envoyée. · Réessayer » (le bouton refait le même ordre).
+  au-dessus de la barre d'onglets : « Commande non envoyée. · Réessayer » (elle n'est pas partie, ou le serveur l'a refusée),
+  « Ordre non exécuté : Plafonnier (l'appareil a refusé l'ordre). » (un vrai refus, ou un ordre jamais parti du serveur) ou
+  « Ordre non confirmé : Plafonnier. Vérifiez son état avant de recommencer. » (aucune réponse à temps : l'appareil a pu
+  obéir). Si l'état attendu est déjà arrivé, rien n'est dit. Un ordre n'est **jamais** renvoyé tout seul : seul « Réessayer » le refait.
 - **Essais** : `for f in crates/server/web/*.test.mjs; do node "$f"; done` (alerte, démarrage à froid, valeurs
   des rangées de Réglages, présence, catégories de notification…).
 
@@ -125,10 +133,13 @@ Ce qui suit décrit l'app avant la refonte iPhone ; les points que le lot 1 remp
   `protocol::status`, essayée par `tiles.test.mjs`) avec « À jour à HH:MM » ; carte « Installer sur
   l'iPhone » (étapes : raccourcis, widget, notifications, d'après `GET /api/tokens` et l'abonnement
   push) qui disparaît quand tout est fait ; pièces en cartes sur deux colonnes, une ligne par appareil.
-- **Demandes à valider** : en tête de l'accueil, une carte par demande d'un agent d'IA qui attend
+- **Demandes à valider** : en tête de toutes les vues et de Réglages, une carte par demande d'un agent d'IA qui attend
   **votre** accord (`GET /api/agent-requests`, relue toutes les 5 s tant qu'il y en a une, 20 s sinon) :
   « Claude Code demande », la phrase fabriquée par Ostal, pourquoi une personne doit valider, les
-  automatisations qui partiraient, un compte à rebours (5 minutes) et **Autoriser** / **Refuser**.
+  automatisations qui partiraient (leur vrai nombre, huit noms au plus), « Expire dans 4 min 36 s » et **Autoriser** /
+  **Refuser**. Dès qu'une carte arrive, part ou est décidée, ou que les cartes bougent à l'écran sans que la personne
+  ait fait défiler, **tous** les boutons sont grisés 1 s (`createGuard`) : un double toucher n'autorise jamais une autre
+  demande, glissée sous le doigt. Un défilement ne grise rien. Un texte coupé finit par « … ».
   Tout est écrit avec `textContent` (la logique pure est dans `agents.js`, essayée par
   `agents.test.mjs`). Voir [Agents d'IA](agents-ia.md#les-confirmations-e3).
 - **Mes agents** (retiré du téléphone par le lot 1 : la création est dans Ostal Server, sur le Mac ; ce paragraphe décrit l'ancien écran, dont la route `/api/agents` reste) : bouton en bas de l'accueil, à côté de « Mes connexions ». La feuille liste **vos**
@@ -216,7 +227,11 @@ pas de framework, pas de nouvelle dépendance Rust.
     (`POST /api/devices/{id}/retry`). « Informations techniques » : repliées, sous le contenu.
   - Garde-fous : retour visuel immédiat (la tuile montre l'effet attendu et un contour pendant
     l'envoi), pas de double envoi (un nouveau tap est ignoré tant que la commande n'est pas
-    acquittée et pendant 400 ms), l'attente cesse à l'événement attendu, au refus, ou après 5 s.
+    acquittée et pendant 400 ms). L'attente (`createOrders` de `api.js`) cesse à l'événement attendu, au refus, ou
+    quand l'appareil a répondu (`command_result`) ; sans réponse, l'app dit « Ordre non confirmé ». Chaque ordre porte
+    une date limite (20 s) : bloqué en route, il n'est pas exécuté plus tard. Elle est à l'heure du serveur, lue dans
+    l'état complet ; si cet état a tardé (plus de 3 s) ou si l'horloge de l'appareil a changé, l'app redemande l'heure
+    (`GET /api/version`) juste avant l'ordre.
   - (Avant le lot 1) Tout en bas : **Notifications** (alertes sur l'iPhone ou l'iPad même app fermée, catégories,
     appareils abonnés ; voir [Notifications](notifications.md)), **Widgets et raccourcis** (voir
     plus bas) et « Se déconnecter ».
@@ -305,6 +320,13 @@ pas de framework, pas de nouvelle dépendance Rust.
   cache du service worker passe en `v4`.
 - Barre d'onglets en bas (style iOS), `safe-area-inset` respecté, thème clair ou sombre selon le
   système. Installable (manifeste + service worker qui garde la coquille ; **jamais** `/api/`).
+  La page et ses fichiers viennent **toujours de la copie locale**, faite en entier à l'installation du service worker et
+  jamais modifiée : l'app s'ouvre sans attendre le réseau, et une page ne mélange jamais deux versions. Le serveur pose
+  dans `sw.js` l'empreinte de tous les fichiers (`service_worker`, `net/webapp.rs`) : un fichier changé, et le navigateur
+  prépare une autre copie à côté. Elle sert dès qu'elle est entière et que la page est chargée : l'app, si elle vient de
+  s'ouvrir et que personne n'y a touché, se recharge alors une fois ; sinon, la nouvelle version vient à la prochaine
+  ouverture (sur ordinateur, tant que deux onglets d'Ostal restent ouverts, elle
+  attend qu'un seul reste). Un appareil plein ou toujours sur un réseau très lent garde l'ancienne version. Essai : `node --test crates/server/web/sw.test.mjs`.
 - Hors périmètre : la **modification** du plan (elle reste dans l'application de bureau) et les automatisations.
 
 ## Widgets et raccourcis

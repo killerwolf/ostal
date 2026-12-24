@@ -407,11 +407,23 @@ fn pump_events(rx: mpsc::Receiver<Event>, hub: &Hub, stop: &AtomicBool, fatal: &
             fatal.store(true, Ordering::SeqCst);
         }
         // Une règle demande un mode (`Action::SetMode`) : même chemin qu'une demande d'API.
-        if let Event::HomeModeRequested { mode, rule } = &event {
+        if let Event::HomeModeRequested {
+            mode,
+            rule,
+            request,
+        } = &event
+        {
             let source = protocol::mode::ModeSource::Rule { name: rule.clone() };
-            if let Err(e) = hub.set_mode(*mode, source) {
+            let outcome = hub.set_mode(*mode, source).map(|_| ()).map_err(|e| {
                 log::warn!("mode demandé par une règle non appliqué : {e:?}");
-            }
+                crate::cover_reply::Failure {
+                    why: e
+                        .detail
+                        .unwrap_or_else(|| "le Mac n'a pas pu l'enregistrer".into()),
+                    retry: false,
+                }
+            });
+            crate::cover_reply::answer(crate::cover_reply::take(*request), outcome);
             return;
         }
         // Une règle commande un volet d'extension (Somfy) : même chemin qu'une demande d'API

@@ -180,6 +180,32 @@ pub fn payload(
     }
 }
 
+/// « à 14:05 », ou « le 22/12 à 14:05 » si c'était un autre jour (heure du Mac).
+fn when(at: f64, now: f64) -> Option<String> {
+    let local = |t: f64| {
+        chrono::DateTime::from_timestamp(t as i64, 0).map(|t| t.with_timezone(&chrono::Local))
+    };
+    let (at, now) = (local(at)?, local(now)?);
+    let format = if at.date_naive() == now.date_naive() {
+        "à %H:%M"
+    } else {
+        "le %d/%m à %H:%M"
+    };
+    Some(at.format(format).to_string())
+}
+
+/// Le même message, parti en retard : il commence par l'heure de l'événement (« À 14:05 : … »), sauf
+/// si son texte la donne déjà.
+pub fn delayed(payload: &PushPayload, at: f64, now: f64) -> PushPayload {
+    let mut payload = payload.clone();
+    if let Some(when) = when(at, now).filter(|w| !payload.body.contains(w.as_str())) {
+        let when = when.replacen('à', "À", usize::from(when.starts_with('à')));
+        let when = when.replacen('l', "L", usize::from(when.starts_with('l')));
+        payload.body = truncate(&format!("{when} : {}", payload.body), BODY_MAX);
+    }
+    payload
+}
+
 /// Un passage détecté : « Personne · Entrée », et la description si elle est venue.
 pub fn detection(
     clean: &dyn Fn(&str) -> String,

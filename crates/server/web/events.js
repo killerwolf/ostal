@@ -103,7 +103,7 @@ export function createThumbCache(max = 40, perRender = 20) {
 
 /** Charge le clip et le donne au `<video>`. Rend la fonction qui libère l'URL. */
 export async function playClip(id, video) {
-  const blob = await requestBlob(`/api/events/${encodeURIComponent(id)}/clip`);
+  const blob = await requestBlob(`/api/events/${encodeURIComponent(id)}/clip`, { timeout: 120_000 });
   const url = URL.createObjectURL(blob.type ? blob : new Blob([blob], { type: "video/mp4" }));
   video.src = url;
   return () => { video.removeAttribute("src"); video.load(); URL.revokeObjectURL(url); };

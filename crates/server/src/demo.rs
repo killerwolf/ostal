@@ -238,6 +238,7 @@ async fn run(mut commands: mpsc::UnboundedReceiver<Command>, ui: EventSink) {
         plug_on: plug_on.clone(),
         lamps: lamps.clone(),
         shutters: shutters.clone(),
+        orders: automation::Orders::default(),
     });
     automation::spawn(
         rules.rules,
@@ -246,6 +247,7 @@ async fn run(mut commands: mpsc::UnboundedReceiver<Command>, ui: EventSink) {
         engine_rx,
         ui,
         actuator.clone(),
+        None,
     );
 
     let mut rng = rand::thread_rng();
@@ -603,6 +605,12 @@ async fn run(mut commands: mpsc::UnboundedReceiver<Command>, ui: EventSink) {
                     Command::DetectionDescribed { event } => {
                         let _ = engine_tx.send(automation::EngineCommand::Described(event));
                     }
+                    Command::ExtensionOrder(node_id) => {
+                        actuator.orders().next(node_id);
+                    }
+                    Command::ExtensionDevice(event) => {
+                        let _ = engine_tx.send(automation::EngineCommand::Device(event));
+                    }
                     Command::Customize { node_id, name, icon } => {
                         if let Some(info) = infos.get_mut(&node_id) {
                             info.custom_name = name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
@@ -611,20 +619,26 @@ async fn run(mut commands: mpsc::UnboundedReceiver<Command>, ui: EventSink) {
                             events.send(Event::Node(info.clone()));
                         }
                     }
-                    Command::SetCover { node_id, command } => {
+                    Command::SetCover { node_id, command, request } => {
+                        actuator.orders().next(node_id);
                         let name = infos.get(&node_id).map_or_else(|| format!("{node_id:016X}"), |i| i.name.clone());
                         let what = format!("{name} : {}", command.label().to_lowercase());
-                        match actuator.set_cover(node_id, command).await {
+                        let result = actuator.set_cover(node_id, command).await;
+                        crate::cover_reply::answer_device(crate::cover_reply::take(request), &result);
+                        match result {
                             Ok(()) => events.send(Event::Info(format!("{what} — commande envoyée (simulé)."))),
-                            Err(e) => events.send(Event::Info(format!("{what} — échec : {e:#}"))),
+                            Err(e) => events.send(Event::Info(format!("{what} — {} : {e:#}", crate::cover_reply::failure_word(&e)))),
                         }
                     }
-                    Command::SetOnOff { node_id, command } => {
+                    Command::SetOnOff { node_id, command, request } => {
+                        actuator.orders().next(node_id);
                         let name = infos.get(&node_id).map_or_else(|| format!("{node_id:016X}"), |i| i.name.clone());
                         let what = format!("{name} : {}", command.label().to_lowercase());
-                        match actuator.set_on_off(node_id, command).await {
+                        let result = actuator.set_on_off(node_id, command).await;
+                        crate::cover_reply::answer_device(crate::cover_reply::take(request), &result);
+                        match result {
                             Ok(()) => events.send(Event::Info(format!("{what} — commande envoyée (simulé)."))),
-                            Err(e) => events.send(Event::Info(format!("{what} — échec : {e:#}"))),
+                            Err(e) => events.send(Event::Info(format!("{what} — {} : {e:#}", crate::cover_reply::failure_word(&e)))),
                         }
                     }
                     Command::Retry(id) => {
@@ -766,9 +780,14 @@ struct DemoActuator {
     /// Lampes de la maison d'essai (vide hors `OSTAL_DEMO_HOUSE=1`).
     lamps: Lamps,
     shutters: Shutters,
+    orders: automation::Orders,
 }
 
 impl Actuator for DemoActuator {
+    fn orders(&self) -> &automation::Orders {
+        &self.orders
+    }
+
     fn set_on_off(&self, node_id: u64, command: OnOffCommand) -> BoxFuture<'_, anyhow::Result<()>> {
         Box::pin(async move {
             // Une lampe de la maison d'essai : l'état change et l'événement part.
@@ -1014,6 +1033,7 @@ mod tests {
                 plug_on: plug_on.clone(),
                 lamps: Lamps::default(),
                 shutters: shutters.clone(),
+                orders: automation::Orders::default(),
             };
             automation::spawn(
                 vec![rule],
@@ -1022,6 +1042,7 @@ mod tests {
                 engine_rx,
                 ui,
                 Arc::new(actuator),
+                None,
             );
             engine_tx.send(automation::EngineCommand::Test(9)).unwrap();
 
@@ -1223,6 +1244,7 @@ mod tests {
             .send(Command::SetCover {
                 node_id: open_shutter,
                 command: CoverCommand::Close,
+                request: 0,
             })
             .unwrap();
         let motion = |ev: &[Event], id: u64, wanted: CoverMotion| {
@@ -1249,6 +1271,7 @@ mod tests {
             .send(Command::SetCover {
                 node_id: open_shutter,
                 command: CoverCommand::Position(50),
+                request: 0,
             })
             .unwrap();
         assert!(wait_until(&rx, &mut seen, mark, 300, |ev| {
@@ -1262,6 +1285,7 @@ mod tests {
             .send(Command::SetCover {
                 node_id: rts,
                 command: CoverCommand::Open,
+                request: 0,
             })
             .unwrap();
         assert!(wait_until(&rx, &mut seen, mark, 100, |ev| motion(

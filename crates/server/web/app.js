@@ -12,7 +12,7 @@
 import * as api from "./api.js";
 import { ICONS, eventIcon, modeIcon, mountIcons } from "./icons.js";
 import {
-  CLICK_GUARD_MS, EXPECT_TTL_MS, alertLine, bridgeRows, clockText, cutConfirmation, differsFromPlan, groups, isAssumedCover, isOn, isStale, loadRoomOrder, moveItem,
+  alertLine, bridgeRows, clockText, cutConfirmation, differsFromPlan, groups, isAssumedCover, isOn, isStale, loadRoomOrder, moveItem,
   needsCutConfirmation, roomModel, saveRoomOrder, sheetModel, sparkline, temperature, temperatureText, wholeOutage,
 } from "./tiles.js";
 import { mountTemps } from "./temps.js";
@@ -56,7 +56,6 @@ const state = {
   requests: [], // GET /api/agent-requests : les demandes d'agents d'IA qui attendent mon accord (cartes de agents.js)
   tokens: null, // GET /api/tokens : mes accès { items: [{ id, kind, label, created }], label, public_origin } (Réglages › Raccourcis et widget)
 };
-const expects = new Map(); // id -> { on, motion, at, acked, req, timer }
 let tab = "devices";
 let events = null;
 
@@ -77,6 +76,9 @@ function applySnapshot(s) {
   state.mode = state.hasMode ? s.mode : DEFAULT_MODE;
   state.loaded = true;
   state.updatedAt = Date.now();
+  orders.settleAll();
+  staleDetections();
+  temps?.reloadIfFailed();
   scheduleRender(true);
 }
 
@@ -92,7 +94,15 @@ function applyEvent(e) {
       return;
     }
     case "device_removed": state.devices.delete(e.node_id); scheduleRender(true); return;
-    case "status": if (d(e.node_id)) d(e.node_id).status = e.status; break;
+    case "status": {
+      const dev = d(e.node_id);
+      if (!dev) return;
+      // Un nouvel essai n'est pas un retour : l'appareil reste « Ne répond plus » jusqu'à « en ligne ».
+      if (e.status.state === "connecting" && dev.status.state === "unreachable") return;
+      dev.status = e.status;
+      break;
+    }
+    case "command_result": orders.result(e); return;
     case "seen": if (d(e.node_id)) d(e.node_id).last_seen = e.at; break;
     case "mode": if (d(e.node_id)) d(e.node_id).mode = e.mode; break;
     case "reading": {
@@ -127,39 +137,42 @@ function applyEvent(e) {
       // Même comparaison que le client de bureau : l'état « en cours » ou la fin du passage ont
       // changé.
       if (!before || before.in_progress !== e.event.in_progress || before.end !== e.event.end) thumbs.forget(e.event.id);
-      detections.list = [e.event, ...detections.list.filter((x) => x.id !== e.event.id)].slice(0, 60);
+      detections.during?.unshift(e.event);
+      detections.list = mergeEvents([e.event], detections.list);
       if (tab === "cameras" && camPage === "events") renderEvents();
       if (eventSheet?.id === e.event.id) renderEventFaces();
       return;
     }
     default: return;
   }
-  settleExpect(e.node_id);
+  orders.settle(e.node_id);
   scheduleRender(false);
 }
 
 // ---------------------------------------------------------------------------
 // Commandes : retour visuel immédiat, jamais de double envoi
 // ---------------------------------------------------------------------------
-let requestCounter = 0;
-
-function expectSettled(dev, e) {
-  return (e.on == null || isOn(dev) === e.on) && (e.motion == null || dev.cover_motion === e.motion);
+/** Ce que la personne lit quand un ordre ne s'est pas passé comme prévu. L'état montré redevient celui du serveur. */
+function tellOrder(what, id, detail, retry) {
+  const name = state.devices.get(id)?.info.name ?? "Appareil";
+  const why = detail ? ` (${detail.replace(/\.$/, "")})` : "";
+  const text = what === "refused" ? `Commande non envoyée${why}.`
+    : what === "failed" ? `Ordre non exécuté : ${name}${why}.`
+      : `Ordre non confirmé : ${name}. Vérifiez son état avant de recommencer.`;
+  toast(text, { error: true, retry: () => { if (!state.lostAt) retry(); } });
+  // Sans réponse, la liaison est peut-être figée : une connexion neuve rapporte le vrai état.
+  if (what === "unconfirmed") events?.restart();
 }
 
-function settleExpect(id) {
-  const e = expects.get(id);
-  const dev = state.devices.get(id);
-  if (e && dev && e.acked && expectSettled(dev, e)) clearExpect(id);
-}
-
-function clearExpect(id) {
-  const e = expects.get(id);
-  if (!e) return;
-  clearTimeout(e.timer);
-  expects.delete(id);
-  scheduleRender(false);
-}
+const orders = api.createOrders({
+  post: (id, kind, body) => api.request("POST", `/api/devices/${id}/${kind}`, body, { timeout: api.ORDER_TIMEOUT_MS }),
+  matches: (id, o) => {
+    const dev = state.devices.get(id);
+    return Boolean(dev) && (o.on == null || isOn(dev) === o.on) && (o.motion == null || dev.cover_motion === o.motion);
+  },
+  changed: () => scheduleRender(false),
+  tell: tellOrder,
+});
 
 /** Une notification brève, posée au-dessus de la barre d'onglets (jamais sur le titre) : une seule à la
  *  fois. `error` : bord rouge, icône ; `retry` : un bouton « Réessayer » qui refait le geste manqué. */
@@ -228,26 +241,11 @@ function showModeNotice(text) {
   toast(text);
 }
 
-/** Envoie une commande. Une tuile avec une commande en cours ignore un nouveau tap (ni double
- *  envoi, ni annulation par un double-tap) ; la tuile montre aussitôt l'effet attendu. Liaison perdue :
- *  les contrôles sont inertes (rien ne part, aucun message d'échec : la ligne d'alerte le dit déjà). */
-async function sendCommand(dev, kind, command, expectation) {
-  if (state.lostAt) return;
-  const id = dev.id;
-  const existing = expects.get(id);
-  if (existing && (!existing.acked || Date.now() - existing.at < CLICK_GUARD_MS)) return;
-  const e = { ...expectation, at: Date.now(), acked: false, req: ++requestCounter };
-  e.timer = setTimeout(() => clearExpect(id), EXPECT_TTL_MS);
-  clearTimeout(existing?.timer);
-  expects.set(id, e);
-  scheduleRender(false);
-  try {
-    await api.request("POST", `/api/devices/${id}/${kind}`, { command });
-    if (expects.get(id)?.req === e.req) { e.acked = true; settleExpect(id); }
-  } catch (error) {
-    if (expects.get(id)?.req === e.req) clearExpect(id);
-    if (error.code !== "unauthorized") toast("Commande non envoyée.", { error: true, retry: () => sendCommand(dev, kind, command, expectation) });
-  }
+/** Envoie une commande (suivi : `createOrders`, api.js). Une tuile avec une commande en cours ignore un nouveau tap
+ *  (ni double envoi, ni annulation par un double-tap) ; la tuile montre l'effet attendu, atténuée jusqu'à la réponse de
+ *  l'appareil. Liaison perdue : les contrôles sont inertes (rien ne part : la ligne d'alerte le dit déjà). */
+function sendCommand(dev, kind, command, expectation) {
+  if (!state.lostAt) orders.send(dev.id, kind, command, expectation);
 }
 
 /** Ce qu'on attend d'un ordre de volet : un mouvement, sauf pour un volet sans retour d'état
@@ -255,7 +253,7 @@ async function sendCommand(dev, kind, command, expectation) {
 const coverExpect = (dev, motion) => (isAssumedCover(dev) ? {} : { motion });
 
 function actOn(dev, action) {
-  const e = expects.get(dev.id);
+  const e = orders.of(dev.id);
   const on = e?.on ?? isOn(dev);
   switch (action) {
     case "toggle": return sendCommand(dev, "on-off", on ? "Off" : "On", { on: !on });
@@ -357,18 +355,55 @@ function stopPresence() {
 
 // ---- « Demandes à valider » : l'accord d'une personne pour un agent d'IA ----------------------------
 
-const requestUi = { busy: new Set(), error: new Map(), timer: null, tick: null };
+const requestUi = { busy: new Set(), error: new Map(), guard: agents.createGuard(), guardTimer: null, timer: null, tick: null };
 
-/** La carte « Demandes à valider » : une section par demande, tout en texte brut (`textContent`). Elle
- *  passe avant l'état de la maison : une demande expire au bout de 5 minutes. */
+/** Où est un bouton dans la page (ou dans la feuille), sans compter ni le défilement ni les animations. */
+function placeOf(node) {
+  let y = 0;
+  for (let n = node; n; n = n.offsetParent) y += n.offsetTop;
+  return y;
+}
+
+/** Le défilement de chaque zone autour d'un élément, jusqu'à la page (ou jusqu'à la feuille, posée par-dessus). */
+function scrollsAround(node) {
+  const out = [];
+  for (let n = node; n; n = n.parentElement) {
+    out.push([n.scrollTop, n.scrollHeight - n.clientHeight]);
+    if (getComputedStyle(n).position === "fixed") break;
+  }
+  return out;
+}
+
+/** Une carte arrivée, partie ou décidée, ou des cartes qui bougent à l'écran : tous les boutons sont grisés 1 s. Le
+ *  second toucher d'un double toucher ne doit jamais tomber sur une AUTRE demande, glissée sous le doigt. */
+function guardRequests() {
+  clearTimeout(requestUi.guardTimer);
+  const slot = $("#requests-slot").hidden ? $("#sheet-requests") : $("#requests-slot");
+  const rows = slot.hidden ? [] : [...slot.querySelectorAll(".request-actions")];
+  const cards = rows.map((row) => [row.dataset.request, placeOf(row)]);
+  const wait = requestUi.guard.place({ key: [slot.id, tab, ...cards.map(([id]) => id)].join(), cards, scrolls: scrollsAround(slot) });
+  for (const row of rows) {
+    const off = requestUi.busy.has(row.dataset.request) || requestUi.guard.held();
+    for (const b of row.children) if (b.disabled !== off) b.disabled = off;
+  }
+  if (wait > 0) requestUi.guardTimer = setTimeout(guardRequests, wait);
+}
+
+/** La carte « Demandes à valider » : une section par demande, tout en texte brut (`textContent`). Elle passe
+ *  avant l'état de la maison, dans tous les onglets : une demande expire au bout de 5 minutes. Réglages couvre
+ *  la page : la carte passe alors en haut de sa feuille. */
 function patchRequests() {
-  const slot = $("#requests-slot");
-  if (!slot) return;
+  const slot = settingsUi.open ? $("#sheet-requests") : $("#requests-slot");
+  const other = settingsUi.open ? $("#requests-slot") : $("#sheet-requests");
   const cards = state.loaded && !state.lostAt ? state.requests : [];
-  slot.hidden = cards.length === 0;
-  if (!cards.length) { slot._key = ""; return; }
+  for (const s of cards.length ? [other] : [other, slot]) {
+    s.hidden = true;
+    if (s._key) { s._key = ""; s.replaceChildren(); }
+  }
+  if (!cards.length) { guardRequests(); return; }
+  slot.hidden = false;
   const key = JSON.stringify([cards, [...requestUi.busy], [...requestUi.error]]);
-  if (slot._key === key) return;
+  if (slot._key === key) { guardRequests(); return; }
   slot._key = key;
   const title = make("h2", "requests-title", cards.length > 1 ? "Demandes à valider" : "Demande à valider");
   const list = make("div", "requests");
@@ -376,7 +411,7 @@ function patchRequests() {
     const section = make("section", "card request");
     section.setAttribute("aria-label", agents.titleOf(c));
     const head = make("div", "request-head");
-    head.append(make("strong", "", agents.titleOf(c)), make("span", "request-left", agents.remainingText(c.expires)));
+    head.append(make("strong", "", agents.titleOf(c)), make("span", "request-left", agents.expiryText(c.expires)));
     head.lastChild.dataset.expires = String(c.expires);
     section.append(head, make("p", "request-text", c.text));
     if (c.details.length) {
@@ -384,34 +419,39 @@ function patchRequests() {
       for (const d of c.details) why.appendChild(make("li", "", d));
       section.appendChild(why);
     }
-    const rules = agents.rulesText(c.rules);
-    if (rules) section.appendChild(make("p", "request-rules", rules));
+    const rules = agents.rulesText(c.rules, c.rulesCount);
+    if (rules) section.appendChild(make("p", "request-rules", rules.replace(/« /g, "«\u00a0").replace(/ »/g, "\u00a0»")));
     const error = requestUi.error.get(c.id);
     if (error) {
       const p = make("p", "request-error", error);
       p.setAttribute("role", "alert");
       section.appendChild(p);
     }
-    const busy = requestUi.busy.has(c.id);
     const row = make("div", "request-actions");
+    row.dataset.request = c.id;
     const approve = make("button", "primary", "Autoriser");
     approve.type = "button";
-    approve.disabled = busy;
     approve.setAttribute("aria-label", `Autoriser la demande de ${c.agent}`);
     approve.addEventListener("click", () => decideRequest(c.id, "approve"));
     const refuse = make("button", "btn", "Refuser");
     refuse.type = "button";
-    refuse.disabled = busy;
     refuse.setAttribute("aria-label", `Refuser la demande de ${c.agent}`);
     refuse.addEventListener("click", () => decideRequest(c.id, "refuse"));
     row.append(approve, refuse);
     section.appendChild(row);
     list.appendChild(section);
   }
+  const active = slot.contains(document.activeElement) ? document.activeElement : null;
+  const focus = active && [active.closest("[data-request]")?.dataset.request, active.className];
   slot.replaceChildren(title, list);
+  guardRequests();
+  if (focus) [...slot.querySelectorAll(".request-actions button")].find((b) => b.parentNode.dataset.request === focus[0] && b.className === focus[1])?.focus({ preventScroll: true });
 }
 
 async function decideRequest(id, verb) {
+  guardRequests(); // la carte a pu bouger sans nouveau rendu : sa place est revue au moment du toucher
+  if (requestUi.busy.has(id) || requestUi.guard.held()) return;
+  requestUi.guard.hold();
   requestUi.busy.add(id);
   requestUi.error.delete(id);
   scheduleRender(false);
@@ -419,7 +459,11 @@ async function decideRequest(id, verb) {
     await api.request("POST", `/api/agent-requests/${id}/${verb}`);
     state.requests = state.requests.filter((c) => c.id !== id);
   } catch (error) {
-    requestUi.error.set(id, agents.decisionError(error));
+    // La demande n'est plus à valider : sa carte part, le message reste (notification brève).
+    if (error?.status === 404 || error?.status === 400) {
+      state.requests = state.requests.filter((c) => c.id !== id);
+      toast(agents.decisionError(error), { error: true });
+    } else requestUi.error.set(id, agents.decisionError(error));
   }
   requestUi.busy.delete(id);
   scheduleRender(false);
@@ -457,9 +501,10 @@ function tickRequests() {
     scheduleRender(false);
     return;
   }
-  for (const el of document.querySelectorAll("#requests-slot [data-expires]")) {
-    el.textContent = agents.remainingText(Number(el.dataset.expires), now);
+  for (const el of document.querySelectorAll(".request [data-expires]")) {
+    el.textContent = agents.expiryText(Number(el.dataset.expires), now);
   }
+  guardRequests();
 }
 
 function startRequests() {
@@ -476,6 +521,7 @@ function stopRequests() {
   requestUi.busy.clear();
   requestUi.error.clear();
   state.requests = [];
+  patchRequests();
 }
 
 // ---- « Lequel est votre téléphone ? » (première connexion, ou « Mon téléphone ») ----------------------
@@ -484,7 +530,7 @@ const pick = { open: false, first: false, choice: "", phones: null, busy: false,
 
 async function loadPhones(refresh = false) {
   try {
-    state.phones = await api.request(refresh ? "POST" : "GET", refresh ? "/api/wifi/refresh" : "/api/wifi/phones");
+    state.phones = await api.request(refresh ? "POST" : "GET", refresh ? "/api/wifi/refresh" : "/api/wifi/phones", undefined, { timeout: 60_000 });
     pick.error = "";
   } catch (error) {
     if (presence.isMissingRoute(error)) state.phones = null;
@@ -736,10 +782,7 @@ function fillRoom(section, title, model, lost) {
   if (focus) [...section.querySelectorAll("[data-focus]")].find((n) => n.dataset.focus === focus)?.focus({ preventScroll: true });
 }
 
-const liveExpect = (id) => {
-  const e = expects.get(id);
-  return e && Date.now() - e.at < EXPECT_TTL_MS ? e : null;
-};
+const liveExpect = (id) => orders.of(id);
 
 // ---- Maison : l'ordre des pièces (mode Modifier à poignées, archi.md § 5 bis) ----------------------------
 // L'ordre est enregistré SUR L'APPAREIL (localStorage « ostal.rooms ») ; un stockage refusé laisse l'ordre en mémoire.
@@ -1095,8 +1138,8 @@ function openPlanFromHash() {
 window.addEventListener("hashchange", () => { if (api.hasToken() && isPlanHash(location.hash)) openPlanFromHash(); });
 
 /** La page Maison. Rien avant la première pièce (ni état, ni présence, ni météo, ni « Installer », ni titre
- *  « Pièces ») : la ligne d'alerte est posée par `patchAlert`, hors de `#view`. Seule exception, la demande
- *  d'un agent d'IA qui attend l'accord d'une personne (rare, 5 minutes). Une tuile par pièce, dans l'ordre du
+ *  « Pièces ») : la ligne d'alerte (`patchAlert`) et la demande d'un agent d'IA qui attend l'accord d'une personne
+ *  (`patchRequests`, rare, 5 minutes) sont posées hors de `#view`. Une tuile par pièce, dans l'ordre du
  *  plan, puis « Sans pièce » et « Ponts ». */
 function renderDevices() {
   const layout = groups(state.devices, state.plan);
@@ -1120,10 +1163,6 @@ function renderDevices() {
     view._signature = signature;
     view._tab = "devices";
     view.replaceChildren();
-    const requestsSlot = make("div");
-    requestsSlot.id = "requests-slot";
-    requestsSlot.hidden = true;
-    view.appendChild(requestsSlot);
     if (state.devices.size === 0) view.appendChild(make("p", "empty", "Aucun appareil sur ce serveur. Ajoutez-en depuis l'app Ostal sur le Mac."));
     else if (!hasRooms) view.appendChild(make("p", "room-note", "Dessinez le plan sur le Mac pour grouper par pièce."));
     const list = make("div", `rooms${shown.grouped ? " grouped" : ""}`);
@@ -1162,7 +1201,6 @@ function renderDevices() {
   }
   const bridges = view.querySelector(".room.bridges");
   if (bridges) fillRoom(bridges, "Ponts", { pills: [], temp: null, rows: bridgeRows(layout.bridges, state.devices), lit: false, alert: layout.bridges.some((id) => state.devices.get(id)?.status?.state === "unreachable") }, lost);
-  patchRequests();
   patchEnergy();
   if (sheetId) renderSheet();
 }
@@ -1455,7 +1493,7 @@ function renderPlan() {
       getPlan: () => state.plan,
       getDevices: () => state.devices,
       getCameras: () => state.cameras,
-      getExpect: (id) => expects.get(id) ?? null,
+      getExpect: liveExpect,
       get loaded() { return state.loaded; },
       floorsHost: $("#maison-bar"), // le segment d'étages dans la barre d'outils : une seule ligne dès la tablette
       onOpenDevice: (id) => openDetail(id),
@@ -1572,7 +1610,7 @@ function cameraAlertNow() {
 // rangées de 72 pt, « Afficher plus » après 20, et une feuille par événement.
 // ---------------------------------------------------------------------------
 const PAGE_SIZE = 20;
-const detections = { list: [], status: null, loaded: false, error: "", at: 0, shown: PAGE_SIZE };
+const detections = { list: [], status: null, loaded: false, error: "", at: 0, shown: PAGE_SIZE, during: null };
 const thumbs = createThumbCache();
 let camPage = "list"; // « list » : les vignettes ; « events » : la page des événements
 
@@ -1582,15 +1620,43 @@ function maybeRefreshDetections() {
   if (!detections.loaded || Date.now() - detections.at > 60_000) refreshDetections();
 }
 
+/** `fresh` d'abord, puis les autres, chaque passage une seule fois. */
+const mergeEvents = (fresh, list) => {
+  const seen = new Set();
+  return [...fresh, ...list].filter((x) => !seen.has(x.id) && seen.add(x.id)).slice(0, 60);
+};
+
+/** Un état complet vient d'arriver : la liaison avait été coupée, des passages ont pu manquer. La liste est relue
+ *  tout de suite si elle est à l'écran, sinon à la prochaine visite. */
+function staleDetections() {
+  detections.at = 0;
+  if (detections.loaded && tab === "cameras" && camPage === "events") refreshDetections();
+}
+
 async function refreshDetections() {
   detections.at = Date.now();
+  const during = []; // les passages reçus en direct pendant la lecture sont plus récents qu'elle
+  detections.during = during;
   try {
     const r = await loadEvents();
+    if (detections.during !== during) return; // une lecture plus récente a pris la place
     if (r === null) { detections.status = null; detections.error = "absent"; }
-    else { detections.list = r.events ?? []; detections.status = r.detection ?? null; detections.error = ""; }
+    else {
+      const known = new Map(detections.list.map((x) => [x.id, x]));
+      detections.list = mergeEvents(during, r.events ?? []);
+      // La capture d'un passage qui a avancé pendant la coupure est périmée.
+      for (const x of detections.list) {
+        const old = known.get(x.id);
+        if (old && (old.in_progress !== x.in_progress || old.end !== x.end)) thumbs.forget(x.id);
+      }
+      detections.status = r.detection ?? null;
+      detections.error = "";
+    }
   } catch (error) {
+    if (detections.during !== during) return;
     detections.error = reasonOf(error, "Événements indisponibles pour l'instant");
   }
+  detections.during = null;
   detections.loaded = true;
   syncHeader();
   if (tab === "cameras" && camPage === "events") renderEvents();
@@ -2007,6 +2073,7 @@ function closeSheet() {
   settingsUi.open = false;
   settingsUi.page = "root";
   settingsUi.rows = null;
+  patchRequests(); // la carte d'une demande revient dans la page
   if (wasOpen) {
     const target = sheetOpener;
     sheetOpener = null;
@@ -2278,6 +2345,7 @@ function openSettings() {
   settingsUi.page = "root";
   renderSettings();
   showSheet();
+  patchRequests();
   loadSettingsValues();
 }
 
@@ -2497,8 +2565,9 @@ function renderPush() {
   const mine = pushUi.mine && st.subscriptions.find((s) => s.id === pushUi.mine.id);
   if (pushUi.error) note(stack, pushUi.error, "group-note error").setAttribute("role", "alert");
 
-  // Cet appareil.
+  // Cet appareil : « mes » notifications, à ne pas confondre avec celles de toute la maison, plus bas.
   const device = make("div", "group");
+  device.appendChild(make("h3", "group-title", "Sur cet appareil"));
   const authorize = make("div", "list");
   const blocked = !mine && (!support.ok || !st.public_key);
   authorize.appendChild(switchRow("Autoriser", Boolean(mine), (on) => {
@@ -2557,7 +2626,7 @@ function renderPush() {
     test.type = "button";
     test.disabled = pushUi.busy || !st.enabled;
     test.addEventListener("click", () => pushAction(async () => {
-      await api.request("POST", `/api/push/subscriptions/${mine.id}/test`);
+      await api.request("POST", `/api/push/subscriptions/${mine.id}/test`, undefined, { timeout: 60_000 });
       pushUi.message = "Essai envoyé : il arrive dans quelques secondes.";
     }));
     stack.appendChild(test);
@@ -2567,10 +2636,22 @@ function renderPush() {
 
   // Pour toute la maison : l'interrupteur du serveur. Coupé, rien n'est envoyé, à aucun appareil.
   const house = make("div", "group");
+  house.appendChild(make("h3", "group-title", "Pour toute la maison"));
   const houseList = make("div", "list");
-  houseList.appendChild(switchRow("Notifications de la maison", st.enabled, () => pushAction(() => api.request("PUT", "/api/push", { enabled: !st.enabled })), { disabled: pushUi.busy }));
+  houseList.appendChild(switchRow("Notifications de la maison", st.enabled, async (on, input) => {
+    // Couper prive tout le monde des alertes : on le dit, et on demande.
+    if (!on && !await askConfirm({
+      title: "Couper les notifications de toute la maison ?",
+      text: `Plus personne ne sera prévenu, sur aucun appareil : ni panne, ni passage devant une caméra.${mine ? " Pour ne couper que les vôtres, éteignez « Autoriser »." : ""}`,
+      action: "Couper pour tous",
+    })) {
+      input.checked = true; // l'interrupteur reprend sa place
+      return;
+    }
+    pushAction(() => api.request("PUT", "/api/push", { enabled: on }));
+  }, { disabled: pushUi.busy }));
   house.appendChild(houseList);
-  if (!st.enabled) note(house, "Coupées : rien n'est envoyé, à aucun appareil.");
+  note(house, st.enabled ? "Coupe ou rallume les notifications de tout le monde." : "Coupées : rien n'est envoyé, à aucun appareil.");
   stack.appendChild(house);
 
   if (st.subscriptions.length) {
@@ -3520,8 +3601,11 @@ async function openFromUrl(url) {
   try {
     const ev = await api.request("GET", `/api/events/${encodeURIComponent(id)}`);
     if (ev) openEvent(ev);
-  } catch {
-    toast("Cet événement n'existe plus.", { error: true });
+  } catch (error) {
+    if (error?.status === 401) return;
+    // Seul un 404 dit que le passage est effacé ; sinon, il est peut-être toujours là.
+    if (error?.status === 404) toast("Cet événement n'existe plus.", { error: true });
+    else toast(reasonOf(error, "L'événement n'a pas pu être lu."), { error: true, retry: () => openFromUrl(url) });
   }
 }
 
@@ -3724,13 +3808,14 @@ function renderUnloaded() {
   const retry = make("button", "primary", "Réessayer");
   retry.type = "button";
   retry.addEventListener("click", retryConnection);
-  cold.append(make("h2", "", api.LOST_TITLE), make("p", "", api.LOST_HINT), retry);
+  cold.append(make("h2", "", api.LOST_TITLE), make("p", "", api.houseHint()), retry);
   view.appendChild(cold);
 }
 
 function render() {
   renderModeChip();
   patchAlert();
+  patchRequests();
   if (modeUi.open && !modeUi.pending) renderModeSheet();
   if (!state.loaded) { renderUnloaded(); return; }
   view.removeAttribute("aria-busy");
@@ -3839,6 +3924,7 @@ function showLogin(message, info = false) {
   state.lostAt = null;
   state.startedAt = null;
   state.tokens = null;
+  orders.clear();
   stopPresence();
   stopRequests();
   pick.asked = false;
@@ -3899,7 +3985,8 @@ function loginMessage(error) {
     case "invalid_credentials": return "Identifiant ou mot de passe incorrect.";
     case "too_many_attempts": return `Trop d'essais. Réessayez dans ${error.retryAfter ?? 30} s.`;
     case "version_incompatible": return "Le serveur et l'app ne parlent pas la même version. Mettez le serveur à jour.";
-    case "network": return `${api.LOST_TITLE}. ${api.LOST_HINT}`;
+    case "timeout":
+    case "network": return `${api.LOST_TITLE}. ${api.houseHint()}`;
     default: return "Connexion impossible.";
   }
 }
@@ -4014,7 +4101,23 @@ window.addEventListener("online", () => { if (!document.hidden) wake(); });
 setInterval(() => { if (tab === "devices" && !document.hidden) scheduleRender(false); }, 30_000);
 
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("sw.js", { scope: "/app/" }).catch(() => {});
+  // Une nouvelle version s'installe à côté, avec sa copie entière. Elle ne prend la main qu'une fois cette page
+  // chargée : une page ne mélange jamais deux versions (sw.js).
+  const loaded = new Promise((resolve) => { if (document.readyState === "complete") resolve(); else window.addEventListener("load", resolve, { once: true }); });
+  const takeOver = (registration) => loaded.then(() => registration.waiting?.postMessage({ type: "take-over" }));
+  navigator.serviceWorker.register("sw.js", { scope: "/app/" }).then((registration) => {
+    takeOver(registration);
+    registration.addEventListener("updatefound", () => {
+      registration.installing?.addEventListener("statechange", () => takeOver(registration));
+    });
+  }).catch(() => {});
+  // Prête dans les 10 s de l'ouverture, avant tout geste : la page se recharge avec elle. Sinon, à la prochaine ouverture.
+  let still = Boolean(navigator.serviceWorker.controller) && !location.hash;
+  for (const type of ["pointerdown", "keydown"]) window.addEventListener(type, () => { still = false; }, { once: true, capture: true });
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (still && !location.hash && performance.now() < 10_000) location.reload();
+    still = false;
+  });
   // Le toucher d'une notification alors que l'app est déjà ouverte (voir sw.js).
   navigator.serviceWorker.addEventListener("message", (e) => {
     if (e.data?.type === "open" && typeof e.data.url === "string" && api.hasToken()) openFromUrl(e.data.url);

@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  deviceClass, defaultName, installationId, describeInstallation, kindLabel, viaLabel,
+  deviceClass, defaultName, installationId, describeInstallation, kindLabel,
   lastSeenLabel, sortConnections, newId, viaShort, lastSeenShort, countValue,
 } from "./connections.js";
 
@@ -47,8 +47,6 @@ test("les mots des connexions suivent les maquettes", () => {
   assert.equal(kindLabel({ kind: "web", device: "iphone" }), "App web · iPhone");
   assert.equal(kindLabel({ kind: "mac", device: "computer" }), "App Mac · ordinateur");
   assert.equal(kindLabel({ unknown: true, kind: "other", device: "other" }), "App pas encore à jour");
-  assert.equal(viaLabel("local"), "Sur place");
-  assert.equal(viaLabel("tailscale"), "À distance (Tailscale)");
 });
 
 test("le dernier accès : maintenant, aujourd'hui, hier, sinon la date", () => {

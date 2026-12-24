@@ -7,14 +7,48 @@ const SHELL = [
   "charts.js", "temps.js", "cameras.js", "events.js", "plan.js", "mode.js", "push.js", "widgets.js", "connections.js", "presence.js", "extensions.js", "energie.js", "agents.js", "affichage.js", "faces.js", "manifest.webmanifest", "icon-192.png", "icon-512.png", "apple-touch-icon.png", "favicon.png",
 ];
 
-self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+/** L'empreinte de l'app, posée par le serveur à la place de « source » (net/webapp.rs) : un fichier changé, et le
+ *  navigateur installe un nouveau service worker, avec sa propre copie. */
+const BUILD = "source";
+const COPY = `${CACHE}-${BUILD}`;
+
+// Une copie est complète ou n'existe pas, et ne change jamais : une nouvelle version a la sienne, à côté. Le service
+// worker qui l'a faite n'en lit pas d'autre. Une page ne mélange donc jamais deux versions.
+self.addEventListener("install", (event) => { event.waitUntil(makeCopy()); });
+
+/** Un réseau qui se fige pendant la copie ne bloque pas les suivantes. */
+const COPY_LIMIT_MS = 60_000;
+
+async function makeCopy() {
+  const cache = await caches.open(COPY);
+  const limit = new AbortController();
+  const timer = setTimeout(() => limit.abort(), COPY_LIMIT_MS);
+  const options = { cache: "reload", signal: limit.signal };
+  try {
+    await cache.addAll(SHELL.map((path) => new Request(path, options))); // tout, ou une erreur
+    // Le serveur a pu changer de version pendant la lecture : la copie serait un mélange.
+    const now = await (await fetch("sw.js", options)).text();
+    if (!now.includes(`"${BUILD}"`)) throw new Error("version changée pendant la copie");
+  } catch (error) {
+    await caches.delete(COPY);
+    throw error; // le navigateur réessaiera à la prochaine ouverture ; l'ancienne version sert toujours
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Pas de prise de contrôle pendant qu'une page se charge avec l'ancienne version : la page le demande une fois chargée
+// (app.js), et seulement s'il n'y en a pas d'autre. Sinon, c'est pour la prochaine ouverture.
+self.addEventListener("message", (event) => {
+  if (event.data?.type !== "take-over") return;
+  event.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true })
+    .then((pages) => (pages.length <= 1 ? self.skipWaiting() : null)));
 });
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => k !== COPY).map((k) => caches.delete(k))))
       .then(() => self.clients.claim()),
   );
 });
@@ -26,19 +60,16 @@ self.addEventListener("fetch", (event) => {
   // Les raccourcis préparés pour l'iPhone (ils portent un jeton) ne sont jamais gardés, et un
   // téléchargement ne passe pas par le service worker.
   if (url.pathname.startsWith("/app/raccourcis/")) return;
-  // Réseau d'abord (une nouvelle version du serveur se voit tout de suite), cache en secours.
-  event.respondWith(
-    fetch(event.request)
-      .then((response) => {
-        if (response.ok) {
-          const copy = response.clone();
-          caches.open(CACHE).then((c) => c.put(event.request, copy));
-        }
-        return response;
-      })
-      .catch(() => caches.match(event.request).then((hit) => hit || (event.request.mode === "navigate" ? caches.match("index.html") : Response.error()))),
-  );
+  event.respondWith(respond(event.request));
 });
+
+/** La page et ses fichiers : toujours la copie, sans attendre le réseau (qui peut être figé). Le réseau ne sert que si
+ *  le navigateur a jeté la copie, et alors pour tout. */
+async function respond(request) {
+  const cache = await caches.open(COPY);
+  const hit = (await cache.match(request)) || (request.mode === "navigate" ? await cache.match("index.html") : undefined);
+  return hit || fetch(request);
+}
 
 // ---------------------------------------------------------------------------
 // Notifications web push (ticket n° 17). Le message arrive chiffré de bout en bout (RFC 8291) ;

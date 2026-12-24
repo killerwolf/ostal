@@ -76,10 +76,11 @@ impl Failure {
     }
 }
 
-/// Ce qui empêche d'envoyer un document tel qu'il est (`None` : il peut partir).
-pub type Check<T> = fn(&T) -> Option<String>;
+/// Ce qui empêche d'envoyer un document tel qu'il est (`None` : il peut partir). Le second est la
+/// dernière version connue du serveur : ce qu'il a déjà accepté n'est pas à lui reprocher.
+pub type Check<T> = fn(&T, Option<&T>) -> Option<String>;
 
-fn complete<T>(_: &T) -> Option<String> {
+fn complete<T>(_: &T, _: Option<&T>) -> Option<String> {
     None
 }
 
@@ -143,6 +144,10 @@ impl<T: Clone + PartialEq> SyncState<T> {
         self.dirty || self.in_flight.is_some() || self.refused.is_some()
     }
 
+    fn problem(&self, local: &T) -> Option<String> {
+        (self.check)(local, self.server.as_ref().or(self.base.as_ref()))
+    }
+
     pub fn remote(&self) -> Option<&T> {
         self.remote.as_ref()
     }
@@ -167,7 +172,7 @@ impl<T: Clone + PartialEq> SyncState<T> {
             ));
         }
         if self.dirty {
-            if let Some(why) = (self.check)(local) {
+            if let Some(why) = self.problem(local) {
                 return Some(format!("Brouillon non envoyé : {why}."));
             }
             if let Some(why) = &self.waiting {
@@ -191,7 +196,7 @@ impl<T: Clone + PartialEq> SyncState<T> {
             return Some(why.clone());
         }
         if self.dirty {
-            return (self.check)(local);
+            return self.problem(local);
         }
         None
     }
@@ -299,7 +304,7 @@ impl<T: Clone + PartialEq> SyncState<T> {
             && self.server.is_some()
             && self.remote.is_none()
             && self.refused.is_none()
-            && (self.check)(local).is_none())
+            && self.problem(local).is_none())
         .then(|| local.clone())
     }
 
@@ -618,7 +623,7 @@ mod tests {
     }
 
     #[allow(clippy::ptr_arg)] // `Check<String>` est un `fn(&String)`
-    fn url_must_be_filled(doc: &String) -> Option<String> {
+    fn url_must_be_filled(doc: &String, _: Option<&String>) -> Option<String> {
         (!doc.contains("http")).then(|| "l'adresse est vide".to_string())
     }
 

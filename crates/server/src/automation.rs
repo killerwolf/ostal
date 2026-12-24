@@ -8,7 +8,7 @@
 //!   déclencheurs et lance les actions dans des tâches séparées (un délai ne bloque rien).
 //! - Les règles s'exécutent tant que le serveur tourne.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -17,15 +17,38 @@ use std::time::Duration;
 
 use anyhow::{bail, Context as _, Result};
 use protocol::mode::{HomeMode, ModeSource};
+use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 use crate::events::{now_unix, Event, EventSink, MeasureKind, NodeStatus, StateKind};
+
+mod runs;
+mod saved;
+#[cfg(test)]
+mod tests_fiabilite;
+
+use runs::{notice, Alert, Job, Slot, Step};
+pub use saved::STATE_FILE;
+use saved::{Dirty, Keeper};
 
 pub const FILE_NAME: &str = "regles.json";
 pub const DEMO_FILE_NAME: &str = "regles-demo.json";
 /// Un événement plus vieux que ça (relecture de l'historique) met à jour l'état sans déclencher.
 const STALE_AFTER_S: f64 = 30.0;
-const TICK: Duration = Duration::from_secs(5);
+const TICK: Duration = if cfg!(test) {
+    Duration::from_millis(50)
+} else {
+    Duration::from_secs(5)
+};
+/// Une règle à heure fixe manquée (serveur en redémarrage, Mac en veille) part encore si elle a moins
+/// de retard que ça ; au-delà, une notification le dit.
+const CATCH_UP_S: f64 = 10.0 * 60.0;
+/// Après un redémarrage, un appareil déjà injoignable avant doit l'être encore ce temps-là avant
+/// qu'une règle « injoignable » parte : le réseau du Mac met parfois un moment à revenir.
+const UNREACHABLE_CONFIRM_S: f64 = 300.0;
+/// Retour d'un appareil : un seuil « pendant N minutes » attend au moins ce temps d'écoute (la mesure
+/// du moment arrive juste après la reconnexion).
+const BACK_ONLINE_S: f64 = 60.0;
 /// Une action « Attendre » est bornée à une heure.
 const MAX_DELAY_S: u64 = 3600;
 
@@ -57,33 +80,57 @@ pub fn load(demo: bool, default: impl FnOnce() -> RuleSet) -> (RuleSet, Option<S
 // Moteur (logique pure, testable avec une horloge simulée)
 // ---------------------------------------------------------------------------
 
-/// Instant courant : secondes Unix et heure locale.
+/// Instant courant : secondes Unix, jour et heure locaux.
 #[derive(Debug, Clone, Copy)]
 pub struct Clock {
     pub now: f64,
-    /// Lundi = 0.
-    pub weekday: u32,
+    /// Jour local, compté depuis le 1er janvier de l'an 1 (un lundi, le jour 1).
+    pub day: i32,
     pub minute_of_day: u32,
+    /// L'instant réel (s Unix) d'un jour et d'une minute locaux.
+    pub instant: fn(i32, u32) -> f64,
+}
+
+/// L'instant de l'heure murale `minute` du jour `day`. Heure qui existe deux fois (octobre) : la
+/// première. Heure qui n'existe pas (mars, 2 h 30) : une heure plus tard (3 h 30).
+fn wall_instant<Z: chrono::TimeZone>(zone: &Z, day: i32, minute: u32) -> f64 {
+    let hour = chrono::TimeDelta::hours(1);
+    chrono::NaiveDate::from_num_days_from_ce_opt(day)
+        .and_then(|d| d.and_hms_opt(minute / 60, minute % 60, 0))
+        .and_then(|wall| {
+            zone.from_local_datetime(&wall).earliest().or_else(|| {
+                zone.from_local_datetime(&(wall - hour))
+                    .earliest()
+                    .map(|t| t + hour)
+            })
+        })
+        .map_or(f64::NAN, |t| t.timestamp() as f64)
 }
 
 impl Clock {
     pub fn local() -> Self {
+        Self::at(&chrono::Local::now(), |day, minute| {
+            wall_instant(&chrono::Local, day, minute)
+        })
+    }
+
+    fn at<Z: chrono::TimeZone>(t: &chrono::DateTime<Z>, instant: fn(i32, u32) -> f64) -> Self {
         use chrono::{Datelike, Timelike};
-        let now = chrono::Local::now();
         Self {
-            now: now_unix(),
-            weekday: now.weekday().num_days_from_monday(),
-            minute_of_day: now.hour() * 60 + now.minute(),
+            now: t.timestamp_millis() as f64 / 1000.0,
+            day: t.num_days_from_ce(),
+            minute_of_day: t.hour() * 60 + t.minute(),
+            instant,
         }
     }
 
     fn hhmm(&self) -> String {
-        format!(
-            "{:02}:{:02}",
-            self.minute_of_day / 60,
-            self.minute_of_day % 60
-        )
+        hhmm(self.minute_of_day)
     }
+}
+
+fn hhmm(minute_of_day: u32) -> String {
+    format!("{:02}:{:02}", minute_of_day / 60, minute_of_day % 60)
 }
 
 #[derive(Default)]
@@ -95,22 +142,48 @@ struct NodeState {
     values: HashMap<MeasureKind, f64>,
     open: Option<bool>,
     on: Option<bool>,
+    /// Depuis quand il est injoignable, éventuellement déjà avant le démarrage…
     unreachable_since: Option<f64>,
+    /// … et depuis quand ce démarrage-ci le constate.
+    unreachable_seen: Option<f64>,
+    /// En ligne, d'après le dernier état reçu.
+    online: bool,
+    /// Il a dit son état (marche/arrêt, position) depuis qu'il est en ligne : ce n'est plus celui
+    /// d'avant une panne.
+    fresh: bool,
+    /// Un volet bouge en ce moment.
+    moving: bool,
+    /// Combien de fois il a changé d'état (allumé, éteint, volet qui se met à bouger). Le premier état
+    /// reçu à son retour ne compte que s'il diffère de celui d'avant la panne.
+    changes: u64,
+    /// Dernière communication réussie.
+    last_heard: Option<f64>,
 }
 
-#[derive(Default)]
+/// Où en est une règle ; gardé sur disque (`saved`), sauf le décompte d'un seuil : pendant un arrêt,
+/// personne n'a regardé la mesure.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 struct RuleState {
     /// Depuis quand la condition du déclencheur (seuil) est vraie.
+    #[serde(skip)]
     true_since: Option<f64>,
+    /// Le décompte d'un seuil, suspendu tant que l'appareil est injoignable : ce qui est déjà compté.
+    #[serde(skip)]
+    held: Option<f64>,
     /// Déjà exécutée pour la période en cours (seuil, injoignable).
     done: bool,
     last_run: Option<f64>,
-    /// Minute (secondes Unix / 60) de la dernière exécution d'un déclencheur horaire.
-    last_minute: Option<i64>,
+    /// Jour (local) du dernier horaire traité : un seul passage par jour.
+    last_day: Option<i32>,
+    /// Un horaire d'avant cet instant (règle créée, modifiée ou réactivée depuis) n'est pas rattrapé.
+    armed_at: f64,
+    /// Règle reprise sans mémoire : si la première mesure dépasse déjà le seuil, elle ne part pas.
+    quiet: bool,
 }
 
 /// Une règle à exécuter, avec le contexte des variables de texte.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Firing {
     pub rule: Rule,
     pub device: String,
@@ -127,9 +200,12 @@ pub struct Firing {
     pub source: String,
     /// Le passage détecté qui a déclenché la règle (`None` : autre déclencheur, ou essai).
     pub passage: Option<Box<protocol::wire::DetectionEventView>>,
+    /// À dire au journal de la règle (« horaire de 21:30 rattrapé »), vide le plus souvent.
+    #[serde(default)]
+    pub note: String,
 }
 
-/// Ce que [`run`] relit après chaque attente (« Attendre … ») : la règle telle qu'elle est
+/// Ce que [`run`] relit avant de refaire un ordre raté : la règle et l'appareil tels qu'ils sont
 /// **maintenant** dans le moteur. Sans moteur (essais de `run`), rien n'est relu.
 #[derive(Clone, Default)]
 pub struct Watch {
@@ -140,12 +216,57 @@ pub struct Watch {
 }
 
 impl Watch {
-    /// Pourquoi ne pas continuer, ou `None` : la règle est toujours voulue.
-    fn stop_reason(&self, rule: &Rule) -> Option<&'static str> {
+    /// Ce que l'on sait de l'appareil (`None` : pas de moteur).
+    fn known(&self, node_id: u64) -> Option<Known> {
         let engine = self.engine.as_ref()?;
         let engine = engine.lock().unwrap_or_else(|e| e.into_inner());
+        Some(
+            engine
+                .nodes
+                .get(&node_id)
+                .map_or_else(Known::default, |n| Known {
+                    online: n.online,
+                    fresh: n.fresh,
+                    moving: n.moving,
+                    changes: n.changes,
+                    on: n.on,
+                    position: n.values.get(&MeasureKind::Position).copied(),
+                }),
+        )
+    }
+
+    /// Pourquoi ne pas refaire un ordre raté, ou `None`. Plus strict que [`Engine::still_wanted`] : pour
+    /// « Quand le mode devient X », la maison doit encore être en X (ou dans le mode que la règle a
+    /// elle-même choisi). La suite d'un « Attendre » ne regarde pas cela (#39).
+    fn no_retry_reason(&self, rule: &Rule) -> Option<&'static str> {
+        let engine = self.engine.as_ref()?;
+        let engine = engine.lock().unwrap_or_else(|e| e.into_inner());
+        if engine.is_superseded(rule.id) {
+            return Some("la règle repart");
+        }
+        if let (Trigger::Mode { to }, false) = (&rule.trigger, self.trial) {
+            let chosen = rule
+                .actions
+                .iter()
+                .any(|a| matches!(a, Action::SetMode { mode } if *mode == engine.mode));
+            if engine.mode != *to && !chosen {
+                return Some("la maison a changé de mode");
+            }
+        }
         engine.still_wanted(rule, &Clock::local(), self.trial).err()
     }
+}
+
+/// L'état d'un appareil à un moment donné, pour savoir s'il a changé entre un ordre raté et son second
+/// essai.
+#[derive(Debug, Default, Clone, Copy)]
+struct Known {
+    online: bool,
+    fresh: bool,
+    moving: bool,
+    changes: u64,
+    on: Option<bool>,
+    position: Option<f64>,
 }
 
 #[derive(Default)]
@@ -155,6 +276,17 @@ pub struct Engine {
     mode: HomeMode,
     nodes: HashMap<u64, NodeState>,
     states: HashMap<u64, RuleState>,
+    /// Les exécutions en cours et en attente, une par règle.
+    runs: BTreeMap<u64, Slot>,
+    /// Appareils injoignables avant le démarrage, pas encore revus.
+    unreachable_before: HashMap<u64, f64>,
+    /// L'état a changé depuis la dernière écriture sur disque.
+    dirty: Dirty,
+    /// Comptes rendus des horaires manqués.
+    missed: Vec<Event>,
+    /// Règles manquées ou inachevées après un arrêt, à dire en **une** notification
+    /// ([`Engine::flush_alerts`]).
+    alerts: Vec<Alert>,
     /// Passages dont des règles attendent la description ou les visages (voir
     /// [`Engine::on_detection_with`]).
     pending: HashMap<String, Pending>,
@@ -204,21 +336,84 @@ impl Engine {
         }
     }
 
-    pub fn set_rules(&mut self, rules: Vec<Rule>) {
+    pub fn set_rules(&mut self, rules: Vec<Rule>, now: f64) {
         self.states
             .retain(|id, _| rules.iter().any(|r| r.id == *id));
-        // Un déclencheur modifié repart de zéro.
         for r in &rules {
-            if self
-                .rules
-                .iter()
-                .find(|o| o.id == r.id)
-                .is_some_and(|o| o.trigger != r.trigger)
-            {
+            let before = self.rules.iter().find(|o| o.id == r.id);
+            // Un déclencheur nouveau ou modifié repart de zéro.
+            if before.is_none_or(|o| o.trigger != r.trigger) {
                 self.states.remove(&r.id);
+            }
+            // Créée, modifiée ou réactivée à 21:33 : l'horaire de 21:30 est passé, on n'y revient pas.
+            if before.is_none_or(|o| o.trigger != r.trigger || (r.enabled && !o.enabled)) {
+                self.states.entry(r.id).or_default().armed_at = now;
             }
         }
         self.rules = rules;
+        self.dirty = Dirty::Now;
+    }
+
+    /// Un événement relu de l'historique (au démarrage) : il dit où en sont les appareils, et ne
+    /// déclenche jamais rien, même s'il est très récent.
+    fn replay(&mut self, event: &Event) {
+        match event {
+            Event::State {
+                node_id,
+                kind,
+                value,
+                ..
+            } => {
+                let n = self.nodes.entry(*node_id).or_default();
+                match kind {
+                    StateKind::Open => n.open = Some(*value),
+                    StateKind::OnOff => n.on = Some(*value),
+                    StateKind::BatteryLow => {}
+                }
+            }
+            Event::Measurement {
+                node_id,
+                kind,
+                value,
+                ..
+            } => {
+                let n = self.nodes.entry(*node_id).or_default();
+                n.values.insert(*kind, *value);
+            }
+            Event::Node(info) => self.learn(info),
+            _ => {}
+        }
+    }
+
+    fn learn(&mut self, info: &crate::events::NodeInfo) {
+        let n = self.nodes.entry(info.node_id).or_default();
+        n.name = info.name.clone();
+        n.light = info.icon == Some(protocol::home::Symbol::Light);
+    }
+
+    /// Le décompte des seuils « pendant N minutes » sur cet appareil : suspendu quand il ne répond
+    /// plus (on ne garde que le temps où on l'entendait), repris à son retour.
+    fn hold_thresholds(&mut self, node_id: u64, online: bool, now: f64) {
+        let heard = self.nodes.get(&node_id).and_then(|n| n.last_heard);
+        for r in &self.rules {
+            let Trigger::Threshold {
+                node_id: id, for_s, ..
+            } = r.trigger
+            else {
+                continue;
+            };
+            let Some(st) = self.states.get_mut(&r.id).filter(|_| id == node_id) else {
+                continue;
+            };
+            if online {
+                if let Some(held) = st.held.take() {
+                    let most = (for_s as f64 - BACK_ONLINE_S).max(0.0);
+                    st.true_since = Some(now - held.min(most));
+                }
+            } else if let Some(since) = st.true_since.take() {
+                st.held = Some((heard.unwrap_or(now).min(now) - since).max(0.0));
+            }
+        }
     }
 
     /// Retient le mode enregistré au démarrage, sans rien déclencher.
@@ -238,7 +433,7 @@ impl Engine {
         rules
             .iter()
             .filter(|r| matches!(r.trigger, Trigger::Mode { to } if to == mode))
-            .filter_map(|r| self.try_fire(r, clock, String::new(), mode.label().to_string()))
+            .filter_map(|r| self.fire_or_extend(r, clock, String::new(), mode.label().to_string()))
             .map(|f| Firing {
                 source: source.label(),
                 ..f
@@ -380,7 +575,7 @@ impl Engine {
                         .unwrap_or(event.class()),
                     _ => event.class(),
                 };
-                self.try_fire(
+                self.fire_or_extend(
                     r,
                     clock,
                     event.camera_name.clone(),
@@ -396,6 +591,16 @@ impl Engine {
 
     pub fn rule(&self, id: u64) -> Option<&Rule> {
         self.rules.iter().find(|r| r.id == id)
+    }
+
+    /// Les noms des appareils, et lesquels sont des lumières.
+    fn names_and_lights(&self) -> (HashMap<u64, String>, HashSet<u64>) {
+        let names = self.nodes.iter();
+        let lights = self.nodes.iter().filter(|(_, n)| n.light);
+        (
+            names.map(|(id, n)| (*id, n.name.clone())).collect(),
+            lights.map(|(id, _)| *id).collect(),
+        )
     }
 
     pub fn device_name(&self, node_id: u64) -> String {
@@ -492,6 +697,22 @@ impl Engine {
         }
     }
 
+    /// Un déclencheur ponctuel (porte, prise, passage, mode, heure) : part, ou, si la règle est retenue
+    /// alors que sa suite attend, prolonge l'attente.
+    fn fire_or_extend(
+        &mut self,
+        rule: &Rule,
+        clock: &Clock,
+        device: String,
+        value: String,
+    ) -> Option<Firing> {
+        let fired = self.try_fire(rule, clock, device, value);
+        if fired.is_none() {
+            self.extend(rule, clock);
+        }
+        fired
+    }
+
     /// Vérifie conditions et anti-rafale, puis prépare l'exécution.
     fn try_fire(
         &mut self,
@@ -504,13 +725,15 @@ impl Engine {
             return None;
         }
         let st = self.states.entry(rule.id).or_default();
+        // Un écart très négatif : l'horloge du Mac a reculé, l'anti-rafale ne compte plus.
         if st
             .last_run
-            .is_some_and(|t| clock.now - t < rule.cooldown_s as f64)
+            .is_some_and(|t| (-60.0..rule.cooldown_s as f64).contains(&(clock.now - t)))
         {
             return None;
         }
         st.last_run = Some(clock.now);
+        self.dirty = Dirty::Now;
         Some(Firing {
             rule: rule.clone(),
             device,
@@ -521,6 +744,7 @@ impl Engine {
             who: String::new(),
             source: String::new(),
             passage: None,
+            note: String::new(),
         })
     }
 
@@ -528,31 +752,64 @@ impl Engine {
     pub fn on_event(&mut self, event: &Event, clock: &Clock) -> Vec<Firing> {
         let mut out = Vec::new();
         match event {
-            Event::Node(info) => {
-                let n = self.nodes.entry(info.node_id).or_default();
-                n.name = info.name.clone();
-                n.light = info.icon == Some(protocol::home::Symbol::Light);
-            }
+            Event::Node(info) => self.learn(info),
             Event::NodeRemoved(id) => {
                 self.nodes.remove(id);
+                self.unreachable_before.remove(id);
+                for r in &self.rules {
+                    if matches!(r.trigger, Trigger::Threshold { node_id, .. } if node_id == *id) {
+                        if let Some(st) = self.states.get_mut(&r.id) {
+                            (st.true_since, st.held) = (None, None);
+                        }
+                    }
+                }
+            }
+            Event::Seen { node_id, at } => {
+                self.nodes.entry(*node_id).or_default().last_heard = Some(*at);
             }
             Event::Status { node_id, status } => {
+                let watched: Vec<u64> = self
+                    .rules
+                    .iter()
+                    .filter(|r| matches!(r.trigger, Trigger::Unreachable { node_id: id, .. } if id == *node_id))
+                    .map(|r| r.id)
+                    .collect();
+                let before = self.unreachable_before.get(node_id).copied();
                 let n = self.nodes.entry(*node_id).or_default();
+                n.online = *status == NodeStatus::Online;
+                n.fresh &= n.online;
+                let known = n.unreachable_since;
                 match status {
                     NodeStatus::Unreachable { .. } => {
-                        n.unreachable_since.get_or_insert(clock.now);
+                        // Déjà injoignable avant le redémarrage : le décompte continue.
+                        n.unreachable_since
+                            .get_or_insert(before.unwrap_or(clock.now));
+                        n.unreachable_seen.get_or_insert(clock.now);
+                        self.unreachable_before.remove(node_id);
+                        self.hold_thresholds(*node_id, false, clock.now);
                     }
                     NodeStatus::Online => {
                         n.unreachable_since = None;
-                        for r in &self.rules {
-                            if matches!(r.trigger, Trigger::Unreachable { node_id: id, .. } if id == *node_id)
-                            {
-                                self.states.entry(r.id).or_default().done = false;
-                            }
+                        n.unreachable_seen = None;
+                        self.unreachable_before.remove(node_id);
+                        for id in &watched {
+                            self.states.entry(*id).or_default().done = false;
                         }
+                        self.hold_thresholds(*node_id, true, clock.now);
                     }
                     NodeStatus::Connecting => {}
                 }
+                let changed = self.nodes.get(node_id).and_then(|n| n.unreachable_since) != known
+                    || (before.is_some() && !self.unreachable_before.contains_key(node_id));
+                if !watched.is_empty() && changed {
+                    self.dirty = self.dirty.max(Dirty::Soon);
+                }
+            }
+            Event::CoverMotion { node_id, motion } => {
+                let n = self.nodes.entry(*node_id).or_default();
+                let moving = *motion != protocol::events::CoverMotion::Stopped;
+                n.changes += u64::from(moving && !n.moving);
+                n.moving = moving;
             }
             Event::State {
                 node_id,
@@ -568,6 +825,10 @@ impl Engine {
                     StateKind::BatteryLow => return out,
                 };
                 let previous = slot.replace(*value);
+                if *kind == StateKind::OnOff {
+                    n.fresh = true;
+                    n.changes += u64::from(previous.is_some_and(|p| p != *value));
+                }
                 // Front uniquement : la première valeur connue n'est pas un changement.
                 if !fresh || previous.is_none() || previous == Some(*value) {
                     return out;
@@ -589,7 +850,7 @@ impl Engine {
                         _ => (false, ""),
                     };
                     if hit {
-                        out.extend(self.try_fire(r, clock, device.clone(), text.into()));
+                        out.extend(self.fire_or_extend(r, clock, device.clone(), text.into()));
                     }
                 }
             }
@@ -599,14 +860,13 @@ impl Engine {
                 value,
                 at,
             } => {
-                self.nodes
-                    .entry(*node_id)
-                    .or_default()
-                    .values
-                    .insert(*kind, *value);
+                let n = self.nodes.entry(*node_id).or_default();
+                n.values.insert(*kind, *value);
+                n.fresh |= *kind == MeasureKind::Position;
                 if clock.now - at > STALE_AFTER_S {
-                    return out; // relecture de l'historique : pas de déclenchement
+                    return out; // vieille mesure : pas de déclenchement
                 }
+                n.last_heard = Some(n.last_heard.map_or(*at, |t| t.max(*at)));
                 let device = self.device_name(*node_id);
                 let rules: Vec<Rule> = self.rules.clone();
                 for r in &rules {
@@ -624,14 +884,24 @@ impl Engine {
                         continue;
                     }
                     let st = self.states.entry(r.id).or_default();
+                    let was = (st.done, st.quiet);
                     let pending = if compare(*value, above, threshold) {
+                        if let Some(held) = st.held.take() {
+                            st.true_since = Some(clock.now - held);
+                        }
                         let since = *st.true_since.get_or_insert(*at);
+                        // Déjà franchi quand la règle est reprise sans mémoire : tenu pour signalé.
+                        st.done |= st.quiet;
                         !st.done && clock.now - since >= for_s as f64
                     } else {
-                        st.true_since = None;
+                        (st.true_since, st.held) = (None, None);
                         st.done = false;
                         false
                     };
+                    st.quiet = false;
+                    if (st.done, st.quiet) != was {
+                        self.dirty = self.dirty.max(Dirty::Soon);
+                    }
                     if pending {
                         if let Some(f) =
                             self.try_fire(r, clock, device.clone(), format_measure(*kind, *value))
@@ -650,18 +920,16 @@ impl Engine {
     /// Appelé toutes les quelques secondes : horaires, durées de seuil, injoignabilité.
     pub fn on_tick(&mut self, clock: &Clock) -> Vec<Firing> {
         let mut out = Vec::new();
-        let minute_index = (clock.now / 60.0).floor() as i64;
         let rules: Vec<Rule> = self.rules.clone();
         for r in &rules {
             match r.trigger {
                 Trigger::Time { hour, minute, days } => {
-                    let due = days[clock.weekday as usize % 7]
-                        && clock.minute_of_day == hour as u32 * 60 + minute as u32;
-                    let st = self.states.entry(r.id).or_default();
-                    if due && st.last_minute != Some(minute_index) {
-                        st.last_minute = Some(minute_index);
-                        out.extend(self.try_fire(r, clock, String::new(), String::new()));
-                    }
+                    out.extend(self.on_schedule(
+                        r,
+                        u32::from(hour) * 60 + u32::from(minute),
+                        days,
+                        clock,
+                    ));
                 }
                 Trigger::Threshold {
                     node_id,
@@ -689,10 +957,15 @@ impl Engine {
                     }
                 }
                 Trigger::Unreachable { node_id, for_s } => {
-                    let since = self.nodes.get(&node_id).and_then(|n| n.unreachable_since);
+                    let since = self
+                        .nodes
+                        .get(&node_id)
+                        .and_then(|n| n.unreachable_since.zip(n.unreachable_seen));
                     let done = self.states.get(&r.id).is_some_and(|s| s.done);
-                    if let (Some(since), false) = (since, done) {
-                        if clock.now - since >= for_s as f64 {
+                    if let (Some((since, seen)), false) = (since, done) {
+                        if clock.now - since >= for_s as f64
+                            && clock.now - seen >= (for_s as f64).min(UNREACHABLE_CONFIRM_S)
+                        {
                             if let Some(f) = self.try_fire(
                                 r,
                                 clock,
@@ -710,6 +983,63 @@ impl Engine {
         }
         out
     }
+
+    /// L'horaire le plus récent d'une règle à heure fixe, s'il n'a pas encore été traité : à l'heure ou
+    /// avec un petit retard, la règle part ; trop tard, on dit qu'elle a été manquée. Traité une seule
+    /// fois par jour, que la règle parte ou que ses conditions la retiennent.
+    fn on_schedule(
+        &mut self,
+        rule: &Rule,
+        minute: u32,
+        days: [bool; 7],
+        clock: &Clock,
+    ) -> Option<Firing> {
+        // Aujourd'hui, ou hier (23:58 rattrapé à 00:03).
+        let (day, at) = [clock.day, clock.day - 1]
+            .into_iter()
+            .map(|day| (day, (clock.instant)(day, minute)))
+            .find(|(_, at)| *at <= clock.now)?;
+        let st = self.states.entry(rule.id).or_default();
+        // L'horloge du Mac a pu reculer un peu : un jour déjà traité le reste, et la veille aussi.
+        let handled = st.last_day.is_some_and(|d| (day..=day + 1).contains(&d));
+        if !days[(day - 1).rem_euclid(7) as usize] || handled || at < st.armed_at {
+            return None;
+        }
+        st.last_day = Some(day);
+        self.dirty = Dirty::Now;
+        let late = clock.now - at;
+        if late <= CATCH_UP_S {
+            let mut firing = self.fire_or_extend(rule, clock, String::new(), String::new())?;
+            if late >= 60.0 {
+                firing.note = format!("horaire de {} rattrapé", hhmm(minute));
+            }
+            return Some(firing);
+        }
+        let mode_holds = rule
+            .conditions
+            .iter()
+            .filter(|c| matches!(c, Condition::Mode { .. }))
+            .all(|c| self.condition_holds(c, clock));
+        if rule.enabled && mode_holds {
+            let why = format!(
+                "pas exécutée à {} : le Mac ou Ostal Server était arrêté",
+                hhmm(minute)
+            );
+            self.missed.push(Event::RuleRun {
+                rule_id: rule.id,
+                name: rule.name.clone(),
+                at: clock.now,
+                ok: false,
+                detail: why.clone(),
+            });
+            self.alerts.push(Alert {
+                title: "Règle non exécutée",
+                rule: rule.name.clone(),
+                message: format!("Règle « {} » : {why}.", rule.name),
+            });
+        }
+        None
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -720,8 +1050,144 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Ce qui pilote réellement les appareils : Matter, ou la simulation du mode démo.
 pub trait Actuator: Send + Sync + 'static {
+    /// Le compte des ordres, commun aux règles et aux commandes faites à la main.
+    fn orders(&self) -> &Orders;
     fn set_on_off(&self, node_id: u64, command: OnOffCommand) -> BoxFuture<'_, Result<()>>;
     fn set_cover(&self, node_id: u64, command: CoverCommand) -> BoxFuture<'_, Result<()>>;
+}
+
+/// Le numéro du dernier ordre donné à chaque appareil, d'où qu'il vienne (règle, app) : un ordre raté
+/// n'est refait que s'il est toujours le dernier.
+#[derive(Default)]
+pub struct Orders(std::sync::Mutex<HashMap<u64, u64>>);
+
+impl Orders {
+    /// Un nouvel ordre : son numéro.
+    pub fn next(&self, node_id: u64) -> u64 {
+        let mut last = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let n = last.entry(node_id).or_default();
+        *n += 1;
+        *n
+    }
+
+    fn is_last(&self, node_id: u64, ticket: u64) -> bool {
+        let last = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        last.get(&node_id) == Some(&ticket)
+    }
+}
+
+/// Un ordre qui n'a pas abouti, quand le refaire a un sens. Les autres erreurs (l'appareil refuse,
+/// inconnu, pas de cette sorte) sont définitives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Undelivered {
+    /// Rien n'est parti : l'appareil n'est pas connecté.
+    NotConnected,
+    /// Parti sans réponse : l'appareil l'a **peut-être** exécuté.
+    NoAnswer(String),
+}
+
+impl std::fmt::Display for Undelivered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Undelivered::NotConnected => write!(f, "appareil non connecté pour l'instant"),
+            Undelivered::NoAnswer(why) => write!(f, "{why}"),
+        }
+    }
+}
+
+impl std::error::Error for Undelivered {}
+
+/// Un ordre d'une règle à un appareil Matter.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Order {
+    Switch(OnOffCommand),
+    Cover(CoverCommand),
+}
+
+impl Order {
+    fn label(self) -> String {
+        match self {
+            Order::Switch(c) => c.label().to_lowercase(),
+            Order::Cover(c) => c.label().to_lowercase(),
+        }
+    }
+
+    async fn send(self, actuator: &dyn Actuator, node_id: u64) -> Result<()> {
+        match self {
+            Order::Switch(c) => actuator.set_on_off(node_id, c).await,
+            Order::Cover(c) => actuator.set_cover(node_id, c).await,
+        }
+    }
+
+    /// Faut-il le refaire après cette erreur ? « Inverser » deux fois ne fait rien : jamais dans le
+    /// doute. « Arrêter » un volet une minute plus tard n'a plus de sens.
+    fn worth_retrying(self, error: &anyhow::Error) -> bool {
+        match (error.downcast_ref::<Undelivered>(), self) {
+            (None, _) | (_, Order::Cover(CoverCommand::Stop)) => false,
+            (Some(Undelivered::NotConnected), _) => true,
+            (Some(Undelivered::NoAnswer(_)), order) => order != Order::Switch(OnOffCommand::Toggle),
+        }
+    }
+
+    /// Que faire d'un ordre raté, d'après l'appareil juste avant l'ordre et maintenant ? `settled` : il
+    /// est revenu depuis assez longtemps pour avoir tout dit.
+    fn verdict(self, before: &Known, now: &Known, settled: bool) -> Verdict {
+        if !now.online {
+            return Verdict::Wait;
+        }
+        let changed = now.changes != before.changes;
+        match self {
+            // Une prise dit toujours son état en revenant ; sinon (pont), l'état connu vaut encore.
+            Order::Switch(command) => {
+                let target = match command {
+                    OnOffCommand::On => Some(true),
+                    OnOffCommand::Off => Some(false),
+                    OnOffCommand::Toggle => None,
+                };
+                match changed {
+                    true if target.is_some() && now.on == target => Verdict::Done,
+                    true => Verdict::Changed,
+                    false if now.fresh || settled => Verdict::Send,
+                    false => Verdict::Wait,
+                }
+            }
+            // Un volet n'est renvoyé que si l'on est sûr que personne n'y a touché.
+            Order::Cover(command) => {
+                let target = match command {
+                    CoverCommand::Open => 100.0,
+                    CoverCommand::Close => 0.0,
+                    CoverCommand::Position(p) => f64::from(p),
+                    CoverCommand::Stop => return Verdict::Changed,
+                };
+                let near = |a: Option<f64>, b: f64| a.is_some_and(|a| (a - b).abs() <= 2.0);
+                let still = !changed && now.position.is_some_and(|p| near(before.position, p));
+                if now.fresh && !now.moving {
+                    if still {
+                        return Verdict::Send;
+                    }
+                    if near(now.position, target) {
+                        return Verdict::Done;
+                    }
+                }
+                if settled && !now.moving {
+                    Verdict::Changed
+                } else {
+                    Verdict::Wait
+                }
+            }
+        }
+    }
+}
+
+enum Verdict {
+    /// Pas encore revenu, ou son état n'est pas encore sûr.
+    Wait,
+    /// Rien n'a changé : le refaire.
+    Send,
+    /// L'appareil est déjà dans l'état voulu.
+    Done,
+    /// Il a changé depuis (ou, pour un volet, on n'en est pas sûr) : ne pas y toucher.
+    Changed,
 }
 
 /// `{description}` et `{niveau}` des règles qui partent : ceux de l'événement s'il en a (vides sinon).
@@ -876,9 +1342,11 @@ async fn extension_cover(
     ui: &EventSink,
     node_id: u64,
     command: protocol::automation::CoverCommand,
+    orders: &Orders,
     watch: &Watch,
     rule: &Rule,
 ) -> Result<(), String> {
+    let ticket = orders.next(node_id);
     let mut retried = false;
     loop {
         let (request, answer) = crate::cover_reply::register();
@@ -902,7 +1370,8 @@ async fn extension_cover(
             Err(failure) if failure.retry && !retried => {
                 retried = true;
                 tokio::time::sleep(cover_retry_after()).await;
-                if let Some(why) = watch.stop_reason(rule) {
+                let newer = (!orders.is_last(node_id, ticket)).then_some(NEWER_ORDER);
+                if let Some(why) = newer.or_else(|| watch.no_retry_reason(rule)) {
                     return Err(format!("{}, pas de nouvel essai : {why}", failure.why));
                 }
             }
@@ -914,27 +1383,184 @@ async fn extension_cover(
     }
 }
 
-/// Exécute les actions d'une règle dans l'ordre et rend compte à l'interface.
+/// Combien de temps un ordre Matter raté attend le retour de l'appareil (une reconnexion prend
+/// jusqu'à deux ou trois minutes)…
+const RETRY_WINDOW: Duration = Duration::from_secs(180);
+/// … l'écart entre deux regards…
+const RETRY_STEP: Duration = Duration::from_secs(2);
+/// … et le temps laissé à l'appareil revenu pour dire son état.
+const RETRY_SETTLE: Duration = Duration::from_secs(30);
+
+const NEWER_ORDER: &str = "un ordre plus récent a été donné";
+
+/// Un ordre Matter raté, à refaire une fois.
+struct Retry {
+    node_id: u64,
+    order: Order,
+    /// Son numéro ([`Orders`]).
+    ticket: u64,
+    /// L'appareil juste avant l'ordre.
+    before: Option<Known>,
+    /// Depuis quand on le voit revenu.
+    back: Option<tokio::time::Instant>,
+    what: String,
+    why: String,
+}
+
+/// Prévient qu'une règle n'a pas pu commander un ou plusieurs appareils.
+fn orders_failed(ui: &EventSink, rule: &Rule, failures: &[(Order, String)]) {
+    let title = match failures {
+        [] => return,
+        [(Order::Cover(_), _)] => "Volet non commandé",
+        [_] => "Appareil non commandé",
+        _ => "Appareils non commandés",
+    };
+    let list: Vec<&str> = failures.iter().map(|(_, text)| text.as_str()).collect();
+    ui.send(notice(
+        title,
+        format!("Règle « {} » : {}.", rule.name, list.join(" ; ")),
+        now_unix(),
+    ));
+}
+
+/// Refait, une seule fois chacun et dès que leur appareil est revenu, les ordres Matter ratés
+/// (#40 le fait déjà pour Somfy). Un ordre n'est refait que s'il est encore le dernier donné à
+/// l'appareil, si rien n'a changé celui-ci ([`Order::verdict`]) et si la règle est toujours voulue.
+/// Rend ceux qui ont échoué pour de bon, à notifier.
+async fn retry_orders(
+    mut retries: Vec<Retry>,
+    actuator: &dyn Actuator,
+    watch: &Watch,
+    job: &mut Job,
+) -> Vec<(Order, String)> {
+    let deadline = tokio::time::Instant::now() + RETRY_WINDOW;
+    let mut failures = Vec::new();
+    while !retries.is_empty() {
+        tokio::time::sleep(RETRY_STEP).await;
+        let now = tokio::time::Instant::now();
+        let last = now >= deadline;
+        let mut left = Vec::new();
+        for mut r in retries {
+            // Relu avant chaque ordre : le précédent a pu prendre du temps.
+            let stop = (!actuator.orders().is_last(r.node_id, r.ticket))
+                .then_some(NEWER_ORDER)
+                .or_else(|| watch.no_retry_reason(&job.firing.rule));
+            if let Some(stop) = stop {
+                job.give_up(&r, stop);
+                continue;
+            }
+            let known = watch.known(r.node_id);
+            let verdict = match (&r.before, &known) {
+                (Some(before), Some(known)) => {
+                    r.back = known.online.then(|| r.back.unwrap_or(now));
+                    let settled = r.back.is_some_and(|t| now - t >= RETRY_SETTLE);
+                    r.order.verdict(before, known, settled)
+                }
+                _ => Verdict::Send,
+            };
+            match verdict {
+                Verdict::Send => {}
+                Verdict::Wait if !last => {
+                    left.push(r);
+                    continue;
+                }
+                Verdict::Done => {
+                    job.lines.push(format!("{} (déjà dans cet état)", r.what));
+                    continue;
+                }
+                Verdict::Wait => {
+                    let why = if known.is_some_and(|k| k.online) {
+                        "son état n'est pas sûr"
+                    } else {
+                        "il n'est pas revenu à temps"
+                    };
+                    failures.push((r.order, job.give_up(&r, why)));
+                    continue;
+                }
+                Verdict::Changed => {
+                    let text = job.give_up(&r, "l'appareil a peut-être été commandé depuis");
+                    // Une prise changée exprès : le journal suffit. Un volet : dans le doute, on le dit.
+                    if matches!(r.order, Order::Cover(_)) {
+                        failures.push((r.order, text));
+                    }
+                    continue;
+                }
+            }
+            match r.order.send(actuator, r.node_id).await {
+                Ok(()) => {
+                    job.note_toggle(r.node_id, r.order);
+                    job.lines.push(format!("{} (au second essai)", r.what));
+                }
+                // Toujours pas connecté : rien n'est parti, l'essai ne compte pas.
+                Err(e) if !last && matches!(e.downcast_ref(), Some(Undelivered::NotConnected)) => {
+                    left.push(r)
+                }
+                Err(e) => {
+                    job.ok = false;
+                    if matches!(e.downcast_ref(), Some(Undelivered::NoAnswer(_))) {
+                        job.note_toggle(r.node_id, r.order);
+                    }
+                    let text = format!("{} ({e:#}, même au second essai)", r.what);
+                    job.lines.push(format!("échec : {text}"));
+                    failures.push((r.order, text));
+                }
+            }
+        }
+        retries = left;
+    }
+    failures
+}
+
+impl Job {
+    /// Un ordre raté ne sera pas refait : le journal dit pourquoi. Rend le texte pour la notification.
+    fn give_up(&mut self, r: &Retry, stop: &str) -> String {
+        self.ok = false;
+        let text = format!("{} ({}, pas de nouvel essai : {stop})", r.what, r.why);
+        self.lines.push(format!("échec : {text}"));
+        text
+    }
+
+    /// Retient qu'un appareil est inversé par rapport au départ (deux fois : comme avant).
+    fn note_toggle(&mut self, node_id: u64, order: Order) {
+        if order == Order::Switch(OnOffCommand::Toggle) && !self.toggled.remove(&node_id) {
+            self.toggled.insert(node_id);
+        }
+    }
+}
+
+/// Exécute les actions d'une règle dans l'ordre, jusqu'à la prochaine attente (`Some` : l'exécution
+/// et la durée à attendre) ou jusqu'au bout (`None` : le compte rendu est parti vers l'interface).
 async fn run(
-    firing: Firing,
+    mut job: Job,
     actuator: Arc<dyn Actuator>,
     ui: EventSink,
     device_names: HashMap<u64, String>,
     lights: HashSet<u64>,
     watch: Watch,
-) {
-    let mut lines = Vec::new();
-    let mut ok = true;
+) -> Option<(Job, u64)> {
+    let rule = job.firing.rule.clone();
+    let name_of = |node_id: &u64| {
+        device_names
+            .get(node_id)
+            .cloned()
+            .unwrap_or_else(|| format!("{node_id:016X}"))
+    };
     // Garde-fou : même si la validation a laissé passer une règle (ancien fichier, appareil rangé
     // autrement depuis), une règle déclenchée par un visage n'ouvre rien et ne change pas le mode.
-    let face_restricted = firing.rule.is_face_restricted();
-    for action in &firing.rule.actions {
+    let face_restricted = rule.is_face_restricted();
+    // Les ordres Matter ratés sont refaits à la fin de l'étape : un appareil absent ne retarde pas
+    // les autres.
+    let mut retries: Vec<Retry> = Vec::new();
+    let mut failures: Vec<(Order, String)> = Vec::new();
+    let mut wait = None;
+    while let Some(action) = rule.actions.get(job.next) {
+        job.next += 1;
         if face_restricted {
             if let Some(why) =
                 protocol::automation::face_rule_refusal(action, &|n| lights.contains(&n))
             {
-                ok = false;
-                lines.push(format!(
+                job.ok = false;
+                job.lines.push(format!(
                     "refusé : une règle déclenchée par un visage ne peut pas {why}"
                 ));
                 continue;
@@ -946,23 +1572,12 @@ async fn run(
             // hub la reçoit comme les clients, `Hub::apply`).
             Action::Notify { title, message } => {
                 ui.send(Event::Notification {
-                    title: render(title, &firing),
-                    message: render(message, &firing),
+                    title: render(title, &job.firing),
+                    message: render(message, &job.firing),
                     at: now_unix(),
-                    passage: firing.passage.clone(),
+                    passage: job.firing.passage.clone(),
                 });
                 Ok("notification transmise aux clients connectés".to_string())
-            }
-            Action::SetOnOff { node_id, command } => {
-                let name = device_names
-                    .get(node_id)
-                    .cloned()
-                    .unwrap_or_else(|| format!("{node_id:016X}"));
-                actuator
-                    .set_on_off(*node_id, *command)
-                    .await
-                    .map(|_| format!("{} : {}", name, command.label().to_lowercase()))
-                    .with_context(|| format!("{} : {}", name, command.label().to_lowercase()))
             }
             // Un volet d'extension (Somfy) : le hub le pilote (la pompe d'événements met l'ordre en
             // file, l'extension l'envoie). La règle attend de savoir s'il est vraiment parti, le
@@ -970,85 +1585,132 @@ async fn run(
             Action::SetCover { node_id, command }
                 if protocol::events::is_extension_id(*node_id) =>
             {
-                let name = device_names
-                    .get(node_id)
-                    .cloned()
-                    .unwrap_or_else(|| format!("{node_id:016X}"));
-                let what = format!("{} : {}", name, command.label().to_lowercase());
-                match extension_cover(&ui, *node_id, *command, &watch, &firing.rule).await {
+                let what = format!("{} : {}", name_of(node_id), command.label().to_lowercase());
+                match extension_cover(&ui, *node_id, *command, actuator.orders(), &watch, &rule)
+                    .await
+                {
                     Ok(()) => Ok(what),
                     Err(why) => {
-                        ui.send(Event::Notification {
-                            title: "Volet non commandé".to_string(),
-                            message: format!("Règle « {} » : {} ({why}).", firing.rule.name, what),
-                            at: now_unix(),
-                            passage: None,
-                        });
+                        orders_failed(
+                            &ui,
+                            &rule,
+                            &[(Order::Cover(*command), format!("{what} ({why})"))],
+                        );
                         Err(anyhow::anyhow!("{what} : {why}"))
                     }
                 }
             }
-            Action::SetCover { node_id, command } => {
-                let name = device_names
-                    .get(node_id)
-                    .cloned()
-                    .unwrap_or_else(|| format!("{node_id:016X}"));
-                let what = format!("{} : {}", name, command.label().to_lowercase());
-                actuator
-                    .set_cover(*node_id, *command)
-                    .await
-                    .map(|_| what.clone())
-                    .with_context(|| what)
+            Action::SetOnOff { node_id, .. } | Action::SetCover { node_id, .. } => {
+                let order = match action {
+                    Action::SetCover { command, .. } => Order::Cover(*command),
+                    Action::SetOnOff { command, .. } => Order::Switch(*command),
+                    _ => continue,
+                };
+                let what = format!("{} : {}", name_of(node_id), order.label());
+                // La règle repart pendant son attente : ce qui est déjà inversé le reste.
+                if order == Order::Switch(OnOffCommand::Toggle) && job.carried.remove(node_id) {
+                    job.toggled.insert(*node_id);
+                    job.lines.push(format!("{what} (déjà fait)"));
+                    continue;
+                }
+                let ticket = actuator.orders().next(*node_id);
+                let before = watch.known(*node_id);
+                match order.send(actuator.as_ref(), *node_id).await {
+                    Ok(()) => {
+                        job.note_toggle(*node_id, order);
+                        Ok(what)
+                    }
+                    // Un essai à la demande dit tout de suite ce qu'il en est.
+                    Err(e) if !job.trial && order.worth_retrying(&e) => {
+                        retries.push(Retry {
+                            node_id: *node_id,
+                            order,
+                            ticket,
+                            before,
+                            back: None,
+                            what,
+                            why: format!("{e:#}"),
+                        });
+                        continue;
+                    }
+                    Err(e) => {
+                        if matches!(e.downcast_ref(), Some(Undelivered::NoAnswer(_))) {
+                            job.note_toggle(*node_id, order);
+                        }
+                        if !job.trial {
+                            failures.push((order, format!("{what} ({e:#})")));
+                        }
+                        Err(e.context(what))
+                    }
+                }
             }
-            Action::Webhook { url, body } => webhook(render(url, &firing), render(body, &firing))
-                .await
-                .map(|code| format!("webhook : HTTP {code}"))
-                .context("webhook"),
+            Action::Webhook { url, body } => {
+                webhook(render(url, &job.firing), render(body, &job.firing))
+                    .await
+                    .map(|code| format!("webhook : HTTP {code}"))
+                    .context("webhook")
+            }
             // Même chemin qu'une demande d'API (`app::pump_events` → `Hub::set_mode`) : le même mode
-            // ne fait rien ; le délai anti-rafale des règles borne les allers-retours.
+            // ne fait rien ; le délai anti-rafale des règles borne les allers-retours. Le hub dit si
+            // le mode est vraiment enregistré.
             Action::SetMode { mode } => {
+                let (request, answer) = crate::cover_reply::register();
                 ui.send(Event::HomeModeRequested {
                     mode: *mode,
-                    rule: firing.rule.name.clone(),
+                    rule: rule.name.clone(),
+                    request,
                 });
-                Ok(format!("mode : {}", mode.label()))
+                let why = match tokio::time::timeout(cover_reply_wait(), answer).await {
+                    Ok(Ok(Ok(()))) => None,
+                    Ok(Ok(Err(failure))) => Some(failure.why),
+                    Ok(Err(_)) => Some("Ostal Server s'arrête".to_string()),
+                    Err(_) => {
+                        drop(crate::cover_reply::take(request));
+                        Some("pas de réponse à temps".to_string())
+                    }
+                };
+                match why {
+                    None => Ok(format!("mode : {}", mode.label())),
+                    Some(why) => {
+                        ui.send(notice(
+                            "Mode non changé",
+                            format!(
+                                "Règle « {} » : la maison n'est pas passée en mode {} ({why}).",
+                                rule.name,
+                                mode.label()
+                            ),
+                            now_unix(),
+                        ));
+                        Err(anyhow::anyhow!("mode {} non changé : {why}", mode.label()))
+                    }
+                }
             }
             Action::Unknown => Err(anyhow::anyhow!("action inconnue de ce serveur")),
             Action::Delay { seconds } => {
-                let s = (*seconds).min(MAX_DELAY_S);
-                tokio::time::sleep(Duration::from_secs(s)).await;
-                Ok(format!("attente {s} s"))
-            }
-        };
-        let waited = matches!(action, Action::Delay { .. });
-        match result {
-            Ok(line) => lines.push(line),
-            Err(e) => {
-                ok = false;
-                lines.push(format!("échec : {e:#}"));
-            }
-        }
-        // Pendant l'attente, la règle a pu être désactivée, modifiée ou supprimée, ou la maison
-        // changer de mode : la suite n'est plus voulue.
-        if waited {
-            if let Some(why) = watch.stop_reason(&firing.rule) {
-                lines.push(format!("arrêtée : {why}"));
+                wait = Some((*seconds).min(MAX_DELAY_S));
                 break;
             }
+        };
+        match result {
+            Ok(line) => job.lines.push(line),
+            Err(e) => {
+                job.ok = false;
+                job.lines.push(format!("échec : {e:#}"));
+            }
         }
     }
-    if firing.rule.actions.is_empty() {
-        lines.push("aucune action".into());
+    if !retries.is_empty() {
+        failures.extend(retry_orders(retries, actuator.as_ref(), &watch, &mut job).await);
     }
-    let detail = lines.join(" ; ");
-    log::info!("règle « {} » : {detail}", firing.rule.name);
-    ui.send(Event::RuleRun {
-        rule_id: firing.rule.id,
-        name: firing.rule.name.clone(),
-        at: now_unix(),
-        ok,
-        detail,
-    });
+    orders_failed(&ui, &rule, &failures);
+    if let Some(seconds) = wait {
+        return Some((job, seconds));
+    }
+    if rule.actions.is_empty() {
+        job.lines.push("aucune action".into());
+    }
+    ui.send(job.report(now_unix()));
+    None
 }
 
 pub enum EngineCommand {
@@ -1066,10 +1728,14 @@ pub enum EngineCommand {
     Described(Box<protocol::wire::DetectionEventView>),
     /// Les visages d'un passage sont reconnus, ou ne le seront pas, avec le nom de chacun.
     Faces(Box<protocol::wire::DetectionEventView>, Vec<String>),
+    /// La fiche ou l'état d'un appareil d'extension (volet Somfy), que le backend ne connaît pas.
+    Device(Box<Event>),
 }
 
 /// Lance le moteur dans le runtime courant.
-/// `events` : copie des événements du backend ; `ui` : envoi vers l'interface, sans copie.
+/// `events` : copie des événements du backend ; ceux qui y sont déjà viennent de l'historique et ne
+/// déclenchent rien. `ui` : envoi vers l'interface, sans copie. `state` : où garder l'état des règles
+/// ([`STATE_FILE`]), `None` pour ne rien écrire. La tâche finit quand `commands` se ferme.
 pub fn spawn(
     rules: Vec<Rule>,
     mode: HomeMode,
@@ -1077,67 +1743,137 @@ pub fn spawn(
     mut commands: mpsc::UnboundedReceiver<EngineCommand>,
     ui: EventSink,
     actuator: Arc<dyn Actuator>,
-) {
+    state: Option<PathBuf>,
+) -> tokio::task::JoinHandle<()> {
+    let mut engine = Engine::new(rules);
+    // Le mode enregistré, tel que le hub l'a lu : retenu sans rien déclencher.
+    engine.init_mode(mode);
+    while let Ok(event) = events.try_recv() {
+        engine.replay(&event);
+    }
+    let (file, problem) = state.as_deref().map(saved::load).unwrap_or_default();
+    if let Some(line) = problem {
+        log::error!("{line}");
+        ui.send(Event::Info(line));
+    }
+    engine.restore(file, &Clock::local());
+    let mut keeper = Keeper::new(state);
     tokio::spawn(async move {
-        let shared = Arc::new(std::sync::Mutex::new(Engine::new(rules)));
+        let shared = Arc::new(std::sync::Mutex::new(engine));
         let engine_of = || shared.lock().unwrap_or_else(|p| p.into_inner());
-        // Le mode enregistré, tel que le hub l'a lu : retenu sans rien déclencher.
-        engine_of().init_mode(mode);
-        let mut tick = tokio::time::interval(TICK);
+        // Les étapes finies, rendues par leurs tâches.
+        let (done_tx, mut done_rx) = mpsc::unbounded_channel();
+        // Le premier battement laisse arriver les fiches des appareils : aucune suite ni aucun
+        // rattrapage avant lui.
+        let mut tick_at = tokio::time::Instant::now() + TICK;
+        let mut started = false;
         loop {
+            let mut step = Step::default();
             let mut trial = false;
+            // Le prochain battement, ou l'échéance d'une attente si elle vient avant.
+            let due = engine_of().next_due().filter(|_| started);
+            let wake = due.map_or(tick_at, |due| {
+                let left = (due - now_unix()).clamp(0.0, TICK.as_secs_f64());
+                tick_at.min(tokio::time::Instant::now() + Duration::from_secs_f64(left))
+            });
             let firings = tokio::select! {
                 ev = events.recv() => match ev {
                     Some(ev) => engine_of().on_event(&ev, &Clock::local()),
                     None => break,
                 },
                 cmd = commands.recv() => match cmd {
-                    Some(EngineCommand::SetRules(rules)) => { engine_of().set_rules(rules); Vec::new() }
+                    Some(EngineCommand::SetRules(rules)) => { engine_of().set_rules(rules, now_unix()); Vec::new() }
                     Some(EngineCommand::Mode(mode, source)) => engine_of().on_mode(mode, &source, &Clock::local()),
                     Some(EngineCommand::Detection(event, opening, awaiting, faces)) => engine_of().on_detection_with(&event, opening, awaiting, faces, &Clock::local()),
                     Some(EngineCommand::Faces(event, who)) => engine_of().on_faces(&event, &who, &Clock::local()),
                     Some(EngineCommand::Described(event)) => engine_of().on_described(&event, &Clock::local()),
+                    Some(EngineCommand::Device(event)) => engine_of().on_event(&event, &Clock::local()),
                     Some(EngineCommand::Test(id)) => {
                         trial = true;
                         engine_of()
                             .rule(id)
                             .cloned()
-                            .map(|rule| Firing { rule, device: "test".into(), value: "test".into(), time: Clock::local().hhmm(), description: "Une personne se tient devant la porte.".into(), niveau: "suspect".into(), who: "Anna".into(), source: "test".into(), passage: None })
+                            .map(|rule| Firing { rule, device: "test".into(), value: "test".into(), time: Clock::local().hhmm(), description: "Une personne se tient devant la porte.".into(), niveau: "suspect".into(), who: "Anna".into(), source: "test".into(), passage: None, note: String::new() })
                             .into_iter()
                             .collect()
                     }
                     None => break,
                 },
-                _ = tick.tick() => engine_of().on_tick(&Clock::local()),
+                Some((rule_id, outcome)) = done_rx.recv() => {
+                    engine_of().segment_done(rule_id, outcome, &Clock::local(), &mut step);
+                    Vec::new()
+                }
+                _ = tokio::time::sleep_until(wake) => {
+                    started = true;
+                    let mut engine = engine_of();
+                    engine.due_runs(&Clock::local(), &mut step);
+                    if tokio::time::Instant::now() < tick_at {
+                        Vec::new()
+                    } else {
+                        tick_at = tokio::time::Instant::now() + TICK;
+                        let firings = engine.on_tick(&Clock::local());
+                        engine.flush_alerts(&Clock::local(), &mut step);
+                        firings
+                    }
+                }
             };
-            for f in firings {
-                let (names, lights) = {
-                    let engine = engine_of();
-                    let names = engine
-                        .nodes
-                        .iter()
-                        .map(|(id, n)| (*id, n.name.clone()))
-                        .collect();
-                    let lights = engine
-                        .nodes
-                        .iter()
-                        .filter(|(_, n)| n.light)
-                        .map(|(id, _)| *id)
-                        .collect();
-                    (names, lights)
+            for firing in firings {
+                engine_of().submit(firing, trial, &Clock::local(), &mut step);
+            }
+            // L'état d'abord, les actions ensuite : un arrêt brutal ne les fait pas refaire.
+            let dirty = engine_of().dirty;
+            if keeper.is_due(dirty, now_unix()) {
+                let shared = Arc::clone(&shared);
+                let saving = tokio::task::spawn_blocking(move || {
+                    let problem = keeper.save(&shared, now_unix(), false);
+                    (keeper, problem)
+                });
+                let problem;
+                (keeper, problem) = match saving.await {
+                    Ok(saved) => saved,
+                    Err(e) => {
+                        log::error!("écriture de {STATE_FILE} : {e}");
+                        return;
+                    }
                 };
+                if let Some(line) = problem {
+                    ui.send(Event::Info(line));
+                }
+            }
+            for event in step.events {
+                ui.send(event);
+            }
+            for job in step.launch {
+                let (names, lights) = engine_of().names_and_lights();
                 let watch = Watch {
                     engine: Some(Arc::clone(&shared)),
-                    trial,
+                    trial: job.trial,
                 };
-                tokio::spawn(run(f, actuator.clone(), ui.clone(), names, lights, watch));
+                let rule_id = job.firing.rule.id;
+                let segment = run(job, actuator.clone(), ui.clone(), names, lights, watch);
+                let done = done_tx.clone();
+                tokio::spawn(async move {
+                    use futures_util::FutureExt;
+                    // Une panique ne doit pas laisser la règle « occupée » pour toujours.
+                    let outcome = std::panic::AssertUnwindSafe(segment)
+                        .catch_unwind()
+                        .await
+                        .unwrap_or_else(|_| {
+                            log::error!("règle {rule_id} : exécution en panique, abandonnée");
+                            None
+                        });
+                    let _ = done.send((rule_id, outcome));
+                });
             }
         }
-    });
+        // Arrêt : les petits changements qui attendaient leur minute.
+        keeper.save(&shared, now_unix(), true);
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use super::tests_fiabilite::run_to_end;
     use super::*;
     use crate::events::NodeInfo;
 
@@ -1214,8 +1950,9 @@ mod tests {
     fn clock(now: f64, minute_of_day: u32) -> Clock {
         Clock {
             now,
-            weekday: 2,
+            day: 3, // un mercredi
             minute_of_day,
+            instant: |_, _| f64::NAN,
         }
     }
 
@@ -1399,33 +2136,6 @@ mod tests {
     }
 
     #[test]
-    fn time_trigger_once_per_minute_and_days() {
-        let mut days = [false; 7];
-        days[2] = true; // mercredi
-        let mut e = Engine::new(vec![rule(
-            1,
-            Trigger::Time {
-                hour: 7,
-                minute: 30,
-                days,
-            },
-        )]);
-        assert!(e.on_tick(&clock(60.0 * 1000.0, 7 * 60 + 29)).is_empty());
-        assert_eq!(e.on_tick(&clock(60.0 * 1001.0, 7 * 60 + 30)).len(), 1);
-        assert!(
-            e.on_tick(&clock(60.0 * 1001.0 + 5.0, 7 * 60 + 30))
-                .is_empty(),
-            "même minute"
-        );
-        let thursday = Clock {
-            now: 60.0 * 3000.0,
-            weekday: 3,
-            minute_of_day: 7 * 60 + 30,
-        };
-        assert!(e.on_tick(&thursday).is_empty(), "jour non coché");
-    }
-
-    #[test]
     fn unreachable_for_duration() {
         let mut e = Engine::new(vec![rule(
             1,
@@ -1486,6 +2196,7 @@ mod tests {
             who: "Anna".into(),
             source: "raccourci iPhone".into(),
             passage: None,
+            note: String::new(),
         };
         assert_eq!(
             render("{appareil} {valeur} à {heure} ({regle})", &f),
@@ -1815,6 +2526,10 @@ mod tests {
     struct NoActuator;
 
     impl Actuator for NoActuator {
+        fn orders(&self) -> &Orders {
+            static NONE: std::sync::LazyLock<Orders> = std::sync::LazyLock::new(Orders::default);
+            &NONE
+        }
         fn set_on_off(&self, _: u64, _: OnOffCommand) -> BoxFuture<'_, Result<()>> {
             Box::pin(async { Ok(()) })
         }
@@ -1856,6 +2571,7 @@ mod tests {
             who: String::new(),
             source: String::new(),
             passage: None,
+            note: String::new(),
         };
         // Ce que le moteur tient pendant l'attente → ce que le journal de la règle doit dire.
         let mut disabled = rule.clone();
@@ -1895,7 +2611,7 @@ mod tests {
                 trial,
             };
             let (tx, rx) = std::sync::mpsc::channel();
-            run(
+            run_to_end(
                 firing(&started),
                 Arc::new(NoActuator),
                 EventSink::new(tx),
@@ -1979,7 +2695,7 @@ mod tests {
                 trial: false,
             };
             let (tx, rx) = std::sync::mpsc::channel();
-            run(
+            run_to_end(
                 Firing {
                     rule,
                     device: String::new(),
@@ -1990,6 +2706,7 @@ mod tests {
                     who: String::new(),
                     source: String::new(),
                     passage: None,
+                    note: String::new(),
                 },
                 Arc::new(NoActuator),
                 EventSink::new(tx),
@@ -2069,7 +2786,7 @@ mod tests {
                 seen
             });
             let names = HashMap::from([(shutter, "Volet salon".to_string())]);
-            run(
+            run_to_end(
                 Firing {
                     rule: rule.clone(),
                     device: String::new(),
@@ -2080,6 +2797,7 @@ mod tests {
                     who: String::new(),
                     source: String::new(),
                     passage: None,
+                    note: String::new(),
                 },
                 Arc::new(NoActuator),
                 EventSink::new(tx),
@@ -2136,8 +2854,21 @@ mod tests {
             who: String::new(),
             source: String::new(),
             passage: None,
+            note: String::new(),
         };
-        run(
+        // La pompe d'événements : le hub enregistre le mode et répond.
+        let pump = std::thread::spawn(move || {
+            let events: Vec<Event> = rx
+                .iter()
+                .inspect(|e| {
+                    if let Event::HomeModeRequested { request, .. } = e {
+                        crate::cover_reply::answer(crate::cover_reply::take(*request), Ok(()));
+                    }
+                })
+                .collect();
+            events
+        });
+        run_to_end(
             firing,
             Arc::new(NoActuator),
             EventSink::new(tx),
@@ -2146,10 +2877,10 @@ mod tests {
             Watch::default(),
         )
         .await;
-        let events: Vec<Event> = rx.try_iter().collect();
+        let events = pump.join().unwrap();
         assert!(events
             .iter()
-            .any(|e| matches!(e, Event::HomeModeRequested { mode: HomeMode::Nuit, rule } if rule == "Nuit à 23 h")));
+            .any(|e| matches!(e, Event::HomeModeRequested { mode: HomeMode::Nuit, rule, .. } if rule == "Nuit à 23 h")));
         assert!(events.iter().any(
             |e| matches!(e, Event::RuleRun { ok: true, detail, .. } if detail == "mode : Nuit")
         ));
@@ -2427,8 +3158,9 @@ mod tests {
             who: String::new(),
             source: String::new(),
             passage: None,
+            note: String::new(),
         };
-        run(
+        run_to_end(
             firing,
             Arc::new(NoActuator),
             EventSink::new(tx),

@@ -70,6 +70,25 @@ const verifPlan = [
 ];
 const verifSegment = { verifier: "(() => { const s = document.querySelector('.plan-floors'); if (!s || s.hidden) return false; const r = s.getBoundingClientRect(); return r.left >= 16 - 0.5 && r.right <= innerWidth - 16 + 0.5 && [...s.querySelectorAll('span')].every((x) => x.scrollWidth <= x.clientWidth); })()", message: "segment d'étages en retrait de 16 px, texte entier" };
 
+const SANS_ZONES = { top: 0, bottom: 0, left: 0, right: 0 };
+const interrupteurMaison = "[...document.querySelectorAll('#sheet-body label.row')].find((r) => r.textContent === 'Notifications de la maison').querySelector('input')";
+const demandeVisible = [{ attendre: { texte: "Autoriser" } }, { pause: 1200 },
+  { verifier: "document.querySelectorAll('.request').length === 2 && document.querySelector('.request-left').textContent.startsWith('Expire dans ')", message: "les deux demandes, avec leur délai" },
+  { verifier: "[...document.querySelectorAll('.request')].every((c) => { const k = c.getBoundingClientRect(); const [a, b] = [...c.querySelectorAll('.request-actions button')].map((x) => x.getBoundingClientRect()); return k.width > 0 && a.left >= k.left + 15 && b.right <= k.right - 15 && Math.round(b.left - a.right) === 8 && Math.abs(a.width - b.width) <= 1; })", message: "les deux boutons tiennent dans la carte" }];
+
+/** Défile tout en bas, revient au bouton « Autoriser » voulu s'il n'est pas à l'écran, et le touche là où il est. */
+const toucherDemande = (lieu, rang) => `(() => {
+  const zone = ${lieu === "Reglages" ? "document.getElementById('sheet-requests')" : "document.scrollingElement"};
+  zone.scrollTop = zone.scrollHeight;
+  const b = document.querySelectorAll('.request .primary')[${rang}];
+  const visible = () => { const r = b.getBoundingClientRect(); return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === b; };
+  if (!visible()) b.scrollIntoView({ block: "end" });
+  const r = b.getBoundingClientRect();
+  window.__point = [r.left + r.width / 2, r.top + r.height / 2];
+  if (!visible()) throw new Error("bouton caché");
+  b.click();
+})()`;
+
 export default [
   { nom: "Tailles-de-texte", etapes: [...charge, { verifier: tailles, message: "html 17, corps 17, sous-titre 15, note 13, titre 2 22, grand titre 34, interligne 22" }] },
   { nom: "Tailles-de-texte-xxxlarge", etapes: [...charge, { taillePolice: "23px" }, { pause: 200 }, { js: tailles }, { verifier: "(() => { const t = Object.fromEntries(Object.entries(window.__tailles).map(([k, v]) => [k, Math.round(parseFloat(v))])); return t.html === 23 && t.body === 23 && t.sub === 19 && t.title2 === 28 && t.large === 40 && t.lhBody === 29; })()", message: "xxxLarge : corps 23, sous-titre 19, titre 2 28, grand titre 40, interligne 29 (GABARIT-MOBILE.md)" }] },
@@ -136,7 +155,7 @@ export default [
     // Une mise à jour en direct (la lampe change : diffusée par le WebSocket) pendant qu'on tient la poignée.
     { js: "fetch('/api/devices/1/on-off', { method: 'POST', headers: { authorization: 'Bearer essai', 'content-type': 'application/json' }, body: JSON.stringify({ command: 'Off' }) }).then((r) => { window.__statut = r.status; })" },
     { pause: 700 },
-    { verifier: "window.__statut === 204", message: "la commande de la lampe est acceptée (204) : la mise à jour en direct est bien émise pendant le glissement" },
+    { verifier: "window.__statut === 202", message: "la commande de la lampe est acceptée (202) : la mise à jour en direct est bien émise pendant le glissement" },
     { verifier: "__g.li.isConnected && __g.li.classList.contains('grabbed') && Math.abs(__g.tr(__g.li) - __g.h * 1.2) < 1", message: "la mise à jour en direct ne refait pas la liste : la pièce tenue est toujours là et suit le doigt" },
     { js: "__g.move(__g.h * 1.1)" }, { js: "__g.fin('pointerup')" },
     { verifier: "(() => { const a = window.__avant, k = __g.cles(); return JSON.stringify(k) === JSON.stringify([a[1], a[0], ...a.slice(2)]) && !!document.getElementById('rank-list'); })()", message: "au relâchement : l'ordre est correct (la pièce descend d'une place) et la liste est bien refaite" },
@@ -233,4 +252,54 @@ export default [
     { verifier: "[...document.querySelectorAll('.room')].every((s) => { const c = s.getBoundingClientRect(); return [...s.querySelectorAll('.room-head a.sensor, .room-head .room-name')].every((n) => n.getBoundingClientRect().right <= c.right + 0.5); })", message: "panneau ouvert : la température et les capteurs restent entiers dans la carte" },
     { clic: { texte: "Températures", dans: "#tabs" } }, { attendre: { texte: "Salon" } }, { pause: 300 },
     { verifier: "document.getElementById('sheet').hidden && !document.body.classList.contains('panel-open')", message: "changer d'onglet ferme le panneau" }] },
+
+  // Une demande d'agent à valider : visible dans toutes les vues, et la carte suivante n'est jamais autorisée par un double toucher.
+  ...["sombre", "clair"].flatMap((theme) => [
+    { nom: `Demande-Maison-${theme}`, theme, scenario: "demandes", etapes: [...charge, ...demandeVisible] },
+    { nom: `Demande-Bureau-${theme}`, theme, taille: [1440, 900], zonesSures: SANS_ZONES, scenario: "demandes", etapes: [...charge, ...demandeVisible] },
+    { nom: `Demande-Reglages-${theme}`, theme, scenario: "demandes", pwa: true, etapes: [...charge, { clic: "#settings-open" }, { attendre: { texte: "Se déconnecter" } }, { pause: 400 }, ...demandeVisible,
+      { clic: { texte: "Notifications" } }, { attendre: { texte: "Pour toute la maison" } }, { pause: 300 }, ...demandeVisible] },
+  ]),
+  { nom: "Demande-Plan", scenario: "demandes", etapes: [...charge, ongletPlan, { pause: 500 }, ...demandeVisible] },
+  { nom: "Demande-Temperatures", scenario: "demandes", etapes: [...charge, { clic: { texte: "Températures", dans: "#tabs" } }, { pause: 800 }, ...demandeVisible] },
+  { nom: "Demande-Cameras", scenario: "demandes", etapes: [...charge, { clic: { texte: "Caméras", dans: "#tabs" } }, { pause: 800 }, ...demandeVisible] },
+  { nom: "Demande-double-toucher", scenario: "demandes", etapes: [...charge, { attendre: { texte: "Autoriser" } }, { pause: 1300 },
+    { js: "window.__carte = document.querySelector('.request'); __carte.querySelector('.primary').click()" }, { pause: 400 },
+    { verifier: "document.querySelectorAll('.request').length === 1 && document.querySelector('.request .primary').disabled", message: "la demande suivante, arrivée au même endroit, est grisée" },
+    { js: "document.querySelector('.request .primary').click()" }, { pause: 200 },
+    { verifier: "document.querySelectorAll('.request').length === 1", message: "le second toucher n'autorise rien" }, { pause: 1000 },
+    { verifier: "!document.querySelector('.request .primary').disabled", message: "au bout d'une seconde, la demande répond" }] },
+  // Trois demandes : deux touchers au même endroit de l'écran, 0,3 s d'écart, n'en décident qu'une ; que ce soit la
+  // première, celle du milieu ou la dernière, page ou feuille défilée tout en bas. Un défilement ne gêne pas.
+  ...[[393, 852], [375, 667]].flatMap((taille) => ["Maison", "Reglages"].flatMap((lieu) => [0, 1, 2].map((rang) => ({
+    nom: `Demande-deux-touchers-${lieu}-${rang + 1}-${taille[0]}`, scenario: "demandes-trois", pwa: true, taille,
+    etapes: [...charge, { attendre: { texte: "Autoriser" } },
+      ...(lieu === "Reglages" ? [{ clic: "#settings-open" }, { attendre: { texte: "Se déconnecter" } }] : []), { pause: 1400 },
+      { js: toucherDemande(lieu, rang) }, { pause: 300 }, { js: "document.elementFromPoint(...__point)?.click()" }, { pause: 500 },
+      { verifier: "document.querySelectorAll('.request').length === 2", message: "le premier toucher répond juste après un défilement, le second n'autorise rien" },
+      { verifier: `![...document.querySelectorAll('.request-actions')].some((r) => r.dataset.request[0] === '${"abc"[rang]}')`, message: "c'est la demande touchée qui est partie" },
+      { pause: 1000 }, { verifier: "[...document.querySelectorAll('.request .primary')].every((b) => !b.disabled)", message: "une seconde après, les autres répondent" }] })))),
+  // Un ordre qui ne se passe pas comme prévu est dit, et l'état montré reste vrai.
+  ...["sombre", "clair"].map((theme) => (
+    { nom: `Ordre-non-execute-${theme}`, theme, scenario: "commande-refusee", etapes: [...charge, { clic: ["[role=switch]", lampe] }, { pause: 300 },
+      { verifier: "document.querySelector('.toast') === null", message: "rien à dire tant que l'appareil n'a pas répondu" }, { attendre: { texte: "Ordre non exécuté" }, delai: 4000 }, { pause: 200 }] })),
+  { nom: "Ordre-sans-reponse", scenario: "commande-sans-reponse", etapes: [...charge, { clic: ["[role=switch]", lampe] }, { attendre: { texte: "Ordre non confirmé" }, delai: 4000 }, { pause: 200 },
+    { verifier: "!document.body.textContent.includes('Ordre non exécuté')", message: "un délai dépassé ne dit pas « non exécuté »" }] },
+  { nom: "Ordre-non-confirme", scenario: "commande-figee", etapes: [...charge, { clic: ["[role=switch]", lampe] }, { attendre: { texte: "Ordre non confirmé" }, delai: 12000 }, { pause: 200 }] },
+  // Couper les notifications de toute la maison : une confirmation qui le dit ; Annuler remet l'interrupteur.
+  ...["sombre", "clair"].map((theme) => (
+    { nom: `Notifications-couper-tout-${theme}`, theme, pwa: true, etapes: [...charge, { clic: "#settings-open" }, { attendre: { texte: "Se déconnecter" } }, { clic: { texte: "Notifications" } }, { attendre: { texte: "Pour toute la maison" } }, { pause: 300 },
+      { js: `${interrupteurMaison}.click()` }, { attendre: { texte: "Couper pour tous" } }, { js: "document.getElementById('confirm-cancel').click()" }, { pause: 200 },
+      { verifier: `${interrupteurMaison}.checked`, message: "Annuler remet l'interrupteur" }, { js: `${interrupteurMaison}.click()` }, { attendre: { texte: "Couper pour tous" } }, { pause: 300 }] })),
+  { nom: "Notifications-groupes", pwa: true, etapes: [...charge, { clic: "#settings-open" }, { attendre: { texte: "Se déconnecter" } }, { clic: { texte: "Notifications" } }, { attendre: { texte: "Pour toute la maison" } }, { pause: 400 }] },
+  { nom: "Evenement-reseau", scenario: "normal", etapes: [...charge, { js: "window.__fetch = window.fetch; window.fetch = (u, o) => String(u).includes('/api/events/') ? Promise.reject(new TypeError('réseau')) : __fetch(u, o); navigator.serviceWorker.dispatchEvent(new MessageEvent('message', { data: { type: 'open', url: '/app/#evenement=1800000000-ab12' } }))" }, { attendre: { texte: "Réessayer" } }, { pause: 300 },
+    { verifier: "!document.querySelector('.toast').textContent.includes(\"n'existe plus\")", message: "un réseau mauvais ne dit pas que l'événement est effacé" }] },
+  // Au retour de la liaison : une courbe ratée et la liste des événements sont relues tout de suite.
+  { nom: "Retour-temperatures", etapes: [...charge, { js: "window.__fetch = window.fetch; window.fetch = (u, o) => String(u).includes('/history') ? Promise.reject(new TypeError('réseau')) : __fetch(u, o)" },
+    { clic: { texte: "Températures", dans: "#tabs" } }, { attendre: { texte: "Historique indisponible" } },
+    { js: "window.fetch = __fetch; window.dispatchEvent(new Event('online'))" }, { pause: 1500 },
+    { verifier: "document.querySelector('.temps-note').textContent === ''", message: "les courbes sont relues au retour" }] },
+  { nom: "Retour-evenements", etapes: [...charge, { clic: { texte: "Caméras", dans: "#tabs" } }, { pause: 400 }, { clic: "#events-open" }, { attendre: ".ev" }, { pause: 300 },
+    { js: "window.__lus = 0; window.__fetch = window.fetch; window.fetch = (u, o) => { if (String(u).startsWith('/api/events?')) window.__lus += 1; return __fetch(u, o); }; window.dispatchEvent(new Event('online'))" }, { pause: 1500 },
+    { verifier: "window.__lus === 1", message: "la liste est relue une fois au retour" }] },
 ];

@@ -17,12 +17,15 @@
 //!   déposer un message dans la file ; un seul fil envoie.
 //! - **Ce qui sort du Mac** : le message chiffré de bout en bout (seul l'appareil le déchiffre),
 //!   l'adresse d'abonnement et le jeton VAPID, vers le service de push de l'appareil seulement.
-//! - **Abonnement mort** (404, 410) : oublié aussitôt. 429 et 5xx : un nouvel essai.
+//! - **Abonnement mort** (404, 410) : oublié aussitôt. Réseau coupé, 429 et 5xx : le message attend
+//!   et repart, sans retarder les autres (voir [`retry`]). Autre refus : abandonné.
+//! - **Avant chaque essai**, le message doit encore être vrai et utile (voir [`Push::still_true`]).
 //! - **Démonstration** : rien n'est écrit ni envoyé (les abonnements restent en mémoire).
 
 pub mod content;
 pub mod crypto;
 mod episode;
+mod retry;
 pub mod store;
 pub mod transport;
 
@@ -31,6 +34,7 @@ pub(crate) mod tests;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
@@ -62,6 +66,10 @@ const SENT_KEPT: usize = 256;
 /// Au plus une question « Est-ce bien vous ? » par personne dans ce délai ; ensuite, les passages
 /// redonnent l'alerte ordinaire.
 pub const QUESTION_GAP: Duration = Duration::from_secs(10 * 60);
+/// Attente avant le premier nouvel essai d'un message ; elle double ensuite.
+const FIRST_RETRY: Duration = Duration::from_secs(2);
+/// Un message parti avec plus de retard que cela (secondes) dit l'heure de l'événement.
+const LATE_S: f64 = 60.0;
 
 /// Ce qu'annonce un message (et ce qu'un appareil choisit de recevoir).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,7 +131,102 @@ struct Job {
     /// Le passage dont parle ce message : un seul message par appareil et par caméra tant que les
     /// passages s'enchaînent (voir [`episode`]). `None` : le message part toujours.
     passage: Option<episode::Passage>,
+    /// La pile faible ou la panne annoncée : finie, le message ne part plus.
+    trouble: Option<Arc<Trouble>>,
+    /// Quand le message a été mis en file (secondes Unix, posé par [`Push::enqueue`]).
+    at: f64,
     payload: PushPayload,
+}
+
+impl Job {
+    fn new(category: Option<Category>, payload: PushPayload) -> Job {
+        Job {
+            house_only: false,
+            target: None,
+            owner: None,
+            except: Vec::new(),
+            category,
+            passage: None,
+            trouble: None,
+            at: 0.0,
+            payload,
+        }
+    }
+
+    /// Urgence et durée de vie (s).
+    fn delivery(&self) -> (&'static str, u64) {
+        self.category.map_or(("normal", 600), Category::delivery)
+    }
+
+    fn is_urgent(&self) -> bool {
+        self.delivery().0 == "high"
+    }
+
+    /// Au-delà (secondes Unix), le message ne part plus.
+    fn expires(&self) -> f64 {
+        self.at + self.delivery().1 as f64
+    }
+
+    /// Les deux messages vont-ils toujours aux mêmes appareils, quels que soient leurs choix ? (tout ce
+    /// que lit [`Job::is_for`])
+    fn same_audience(&self, other: &Job) -> bool {
+        self.category == other.category
+            && self.target == other.target
+            && self.owner == other.owner
+            && self.house_only == other.house_only
+            && self.except == other.except
+    }
+
+    /// Cet appareil doit-il recevoir ce message ? Revu à chaque essai : un choix a pu changer
+    /// pendant l'attente.
+    fn is_for(&self, s: &Subscription, active: Option<&OwnerFilter>) -> bool {
+        // Une personne désactivée ne reçoit plus rien ; un appareil sans propriétaire (aucun compte à
+        // l'époque) reçoit comme avant.
+        let owner_active = match (active, &s.user_id) {
+            (Some(active), Some(owner)) => active(owner),
+            _ => true,
+        };
+        owner_active
+            && self
+                .owner
+                .as_deref()
+                .is_none_or(|owner| s.user_id.as_deref() == Some(owner))
+            && !(self.house_only && s.categories.skip_house)
+            && !s.user_id.as_ref().is_some_and(|u| self.except.contains(u))
+            && match (&self.target, self.category) {
+                (Some(id), _) => &s.id == id,
+                (None, Some(c)) => c.wanted_by(&s.categories),
+                (None, None) => false,
+            }
+    }
+}
+
+/// Une pile faible ou une panne annoncée. Tant qu'un message en parle (en file ou en attente), ce
+/// repère existe ; il disparaît avec le dernier, parti ou abandonné.
+#[derive(Default)]
+struct Trouble {
+    /// L'appareil dont la pile est faible (`None` : une panne).
+    battery_of: Option<u64>,
+    /// La pile est remontée, l'appareil est revenu ou n'est plus là : le message serait faux.
+    over: AtomicBool,
+}
+
+impl Trouble {
+    fn end(&self) {
+        self.over.store(true, Ordering::SeqCst);
+    }
+
+    fn is_over(&self) -> bool {
+        self.over.load(Ordering::SeqCst)
+    }
+}
+
+/// L'annonce d'une pile faible.
+struct BatteryAlert {
+    /// Existe encore : un message est en file ou attend.
+    message: Weak<Trouble>,
+    /// Reçue par un appareil au moins (aussi sur disque, sauf si l'écriture a échoué).
+    told: bool,
 }
 
 #[derive(Default)]
@@ -188,6 +291,7 @@ struct Outage {
     since: Instant,
     name: Option<String>,
     alerted: bool,
+    trouble: Arc<Trouble>,
 }
 
 /// Le résultat d'un envoi à un appareil.
@@ -196,7 +300,21 @@ enum Delivery {
     Sent,
     /// 404 ou 410 : l'abonnement n'existe plus (app supprimée, autorisation retirée).
     Gone,
+    /// Réseau coupé ou service saturé : à réessayer, pas avant `after` si le service le demande.
+    Later {
+        why: String,
+        after: Option<Duration>,
+    },
+    /// Refusé : un nouvel essai n'y changerait rien.
     Failed(String),
+}
+
+/// L'heure : `mono` pour les attentes entre deux essais, `unix` pour l'âge des messages (elle avance
+/// aussi quand le Mac dort).
+#[derive(Clone, Copy)]
+struct Now {
+    mono: Instant,
+    unix: f64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -212,8 +330,17 @@ pub struct Push {
     worker_started: Mutex<bool>,
     detections: Mutex<Detections>,
     outages: Mutex<BTreeMap<u64, Outage>>,
-    /// Attente avant le nouvel essai quand la réponse ne dit pas `retry-after`.
-    retry_default: Mutex<Duration>,
+    /// Les annonces de pile faible en cours, par appareil.
+    batteries: Mutex<HashMap<u64, BatteryAlert>>,
+    /// Les messages qui attendent un nouvel essai.
+    retries: Mutex<retry::Lines>,
+    /// Voir [`FIRST_RETRY`].
+    first_retry: Mutex<Duration>,
+    /// Cette personne a-t-elle encore une demande d'agent à valider ? (sans filtre : oui)
+    request_pending: Mutex<Option<OwnerFilter>>,
+    /// Tests : le temps ajouté à l'heure du Mac.
+    #[cfg(test)]
+    ahead: Mutex<Duration>,
     /// Le compte de cette personne est-il actif ? Les appareils d'une personne désactivée ne
     /// reçoivent plus rien (sans filtre : tout le monde reçoit).
     owner_active: Mutex<Option<OwnerFilter>>,
@@ -299,7 +426,12 @@ impl Push {
             worker_started: Mutex::new(false),
             detections: Mutex::new(Detections::default()),
             outages: Mutex::new(BTreeMap::new()),
-            retry_default: Mutex::new(Duration::from_secs(2)),
+            batteries: Mutex::new(HashMap::new()),
+            retries: Mutex::new(retry::Lines::default()),
+            first_retry: Mutex::new(FIRST_RETRY),
+            request_pending: Mutex::new(None),
+            #[cfg(test)]
+            ahead: Mutex::new(Duration::ZERO),
             owner_active: Mutex::new(None),
             questions: Mutex::new(HashMap::new()),
             question_gap: Mutex::new(QUESTION_GAP),
@@ -327,14 +459,31 @@ impl Push {
         *lock(&self.owner_active) = Some(filter);
     }
 
+    /// Dit si une personne a encore une demande d'agent à valider : une demande déjà traitée dans
+    /// l'app ne donne plus de notification.
+    pub fn set_request_filter(&self, filter: OwnerFilter) {
+        *lock(&self.request_pending) = Some(filter);
+    }
+
     /// Remplace l'envoi (tests d'intégration : un faux service local, jamais le réseau).
     pub fn set_transport(&self, transport: Arc<dyn Transport>) {
         *lock(&self.transport) = transport;
     }
 
+    fn now(&self) -> Now {
+        #[cfg(test)]
+        let ahead = *lock(&self.ahead);
+        #[cfg(not(test))]
+        let ahead = Duration::ZERO;
+        Now {
+            mono: Instant::now() + ahead,
+            unix: now_unix() + ahead.as_secs_f64(),
+        }
+    }
+
     #[cfg(test)]
-    pub(crate) fn set_retry_default(&self, wait: Duration) {
-        *lock(&self.retry_default) = wait;
+    pub(crate) fn set_first_retry(&self, wait: Duration) {
+        *lock(&self.first_retry) = wait;
     }
 
     /// Tests : pas de fil, les messages sont envoyés par [`Push::run_pending`].
@@ -343,15 +492,35 @@ impl Push {
         *lock(&self.worker_started) = true;
     }
 
+    /// Tests : envoie ce qui est en file et fait les nouveaux essais dont l'heure est venue.
     #[cfg(test)]
     pub(crate) fn run_pending(&self) {
         loop {
             let job = lock(&self.shared.queue).jobs.pop_front();
-            match job {
-                Some(job) => self.process(&job),
-                None => return,
+            if !self.step(job) {
+                return;
             }
         }
+    }
+
+    /// Tests : le temps passe, et les nouveaux essais se font à leur heure.
+    #[cfg(test)]
+    pub(crate) fn advance(&self, time: Duration) {
+        self.run_pending();
+        let end = *lock(&self.ahead) + time;
+        loop {
+            // Le verrou est rendu avant l'envoi, qui le reprend.
+            let due = lock(&self.retries).next_due();
+            let Some(due) = due else { break };
+            let wait = due.saturating_duration_since(self.now().mono);
+            if *lock(&self.ahead) + wait > end {
+                break;
+            }
+            *lock(&self.ahead) += wait;
+            self.run_pending();
+        }
+        *lock(&self.ahead) = end;
+        self.run_pending();
     }
 
     pub fn public_key(&self) -> String {
@@ -596,13 +765,8 @@ impl Push {
             return Err(PushError::NotFound);
         }
         self.enqueue(Job {
-            house_only: false,
             target: Some(id.to_string()),
-            owner: None,
-            except: Vec::new(),
-            category: None,
-            passage: None,
-            payload: content::test_message(),
+            ..Job::new(None, content::test_message())
         });
         Ok(())
     }
@@ -610,7 +774,7 @@ impl Push {
     /// Un message pour les appareils qui veulent la catégorie (sans effet si les notifications
     /// sont coupées ou si aucun appareil ne la veut).
     pub fn notify(self: &Arc<Self>, category: Category, payload: PushPayload) {
-        self.notify_about(category, payload, None);
+        self.notify_about(category, payload, None, None);
     }
 
     /// Le message d'une règle « Notifier ». `passage` : le passage détecté qui l'a déclenchée ; le
@@ -622,7 +786,7 @@ impl Push {
         mode: HomeMode,
     ) {
         let passage = passage.map(|e| episode::Passage::new(e, mode));
-        self.notify_about(Category::Rules, payload, passage);
+        self.notify_about(Category::Rules, payload, passage, None);
     }
 
     fn notify_about(
@@ -630,6 +794,7 @@ impl Push {
         category: Category,
         payload: PushPayload,
         passage: Option<episode::Passage>,
+        trouble: Option<Arc<Trouble>>,
     ) {
         {
             let stored = lock(&self.stored);
@@ -643,13 +808,9 @@ impl Push {
             }
         }
         self.enqueue(Job {
-            house_only: false,
-            target: None,
-            owner: None,
-            except: Vec::new(),
-            category: Some(category),
             passage,
-            payload,
+            trouble,
+            ..Job::new(Some(category), payload)
         });
     }
 
@@ -678,18 +839,20 @@ impl Push {
             }
         }
         self.enqueue(Job {
-            house_only: false,
-            target: None,
             owner: Some(user_id.to_string()),
-            except: Vec::new(),
-            category: Some(category),
             passage,
-            payload,
+            ..Job::new(Some(category), payload)
         });
     }
 
-    fn enqueue(self: &Arc<Self>, job: Job) {
+    fn enqueue(self: &Arc<Self>, mut job: Job) {
         self.ensure_worker();
+        job.at = self.now().unix;
+        // Une étiquette propre au message : reçu deux fois (la réponse du service s'est perdue), il ne
+        // s'affiche qu'une.
+        job.payload
+            .tag
+            .get_or_insert_with(|| format!("alerte-{:016x}", rand::random::<u64>()));
         let dropped = {
             let mut queue = lock(&self.shared.queue);
             if queue.closed {
@@ -938,12 +1101,9 @@ impl Push {
         }
         self.enqueue(Job {
             house_only,
-            target: None,
-            owner: None,
             except,
-            category: Some(Category::Detections),
             passage: Some(passage),
-            payload,
+            ..Job::new(Some(Category::Detections), payload)
         });
     }
 
@@ -996,16 +1156,16 @@ impl Push {
                             since: Instant::now(),
                             name: name.map(str::to_string),
                             alerted: false,
+                            trouble: Arc::default(),
                         });
                 }
-                NodeStatus::Online => {
-                    lock(&self.outages).remove(node_id);
-                }
+                NodeStatus::Online => self.outage_over(*node_id),
                 // « Connexion… » entre deux essais : la panne continue.
                 _ => {}
             },
             Event::NodeRemoved(id) => {
-                lock(&self.outages).remove(id);
+                self.outage_over(*id);
+                self.battery_ok(*id);
                 let _ = self.update_stored(|s| {
                     s.battery_alerted.remove(id);
                     s.battery_percent.remove(id);
@@ -1030,19 +1190,58 @@ impl Push {
                 return;
             }
         }
-        match self.update_stored(|s| s.battery_alerted.insert(node_id)) {
-            Ok(true) => {}
-            Ok(false) => return,
-            // Sans écriture possible, on préfère ne rien envoyer qu'envoyer à chaque mesure.
-            Err(_) => return,
+        let trouble = Arc::new(Trouble {
+            battery_of: Some(node_id),
+            ..Trouble::default()
+        });
+        {
+            let mut batteries = lock(&self.batteries);
+            if batteries
+                .get(&node_id)
+                .is_some_and(|a| a.told || a.message.strong_count() > 0)
+            {
+                return;
+            }
+            batteries.insert(
+                node_id,
+                BatteryAlert {
+                    message: Arc::downgrade(&trouble),
+                    told: false,
+                },
+            );
         }
-        self.notify(
+        // Notée « annoncée » une fois reçue seulement ([`Push::battery_told`]) : perdue, l'alerte
+        // revient à la prochaine mesure.
+        self.notify_about(
             Category::Battery,
             content::battery(&|s| s.to_string(), name, percent),
+            None,
+            Some(trouble),
         );
     }
 
+    /// Un appareil a reçu l'alerte de pile faible.
+    fn battery_told(&self, node_id: u64, trouble: &Trouble) {
+        // Retenu aussi en mémoire : sans écriture possible, un message suffit quand même.
+        if let Some(alert) = lock(&self.batteries).get_mut(&node_id) {
+            alert.told = true;
+        }
+        let _ = self.update_stored(|s| {
+            // La pile est remontée pendant l'envoi : rien à retenir.
+            if !trouble.is_over() {
+                s.battery_alerted.insert(node_id);
+            }
+        });
+    }
+
     fn battery_ok(&self, node_id: u64) {
+        // Un message encore en attente serait faux.
+        if let Some(trouble) = lock(&self.batteries)
+            .remove(&node_id)
+            .and_then(|a| a.message.upgrade())
+        {
+            trouble.end();
+        }
         // Pas de copie ni d'écriture quand rien ne change (cas courant : à chaque mesure).
         if !lock(&self.stored).battery_alerted.contains(&node_id) {
             return;
@@ -1050,20 +1249,30 @@ impl Push {
         let _ = self.update_stored(|s| s.battery_alerted.remove(&node_id));
     }
 
+    /// L'appareil répond de nouveau, ou n'est plus là.
+    fn outage_over(&self, node_id: u64) {
+        if let Some(outage) = lock(&self.outages).remove(&node_id) {
+            outage.trouble.end();
+        }
+    }
+
     /// Les pannes plus longues que [`UNREACHABLE_AFTER`] (une fois chacune).
     pub(crate) fn check_outages(self: &Arc<Self>, now: Instant, after: Duration) {
-        let late: Vec<(Option<String>, u64)> = lock(&self.outages)
+        let late: Vec<(Option<String>, u64, Arc<Trouble>)> = lock(&self.outages)
             .values_mut()
             .filter(|o| !o.alerted && now.duration_since(o.since) >= after)
             .map(|o| {
                 o.alerted = true;
-                (o.name.clone(), now.duration_since(o.since).as_secs() / 60)
+                let minutes = now.duration_since(o.since).as_secs() / 60;
+                (o.name.clone(), minutes, o.trouble.clone())
             })
             .collect();
-        for (name, minutes) in late {
-            self.notify(
+        for (name, minutes, trouble) in late {
+            self.notify_about(
                 Category::Unreachable,
                 content::unreachable(&|s| s.to_string(), name.as_deref(), minutes),
+                None,
+                Some(trouble),
             );
         }
     }
@@ -1092,7 +1301,7 @@ impl Push {
         self.ensure_worker();
     }
 
-    /// Arrêt du serveur : les messages en attente sont abandonnés.
+    /// Arrêt du serveur : les messages en file ou en attente d'un nouvel essai sont abandonnés.
     pub fn shutdown(&self) {
         let pending = {
             let mut queue = lock(&self.shared.queue);
@@ -1101,13 +1310,54 @@ impl Push {
             queue.jobs.clear();
             n
         };
+        let pending = pending + {
+            let mut retries = lock(&self.retries);
+            let n = retries.len();
+            retries.clear();
+            n
+        };
         if pending > 0 {
             log::info!("notifications : {pending} message(s) abandonné(s) à l'arrêt");
         }
         self.shared.wake.notify_all();
     }
 
-    fn process(&self, job: &Job) {
+    /// Le message est-il encore vrai ? Une pile remontée, un appareil revenu ou une demande d'agent
+    /// déjà traitée n'ont plus rien à annoncer.
+    fn still_true(&self, job: &Job) -> bool {
+        if job.trouble.as_ref().is_some_and(|t| t.is_over()) {
+            return false;
+        }
+        match (job.category, &job.owner) {
+            (Some(Category::AgentRequests), Some(owner)) => {
+                let pending = lock(&self.request_pending).clone();
+                pending.is_none_or(|pending| pending(owner))
+            }
+            _ => true,
+        }
+    }
+
+    /// Un tour du fil d'envoi : le message neuf, ou au plus un nouvel essai quand la file est vide. Un
+    /// appareil déjà en attente (jusqu'à 15 s par essai) ne retarde donc pas une série de messages
+    /// neufs. `false` : il n'y avait rien à faire.
+    fn step(&self, job: Option<Job>) -> bool {
+        match job {
+            Some(job) => {
+                self.process(job);
+                true
+            }
+            None => self.retry_one(),
+        }
+    }
+
+    /// Un message neuf : un essai pour chaque appareil qui le veut. Un appareil dont des messages
+    /// attendent déjà le reçoit avec eux, à son prochain essai.
+    fn process(&self, job: Job) {
+        let job = Arc::new(job);
+        let item = retry::Item::new(&job);
+        if item.expires <= self.now().unix || !self.still_true(&job) {
+            return;
+        }
         let active = lock(&self.owner_active).clone();
         let targets: Vec<Subscription> = {
             let stored = lock(&self.stored);
@@ -1117,84 +1367,140 @@ impl Push {
             stored
                 .subscriptions
                 .iter()
-                // Une personne désactivée ne reçoit plus rien ; un appareil sans propriétaire
-                // (aucun compte à l'époque) reçoit comme avant.
-                .filter(|s| match (&active, &s.user_id) {
-                    (Some(active), Some(owner)) => active(owner),
-                    _ => true,
-                })
-                .filter(|s| {
-                    job.owner
-                        .as_deref()
-                        .is_none_or(|owner| s.user_id.as_deref() == Some(owner))
-                })
-                .filter(|s| !(job.house_only && s.categories.skip_house))
-                .filter(|s| !s.user_id.as_ref().is_some_and(|u| job.except.contains(u)))
-                .filter(|s| match (&job.target, job.category) {
-                    (Some(id), _) => &s.id == id,
-                    (None, Some(c)) => c.wanted_by(&s.categories),
-                    (None, None) => false,
-                })
-                .filter(|s| {
-                    job.passage
-                        .as_ref()
-                        .is_none_or(|p| lock(&self.episodes).wants(&s.id, p))
-                })
+                .filter(|s| job.is_for(s, active.as_ref()))
+                .filter(|s| self.is_news(&s.id, &item))
                 .cloned()
                 .collect()
         };
-        if targets.is_empty() {
-            return;
-        }
-        let (urgency, ttl) = job.category.map_or(("normal", 600), Category::delivery);
-        let plaintext = match serde_json::to_vec(&job.payload) {
-            Ok(p) => p,
-            Err(_) => return,
-        };
-        let results: Vec<(String, Delivery)> = targets
-            .iter()
-            .map(|s| (s.id.clone(), self.deliver(s, &plaintext, urgency, ttl)))
-            .collect();
-        // Seul un envoi réussi compte : après un échec, le passage suivant prévient.
-        if let Some(passage) = &job.passage {
-            let mut episodes = lock(&self.episodes);
-            for (id, _) in results.iter().filter(|(_, r)| matches!(r, Delivery::Sent)) {
-                episodes.sent(id, passage);
+        self.purge_retries();
+        for sub in targets {
+            if lock(&self.shared.queue).closed {
+                return;
+            }
+            let waits = lock(&self.retries).join(&sub.id, item.clone(), self.now().mono, |job| {
+                job.is_for(&sub, active.as_ref())
+            });
+            if !waits {
+                self.attempt(&sub, item.clone());
             }
         }
-        let now = now_unix();
-        let _ = self.update_stored(|stored| {
-            for (id, result) in &results {
-                match result {
-                    Delivery::Gone => {
-                        log::info!("notifications : abonnement expiré, oublié");
-                        stored.subscriptions.retain(|s| &s.id != id);
-                    }
-                    Delivery::Sent => {
-                        if let Some(s) = stored.subscriptions.iter_mut().find(|s| &s.id == id) {
-                            s.last_sent_at = Some(now);
-                            s.last_error = None;
-                        }
-                    }
-                    Delivery::Failed(why) => {
-                        log::warn!("notifications : envoi impossible : {why}");
-                        if let Some(s) = stored.subscriptions.iter_mut().find(|s| &s.id == id) {
-                            s.last_error = Some(why.clone());
-                        }
-                    }
+    }
+
+    /// Le message apprend-il quelque chose à cet appareil (voir [`episode`]) ?
+    fn is_news(&self, device: &str, item: &retry::Item) -> bool {
+        item.passage
+            .as_ref()
+            .is_none_or(|p| lock(&self.episodes).wants(device, p))
+    }
+
+    fn purge_retries(&self) {
+        let now = self.now().unix;
+        let dropped = lock(&self.retries).purge(|i| i.expires > now && self.still_true(&i.job));
+        if dropped > 0 {
+            log::info!(
+                "notifications : {dropped} message(s) en attente abandonné(s) : périmés ou plus vrais"
+            );
+        }
+    }
+
+    /// Au plus un nouvel essai, dont l'heure est venue. `false` : rien à faire pour l'instant.
+    fn retry_one(&self) -> bool {
+        self.purge_retries();
+        let Some(device) = lock(&self.retries).due_device(self.now().mono) else {
+            return false;
+        };
+        let sub = {
+            let stored = lock(&self.stored);
+            stored
+                .subscriptions
+                .iter()
+                .find(|s| stored.enabled && s.id == device)
+                .cloned()
+        };
+        let Some(sub) = sub else {
+            lock(&self.retries).forget(&device);
+            return true;
+        };
+        let active = lock(&self.owner_active).clone();
+        let item = lock(&self.retries).take(&device, |job| job.is_for(&sub, active.as_ref()));
+        if let Some(item) = item.filter(|i| self.is_news(&device, i)) {
+            self.attempt(&sub, item);
+        }
+        true
+    }
+
+    /// Un essai vers un appareil, et ce qu'on en retient.
+    fn attempt(&self, sub: &Subscription, item: retry::Item) {
+        let result = self.deliver(sub, &item);
+        let now = self.now();
+        let id = &sub.id;
+        let error = match result {
+            Delivery::Sent => {
+                // Seul un envoi réussi compte : après un abandon, le passage suivant prévient.
+                if let Some(passage) = &item.passage {
+                    lock(&self.episodes).sent(id, passage);
                 }
+                if let Some((node_id, trouble)) = item
+                    .job
+                    .trouble
+                    .as_ref()
+                    .and_then(|t| Some((t.battery_of?, t)))
+                {
+                    self.battery_told(node_id, trouble);
+                }
+                lock(&self.retries).answered(id, now.mono);
+                None
+            }
+            Delivery::Gone => {
+                log::info!("notifications : abonnement expiré, oublié");
+                lock(&self.retries).forget(id);
+                let _ = self.update_stored(|s| s.subscriptions.retain(|x| &x.id != id));
+                return;
+            }
+            Delivery::Failed(why) => {
+                log::warn!("notifications : envoi impossible : {why}");
+                lock(&self.retries).answered(id, now.mono);
+                Some(why)
+            }
+            Delivery::Later { why, after } => {
+                let first_wait = *lock(&self.first_retry);
+                let mut retries = lock(&self.retries);
+                // L'arrêt a déjà vidé l'attente : rien n'y revient.
+                if lock(&self.shared.queue).closed {
+                    return;
+                }
+                // Une ligne au journal par panne, pas une par essai.
+                if retries.failed(id, item, now.mono, first_wait, after) == 1 {
+                    log::warn!("notifications : envoi impossible : {why} ; nouvel essai bientôt");
+                }
+                Some(why)
+            }
+        };
+        let _ = self.update_stored(|stored| {
+            if let Some(s) = stored.subscriptions.iter_mut().find(|s| &s.id == id) {
+                if error.is_none() {
+                    s.last_sent_at = Some(now.unix);
+                }
+                s.last_error = error;
             }
         });
     }
 
-    /// Un envoi à un appareil, avec au plus un nouvel essai (429, 5xx, réseau).
-    fn deliver(
-        &self,
-        sub: &Subscription,
-        plaintext: &[u8],
-        urgency: &'static str,
-        ttl: u64,
-    ) -> Delivery {
+    /// Un seul envoi à un appareil, sans attendre. Le message est chiffré et signé à chaque essai (le
+    /// jeton VAPID a une durée de vie) ; le service ne le garde que le temps qui lui reste.
+    fn deliver(&self, sub: &Subscription, item: &retry::Item) -> Delivery {
+        let (job, now) = (&item.job, self.now().unix);
+        let (urgency, ttl) = job.delivery();
+        let ttl_s = ((item.expires - now).ceil().max(1.0) as u64).min(ttl);
+        let plaintext = if now - job.at > LATE_S {
+            let at = job.passage.as_ref().map_or(job.at, |p| p.start());
+            serde_json::to_vec(&content::delayed(&job.payload, at, now))
+        } else {
+            serde_json::to_vec(&job.payload)
+        };
+        let Ok(plaintext) = plaintext else {
+            return Delivery::Failed("message illisible".into());
+        };
         if transport::service_of(&sub.endpoint).is_none() {
             return Delivery::Failed("adresse de service de push refusée".into());
         }
@@ -1204,44 +1510,38 @@ impl Push {
         ) else {
             return Delivery::Failed("clés de l'abonnement illisibles".into());
         };
-        let body = match crypto::encrypt(&p256dh, &auth, plaintext) {
+        let body = match crypto::encrypt(&p256dh, &auth, &plaintext) {
             Ok(b) => b,
             Err(why) => return Delivery::Failed(why),
         };
         let Some(audience) = transport::origin_of(&sub.endpoint) else {
             return Delivery::Failed("adresse d'abonnement illisible".into());
         };
-        let authorization = match self.vapid.authorization(&audience, now_unix() as u64) {
+        let authorization = match self.vapid.authorization(&audience, now as u64) {
             Ok(a) => a,
             Err(why) => return Delivery::Failed(why),
         };
         let request = PushRequest {
             endpoint: sub.endpoint.clone(),
             authorization,
-            ttl_s: ttl,
+            ttl_s,
             urgency,
             body,
         };
         let transport = lock(&self.transport).clone();
-        let retry_default = *lock(&self.retry_default);
-        let mut attempt = 0;
-        loop {
-            attempt += 1;
-            let (why, wait) = match transport.post(&request) {
-                Ok(r) if (200..300).contains(&r.status) => return Delivery::Sent,
-                Ok(r) if r.status == 404 || r.status == 410 => return Delivery::Gone,
-                Ok(r) if r.status == 429 || r.status >= 500 => (
-                    format!("HTTP {}", r.status),
-                    r.retry_after.unwrap_or(retry_default),
-                ),
-                Ok(r) => return Delivery::Failed(format!("HTTP {}", r.status)),
-                Err(e) if e.retryable => (e.why, retry_default),
-                Err(e) => return Delivery::Failed(e.why),
-            };
-            if attempt >= 2 {
-                return Delivery::Failed(why);
-            }
-            std::thread::sleep(wait.min(Duration::from_secs(30)));
+        match transport.post(&request) {
+            Ok(r) if (200..300).contains(&r.status) => Delivery::Sent,
+            Ok(r) if r.status == 404 || r.status == 410 => Delivery::Gone,
+            Ok(r) if r.status == 408 || r.status == 429 || r.status >= 500 => Delivery::Later {
+                why: format!("HTTP {}", r.status),
+                after: r.retry_after,
+            },
+            Ok(r) => Delivery::Failed(format!("HTTP {}", r.status)),
+            Err(e) if e.retryable => Delivery::Later {
+                why: e.why,
+                after: None,
+            },
+            Err(e) => Delivery::Failed(e.why),
         }
     }
 }
@@ -1329,9 +1629,12 @@ fn new_id(existing: &[Subscription]) -> String {
     }
 }
 
-/// Le fil : un message à la fois, et la vérification des pannes toutes les 30 s.
+/// Le fil : les messages neufs d'abord, puis un nouvel essai à la fois, et la vérification des pannes
+/// toutes les 30 s.
 fn worker(shared: &Shared, push: &Weak<Push>) {
     let mut last_tick = Instant::now();
+    // Le prochain nouvel essai d'un message en attente.
+    let mut due: Option<Instant> = None;
     loop {
         let job = {
             let mut queue = lock(&shared.queue);
@@ -1342,9 +1645,15 @@ fn worker(shared: &Shared, push: &Weak<Push>) {
                 if let Some(job) = queue.jobs.pop_front() {
                     break Some(job);
                 }
+                let wait = due.map_or(TICK, |d| {
+                    d.saturating_duration_since(Instant::now()).min(TICK)
+                });
+                if wait.is_zero() {
+                    break None;
+                }
                 let (q, timeout) = shared
                     .wake
-                    .wait_timeout(queue, TICK)
+                    .wait_timeout(queue, wait)
                     .unwrap_or_else(|e| e.into_inner());
                 queue = q;
                 if timeout.timed_out() {
@@ -1353,12 +1662,11 @@ fn worker(shared: &Shared, push: &Weak<Push>) {
             }
         };
         let Some(push) = push.upgrade() else { return };
-        if let Some(job) = job {
-            push.process(&job);
-        }
+        push.step(job);
         if last_tick.elapsed() >= TICK {
             last_tick = Instant::now();
             push.check_outages(last_tick, UNREACHABLE_AFTER);
         }
+        due = lock(&push.retries).next_due();
     }
 }

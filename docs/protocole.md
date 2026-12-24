@@ -89,7 +89,7 @@ première connexion (`protocol::discovery`, `ostal_server::announce`, `ostal_cli
 
 | Méthode et chemin | Rôle |
 |---|---|
-| `GET /api/version` | version du protocole et du serveur (sans jeton) |
+| `GET /api/version` | version du protocole et du serveur, et `server_time`, l'heure du serveur en secondes Unix (sans jeton) |
 | `POST /api/login` | `{username, password, protocol_version, installation?}` → `{token, expires_at, …, tailnet_urls?, public_url?}` (sans jeton) |
 | `GET /api/me/installations` | les connexions ouvertes sur le compte de la personne : `{connections: [{id, name, kind, device, last_seen, via, current, unknown}]}` |
 | `DELETE /api/me/installations/{id}` | coupe une connexion de la personne (204, ou 404) : son jeton cesse de marcher, ses flux se ferment |
@@ -106,12 +106,12 @@ première connexion (`protocol::discovery`, `ostal_server::announce`, `ostal_cli
 | `DELETE /api/devices/{id}` | oublier l'appareil (202) |
 | `PUT /api/devices/{id}/customization` | `{name, icon}` ; `null` = automatique (202) |
 | `POST /api/devices/{id}/on-off` | `{command: "On" \| "Off" \| "Toggle"}` (202) |
-| `POST /api/devices/{id}/cover` | `{command: "Open" \| "Close" \| "Stop" \| {"Position": 40}}` (202) |
+| `POST /api/devices/{id}/cover` | `{command: "Open" \| "Close" \| "Stop" \| {"Position": 40}}` (202) ; voir « La fin d'une commande » plus bas |
 | `GET /api/devices/{id}/history` | historique à la demande (voir ci-dessous) |
 | `GET /api/devices/{id}/history.csv` | CSV température et humidité (même fenêtre, 7 jours par défaut) |
 | `DELETE /api/devices/{id}/history` | effacer l'historique (202) |
 | `GET`, `PUT /api/plan` | lire, remplacer le plan de la maison (au moins un étage : sinon `plan_without_floor`, 400) |
-| `GET`, `PUT /api/rules` | lire, remplacer les règles |
+| `GET`, `PUT /api/rules` | lire, remplacer les règles. Une règle activée qui ne partirait jamais (aucun jour, plage horaire vide) est refusée (400), sauf si elle était déjà enregistrée ainsi. Pour le plan comme pour les règles, si l'écriture échoue (500), rien n'est changé ni diffusé |
 | `PUT /api/mode` | `{"mode": "present" \| "absent" \| "nuit" \| "vacances", "source": {"kind": "web"}}` (`source` facultatif) : change le mode de la maison (200 `{mode, changed}`). Accepte un jeton de session **ou** le jeton de mode (voir « Le mode de la maison ») |
 | `POST /api/rules/{id}/test` | exécuter une règle maintenant (202 ; résultat en `rule_run`) |
 | `GET /api/rule-runs` | journal des 200 dernières exécutions de règles |
@@ -161,7 +161,33 @@ Aucun message ne part du client (ses commandes passent par l'API). Le serveur en
 Événements (`event.type`) : `device_updated`, `device_removed`, `status`, `seen`, `mode`,
 `reading` (mesure ou état), `cover_motion`, `rule_run`, `pairing_progress`, `pairing_done`,
 `pairing_failed`, `notice`, `notification`, `plan_changed`, `rules_changed`, `cameras_changed`,
-`mode_changed`, `detection`.
+`mode_changed`, `detection`, `command_result`.
+
+**Appareil en panne** : un appareil `unreachable` le reste pendant les nouveaux essais de connexion, jusqu'à `online`
+(événements et état complet). `connecting` veut dire « jamais joint depuis le démarrage du serveur ».
+
+**La fin d'une commande** (ajoutée après la 2.1, sans changer la version du protocole) : `on-off` et `cover` répondent
+`202 {"accepted": true, "command": "12"}` ; quand la fin est connue, tous les clients reçoivent
+`{"type": "command_result", "command": "12", "node_id": "7", "ok": false, "unknown": true, "detail": "ne répond pas"}`, et
+seul celui qui a reçu ce numéro s'en sert. `ok: false` seul : l'ordre n'a pas été exécuté (l'appareil l'a refusé, ou il n'est
+jamais parti). Avec `unknown: true` : aucune réponse à temps, l'appareil a pu obéir. Il peut arriver avant le `202`. Un
+numéro n'est jamais rendu deux fois, même après un redémarrage du serveur. Un client plus ancien ignore l'événement
+(`Unknown`). Le journal d'activité note l'ordre dès son départ, « non confirmé », puis sa vraie fin. Les commandes d'un agent
+d'IA (MCP) ne sont pas suivies ainsi.
+
+**La date limite d'un ordre** : le corps peut porter `"valid_until"` (secondes Unix, à l'heure du serveur : `server_time` de
+l'état complet ou de `GET /api/version`). Arrivé après cette date, l'ordre est refusé (400) et n'est pas exécuté.
+
+- Volets Somfy : la date suit l'ordre dans la file. Un ordre périmé pendant l'attente ne part jamais (« non exécuté »).
+  Si Somfy ne répond pas, les ordres en file finissent aussi « non exécutés » et les suivants sont refusés (`unavailable`, le
+  `detail` dit dans combien de temps réessayer) : 30 s à 1 minute, plus longtemps après « trop de demandes ».
+- Matter : l'ordre est envoyé dès son arrivée, puis la date n'est plus regardée. La pile Matter peut le répéter à l'appareil
+  jusqu'à 45 s ; sans réponse après 30 s, la fin est inconnue (« non confirmé »), et l'appareil a pu obéir tard.
+- L'app de bureau, les automatisations et les anciens clients n'envoient **pas** de date limite : un de leurs ordres,
+  bloqué en route, s'exécute dès qu'il arrive. Dans la file Somfy, il est abandonné après 60 s d'attente.
+
+**Signe de vie** : avec `?alive=1`, le serveur envoie aussi `{"type": "alive"}` (sans `seq`) toutes les 20 s, le premier
+tout de suite : un navigateur ne voit pas les « ping » du WebSocket.
 
 Le `seq` croît de 1 à chaque événement : un client qui voit un trou rouvre une connexion.
 **Client lent** : le serveur ne l'attend jamais. S'il prend du retard, il reçoit un nouveau
@@ -521,7 +547,7 @@ clés privées du contrôleur et les mots de passe des caméras en clair** : le 
 
 `POST /api/import` valide **à fond** la sauvegarde : identité du contrôleur (clés et certificats
 lisibles), `maison.json` et `regles.json` (désérialisés, puis mêmes bornes que `PUT /api/plan` et
-`PUT /api/rules`), `cameras.json` (voir « Caméras »). Une sauvegarde invalide est refusée (`invalid_import`, 400) sans rien écrire. Une vraie
+`PUT /api/rules`, sauf les règles qui ne partiraient jamais, acceptées telles quelles), `cameras.json` (voir « Caméras »). Une sauvegarde invalide est refusée (`invalid_import`, 400) sans rien écrire. Une vraie
 sauvegarde dont le plan n'a aucun étage (`floors: []`) n'est pas refusée : son plan est remplacé
 par le plan par défaut, avant d'être déposée (le même remplacement a lieu au chargement d'un
 `maison.json` sans étage).
