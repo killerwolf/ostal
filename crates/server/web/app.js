@@ -358,21 +358,32 @@ function stopPresence() {
 const requestUi = { busy: new Set(), error: new Map(), guard: agents.createGuard(), guardTimer: null, timer: null, tick: null };
 
 /** Où est un bouton dans la page (ou dans la feuille), sans compter ni le défilement ni les animations. */
-function placeOf(node, slot) {
+function placeOf(node) {
   let y = 0;
   for (let n = node; n; n = n.offsetParent) y += n.offsetTop;
-  return `${slot.id}:${tab}:${y}`;
+  return y;
 }
 
-/** Une carte qui vient d'arriver ou de changer de place garde ses boutons grisés 1 s : le second toucher d'un
- *  double toucher ne doit jamais tomber sur la demande SUIVANTE, arrivée au même endroit. */
+/** Le défilement de chaque zone autour d'un élément, jusqu'à la page (ou jusqu'à la feuille, posée par-dessus). */
+function scrollsAround(node) {
+  const out = [];
+  for (let n = node; n; n = n.parentElement) {
+    out.push([n.scrollTop, n.scrollHeight - n.clientHeight]);
+    if (getComputedStyle(n).position === "fixed") break;
+  }
+  return out;
+}
+
+/** Une carte arrivée, partie ou décidée, ou des cartes qui bougent à l'écran : tous les boutons sont grisés 1 s. Le
+ *  second toucher d'un double toucher ne doit jamais tomber sur une AUTRE demande, glissée sous le doigt. */
 function guardRequests() {
   clearTimeout(requestUi.guardTimer);
   const slot = $("#requests-slot").hidden ? $("#sheet-requests") : $("#requests-slot");
   const rows = slot.hidden ? [] : [...slot.querySelectorAll(".request-actions")];
-  const wait = requestUi.guard.place(rows.map((row) => [row.dataset.request, placeOf(row, slot)]));
+  const cards = rows.map((row) => [row.dataset.request, placeOf(row)]);
+  const wait = requestUi.guard.place({ key: [slot.id, tab, ...cards.map(([id]) => id)].join(), cards, scrolls: scrollsAround(slot) });
   for (const row of rows) {
-    const off = requestUi.busy.has(row.dataset.request) || requestUi.guard.held(row.dataset.request);
+    const off = requestUi.busy.has(row.dataset.request) || requestUi.guard.held();
     for (const b of row.children) if (b.disabled !== off) b.disabled = off;
   }
   if (wait > 0) requestUi.guardTimer = setTimeout(guardRequests, wait);
@@ -439,7 +450,8 @@ function patchRequests() {
 
 async function decideRequest(id, verb) {
   guardRequests(); // la carte a pu bouger sans nouveau rendu : sa place est revue au moment du toucher
-  if (requestUi.busy.has(id) || requestUi.guard.held(id)) return;
+  if (requestUi.busy.has(id) || requestUi.guard.held()) return;
+  requestUi.guard.hold();
   requestUi.busy.add(id);
   requestUi.error.delete(id);
   scheduleRender(false);
@@ -492,6 +504,7 @@ function tickRequests() {
   for (const el of document.querySelectorAll(".request [data-expires]")) {
     el.textContent = agents.expiryText(Number(el.dataset.expires), now);
   }
+  guardRequests();
 }
 
 function startRequests() {

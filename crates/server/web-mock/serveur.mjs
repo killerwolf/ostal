@@ -36,8 +36,10 @@ export const SCENARIOS = {
   "camera-connexion": "Les flux vidéo ne répondent jamais (« Connexion… »).",
   "camera-codec": "Les flux vidéo annoncent un codec non pris en charge.",
   "commande-erreur": "Toute commande d'appareil est refusée (erreur 500).",
-  "commande-refusee": "Une commande est acceptée, puis l'appareil ne répond pas (une seconde après).",
+  "commande-refusee": "Une commande est acceptée, puis l'appareil la refuse (une seconde après).",
+  "commande-sans-reponse": "Une commande est acceptée, puis l'appareil ne répond pas (une seconde après) : la fin est inconnue.",
   "commande-figee": "Une commande ne reçoit jamais de réponse (réseau figé) ; le reste marche.",
+  "demandes-trois": "Trois demandes courtes d'un agent d'IA (la première, la dernière et celle du milieu).",
   demandes: "Deux demandes d'un agent d'IA attendent l'accord d'une personne (la première, longue, avec 11 automatisations).",
   meteo: "L'extension Météo a un relevé : « À l'extérieur » 8,4 °C, et sa courbe horaire sur 7 jours.",
   "sans-evenement": "Aucun événement de détection.",
@@ -258,6 +260,10 @@ const PUSH_KEY = "BM3Vbjq0mG2SyqW9v4q1c3o0k8m2l5n7p9r1t3v5x7z9B1D3F5H7J9L1N3P5R7
 const INSTALLATION = "mock-installation-0001";
 /** Les demandes d'un agent d'IA du scénario « demandes » (GET /api/agent-requests). */
 function seedRequests(scenario, now = Date.now() / 1000) {
+  if (scenario === "demandes-trois") {
+    return ["Ouvrir le volet de la chambre.", "Allumer la prise du salon.", "Mettre la maison en mode Absent."].map((text, i) => (
+      { id: "abc"[i].repeat(32), agent: "Claude Code", text, details: ["Un motif court."], rules: [], created: now + i, expires: now + 280 + i }));
+  }
   if (scenario !== "demandes") return [];
   return [
     {

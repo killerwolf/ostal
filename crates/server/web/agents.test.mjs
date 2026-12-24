@@ -23,21 +23,51 @@ test("le délai porte son libellé", () => {
   assert.equal(expiryText(400, 400), "Expirée");
 });
 
-test("une carte nouvelle ou déplacée ne répond pas pendant 1 s", () => {
-  let t = 0;
-  const guard = createGuard(() => t);
-  assert.equal(guard.held("a"), true, "jamais posée");
-  assert.equal(guard.place([["a", 100], ["b", 300]]), GUARD_MS);
-  t = 1000;
-  assert.equal(guard.held("a"), false);
-  assert.equal(guard.held("b"), false);
-  // « a » est autorisée : « b » arrive sous le doigt.
-  guard.place([["b", 100]]);
-  assert.equal(guard.held("b"), true);
-  t = 1500;
-  assert.equal(guard.place([["b", 100]]), 500, "rien n'a bougé : la garde ne repart pas de zéro");
-  t = 2000;
-  assert.equal(guard.held("b"), false);
+/** La garde, et une horloge qu'on avance. `y` : la place des cartes ; `scrolls` : [position, position la plus basse]. */
+function guarded(ids, scrolls = [[0, 0]]) {
+  const g = { t: 0, scrolls, cards: ids.map((id, i) => [id, 300 + 200 * i]) };
+  const guard = createGuard(() => g.t);
+  g.held = () => guard.held();
+  g.hold = () => guard.hold();
+  g.place = () => guard.place({ key: g.cards.map(([id]) => id).join(), cards: g.cards, scrolls: g.scrolls });
+  return g;
+}
+
+test("une carte arrive, part ou est décidée : toutes sont gardées 1 s", () => {
+  const g = guarded(["a", "b", "c"]);
+  assert.equal(g.held(), true, "jamais posées");
+  assert.equal(g.place(), GUARD_MS);
+  g.t = 1000;
+  assert.equal(g.held(), false);
+  g.hold(); // « b » est autorisée
+  assert.equal(g.held(), true, "dès la décision");
+  g.t = 1900;
+  g.cards = [["a", 300], ["c", 500]]; // « a » n'a pas bougé dans la page : gardée quand même
+  assert.equal(g.place(), GUARD_MS);
+  g.t = 2400;
+  assert.equal(g.place(), 500, "rien n'a changé : la garde ne repart pas de zéro");
+  g.t = 2900;
+  assert.equal(g.held(), false);
+  g.cards = [...g.cards, ["d", 700]];
+  g.place();
+  assert.equal(g.held(), true, "une nouvelle demande");
+});
+
+test("les cartes qui bougent à l'écran sont gardées ; un défilement de la personne ne gêne jamais", () => {
+  const g = guarded(["a", "b"], [[400, 400], [0, 900]]);
+  g.place();
+  g.t = 1000;
+  g.scrolls = [[150, 400], [0, 900]];
+  assert.equal(g.place(), 0, "la personne remonte");
+  g.scrolls = [[400, 400], [0, 900]];
+  assert.equal(g.place(), 0, "puis redescend tout en bas");
+  g.scrolls = [[250, 250], [0, 900]];
+  assert.equal(g.place(), GUARD_MS, "la zone est devenue plus courte : son défilement est ramené");
+  g.t = 2000;
+  g.scrolls = [[250, 250], [0, 850]];
+  assert.equal(g.place(), 0, "autre chose raccourcit, sans rien bouger à l'écran");
+  g.cards = g.cards.map(([id, y]) => [id, y + 60]);
+  assert.equal(g.place(), GUARD_MS, "une ligne est apparue au-dessus");
 });
 
 test("les cartes : seulement des demandes bien formées et vivantes, les plus anciennes d'abord", () => {

@@ -136,8 +136,9 @@ Ce qui suit décrit l'app avant la refonte iPhone ; les points que le lot 1 remp
   **votre** accord (`GET /api/agent-requests`, relue toutes les 5 s tant qu'il y en a une, 20 s sinon) :
   « Claude Code demande », la phrase fabriquée par Ostal, pourquoi une personne doit valider, les
   automatisations qui partiraient (leur vrai nombre, huit noms au plus), « Expire dans 4 min 36 s » et **Autoriser** /
-  **Refuser**. Une carte nouvelle ou déplacée garde ses boutons grisés 1 s (`createGuard`) : un double toucher
-  n'autorise jamais la demande suivante. Un texte coupé finit par « … ».
+  **Refuser**. Dès qu'une carte arrive, part ou est décidée, ou que les cartes bougent à l'écran sans que la personne
+  ait fait défiler, **tous** les boutons sont grisés 1 s (`createGuard`) : un double toucher n'autorise jamais une autre
+  demande, glissée sous le doigt. Un défilement ne grise rien. Un texte coupé finit par « … ».
   Tout est écrit avec `textContent` (la logique pure est dans `agents.js`, essayée par
   `agents.test.mjs`). Voir [Agents d'IA](agents-ia.md#les-confirmations-e3).
 - **Mes agents** (retiré du téléphone par le lot 1 : la création est dans Ostal Server, sur le Mac ; ce paragraphe décrit l'ancien écran, dont la route `/api/agents` reste) : bouton en bas de l'accueil, à côté de « Mes connexions ». La feuille liste **vos**

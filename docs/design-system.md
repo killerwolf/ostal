@@ -103,7 +103,8 @@ composants.
   « Rez-de-chaussée · 3 pièces » en `text_secondary` au-dessus des cartes de l'étage.
 - **Demande à valider** (app web, `.request` d'`app.css`) : une carte `surface` en retrait de 16 ; « Expire dans … » en
   `text_secondary` ; deux boutons d'égale largeur dans la carte, à 16 de ses bords et à 8 l'un de l'autre ; 8 entre deux
-  cartes et sous la dernière. Boutons grisés 1 s après l'apparition ou un déplacement.
+  cartes et sous la dernière. Tous les boutons sont grisés 1 s quand une carte arrive, part ou est décidée,
+  ou quand les cartes bougent sans défilement de la personne.
 - **Segment** (`maison::segment`) : rail `surface_alt` arrondi à `radius.group`, le choix en
   `surface` avec un trait `line` (Liste · Plan, étages du plan).
 - **Feuille** : sous `size.detail_narrow`, la fiche s'ouvre en feuille en bas de la fenêtre, haut

@@ -76,24 +76,40 @@ export function decisionError(error) {
   return "Impossible de répondre pour l'instant.";
 }
 
-/** Le temps pendant lequel une carte nouvelle ou déplacée ne répond pas au toucher. */
+/** Le temps pendant lequel les cartes ne répondent pas au toucher après un changement. */
 export const GUARD_MS = 1000;
 
-/** Retient la place de chaque carte. `place([[id, place], …])` compare à la fois d'avant, garde 1 s celles qui sont
- *  nouvelles ou ont bougé, oublie les absentes, et rend le temps (ms) jusqu'à la fin de la dernière garde. */
+/**
+ * La garde des cartes : toutes à la fois, car la suivante peut glisser sous le doigt. `place()` compare à la fois
+ * d'avant et garde 1 s dès qu'une carte arrive ou part (`key`), ou change de place à l'écran sans que la personne ait
+ * fait défiler. Rend le temps (ms) qui reste à garder. `hold()` : une décision vient d'être prise.
+ *
+ * `cards` : [[id, y]], la place dans la page ; `scrolls` : [[position, position la plus basse]] de chaque zone qui
+ * défile autour d'elles. Un défilement ramené par une page devenue plus courte n'est pas un geste de la personne.
+ */
 export function createGuard(now = () => Date.now()) {
-  let known = new Map(); // id -> { place, until }
+  let last = null;
+  let until = 0;
+  const hold = () => { until = now() + GUARD_MS; };
+  const moved = (a, b) => {
+    if (a.scrolls.length !== b.scrolls.length) return true;
+    const by = (s) => s.scrolls.reduce((sum, [top]) => sum + top, 0);
+    const pulledBack = b.scrolls.some(([top, max], i) => top < a.scrolls[i][0] && max < a.scrolls[i][1] && top >= max - 2);
+    return b.cards.some(([, y], i) => {
+      const before = a.cards[i][1];
+      const onScreen = Math.abs((y - by(b)) - (before - by(a))) >= 2;
+      return onScreen && (pulledBack || Math.abs(y - before) >= 2);
+    });
+  };
   return {
-    place(cards) {
-      const t = now();
-      known = new Map(cards.map(([id, place]) => {
-        const old = known.get(id);
-        return [id, old && old.place === place ? old : { place, until: t + GUARD_MS }];
-      }));
-      return Math.max(0, ...[...known.values()].map((k) => k.until - t));
+    hold,
+    place(next) {
+      if (!last || last.key !== next.key || moved(last, next)) hold();
+      last = next;
+      return Math.max(0, until - now());
     },
-    /** Une carte inconnue est gardée aussi : elle n'a pas encore été posée. */
-    held: (id) => !(known.get(id)?.until <= now()),
+    /** Rien n'a encore été posé : gardé aussi. */
+    held: () => !last || until > now(),
   };
 }
 
