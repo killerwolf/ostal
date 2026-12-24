@@ -466,6 +466,7 @@ impl Hub {
                     LinkError::Refused
                 }
                 BoxError::Busy => LinkError::Busy,
+                BoxError::NoSession => LinkError::NoSession,
                 BoxError::Unreachable => LinkError::Unreachable,
             })?;
         let mut update = Update {

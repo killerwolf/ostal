@@ -20,7 +20,7 @@ toucher au cœur. **Sans extension de box activée**, aucun relevé ne part, la 
 raccourcis « Je pars » et « Je rentre », et `serveur.log` le dit (« aucune extension de box activée »).
 La Bbox reste sur le réseau de la maison : rien ne sort vers Internet. Changer l'adresse de la box
 **efface le mot de passe gardé** (il faut le redonner) : il ne part jamais vers une autre adresse.
-Après un refus du mot de passe, les essais depuis Ostal Server sont limités (un par minute, cinq par
+Après un refus du mot de passe (ou une box qui n'ouvre pas de session), les essais depuis Ostal Server sont limités (un par minute, cinq par
 heure) et chaque refus est écrit au journal d'audit, sans valeur.
 
 **Reprise des anciens réglages** (première version avec les extensions) : l'adresse et le mot de
@@ -61,8 +61,10 @@ n'est modifié, la box reste lue comme avant et le journal dit pourquoi.
 - **Box injoignable, mot de passe refusé, ou liste sans aucun appareil actif : rien n'est conclu**, le
   mode est figé (jamais lu comme « personne à la maison »), et les absences en cours de comptage
   repartent de zéro. Un mot de passe refusé (401 ou 403) n'est plus rejoué (la box pourrait bloquer
-  l'accès) avant qu'on en donne un autre. Quand la box limite les essais (429) ou n'ouvre pas de session
-  sans dire pourquoi, Ostal n'appelle plus pendant 40 minutes, puis réessaie seul.
+  l'accès) avant qu'on en donne un autre. Quand la box limite les essais (429), Ostal n'appelle plus
+  pendant 40 minutes, puis réessaie seul. Quand elle n'ouvre pas de session sans dire pourquoi (le mot
+  de passe est peut-être faux), il attend de même, mais s'arrête après trois échecs de suite, jusqu'à ce
+  qu'on relie de nouveau la box.
 
 ## Qui a quel téléphone
 

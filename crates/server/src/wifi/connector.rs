@@ -70,9 +70,12 @@ pub enum BoxError {
     Unreachable,
     /// La box a refusé le mot de passe.
     Refused,
-    /// La box limite les essais ou n'ouvre pas de session, sans dire que le mot de passe est faux : le
-    /// connecteur attend de lui-même avant de rappeler la box.
+    /// La box limite les essais, sans dire que le mot de passe est faux : le connecteur attend de
+    /// lui-même avant de rappeler la box.
     Busy,
+    /// La box n'ouvre pas de session et ne dit pas pourquoi (mot de passe faux, peut-être) : le
+    /// connecteur attend de même, et s'arrête après quelques échecs de suite.
+    NoSession,
 }
 
 /// Une box internet reliée à Ostal, pour la présence Wi-Fi. Fournie par une extension.
