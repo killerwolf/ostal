@@ -70,6 +70,12 @@ pub enum Command {
     DetectionDescribed {
         event: Box<crate::wire::DetectionEventView>,
     },
+    /// La fiche (`Node`, `NodeRemoved`) ou l'état (`Status`) d'un appareil d'**extension** (volet
+    /// Somfy) : le backend ne le connaît pas, le moteur d'automatisations en a besoin pour son nom et
+    /// pour « injoignable ».
+    ExtensionDevice(Box<Event>),
+    /// Quelqu'un vient de commander ce volet d'extension : l'ordre raté d'une règle n'est plus à refaire.
+    ExtensionOrder(u64),
     /// Nom et icône choisis par l'utilisateur ; `None` = revenir à l'automatique.
     Customize {
         node_id: u64,
@@ -276,6 +282,9 @@ pub enum Event {
     HomeModeRequested {
         mode: HomeMode,
         rule: String,
+        /// Le numéro de l'attente de la règle, pour lui dire si le mode est vraiment enregistré
+        /// (comme `CoverRequested`) ; 0 : personne n'attend.
+        request: u64,
     },
     PairingProgress(String),
     PairingDone {

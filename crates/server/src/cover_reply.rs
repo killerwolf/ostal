@@ -8,6 +8,9 @@
 //! la pompe la reprend ([`take`]) et la donne avec l'ordre, et le fil de l'extension y répond.
 //! Pour une personne, l'attente voyage dans `Command::SetOnOff` ou `Command::SetCover` (`request`) :
 //! la tâche Matter y répond quand l'appareil a obéi, refusé ou n'a rien dit.
+//! « Changer le mode » (`Event::HomeModeRequested`) emploie la même attente : le hub y répond une fois
+//! le mode enregistré, ou dit pourquoi il ne l'est pas.
+//!
 //! Une attente abandonnée (ordre remplacé par un plus récent, file vidée, extension éteinte) se
 //! lit côté règle comme une erreur de réception.
 //!
@@ -19,6 +22,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 use tokio::sync::oneshot;
+
+use crate::automation::Undelivered;
 
 /// Pourquoi l'ordre n'est pas parti.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,15 +123,22 @@ pub fn of_device(result: &anyhow::Result<()>) -> End {
     let why = protocol::status::unreachable_reason(&format!("{e:#}")).to_string();
     match e.downcast_ref::<NotDone>() {
         Some(NotDone::Refused(_)) => End::NotDone("l'appareil a refusé l'ordre".into()),
-        Some(NotDone::NotSent(_)) => End::NotDone(why),
-        None => End::Unknown(why),
+        _ if surely_not_done(e) => End::NotDone(why),
+        _ => End::Unknown(why),
     }
+}
+
+/// Est-on sûr que l'ordre n'a pas été exécuté ? Deux erreurs le disent : [`NotDone`], et
+/// [`Undelivered::NotConnected`], que les règles emploient pour réessayer.
+fn surely_not_done(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<NotDone>().is_some()
+        || error.downcast_ref::<Undelivered>() == Some(&Undelivered::NotConnected)
 }
 
 /// La phrase du journal technique pour une commande qui n'a pas abouti : elle dit la même chose que
 /// l'app (« échec » ou « non confirmé »).
 pub fn failure_word(error: &anyhow::Error) -> &'static str {
-    if error.downcast_ref::<NotDone>().is_some() {
+    if surely_not_done(error) {
         "échec"
     } else {
         "non confirmé"
@@ -179,6 +191,18 @@ mod tests {
         assert_eq!(
             of_device(&not_sent.context("Lampe")),
             End::NotDone("ne répond pas".into())
+        );
+        let offline = anyhow::Error::from(Undelivered::NotConnected).context("Lampe");
+        assert_eq!(failure_word(&offline), "échec");
+        assert_eq!(
+            of_device(&Err(offline)),
+            End::NotDone("ne répond pas".into())
+        );
+        let silent = Undelivered::NoAnswer("pas de réponse à la commande".into()).into();
+        assert_eq!(failure_word(&silent), "non confirmé");
+        assert_eq!(
+            of_device(&Err(silent)),
+            End::Unknown("ne répond pas".into())
         );
         for raw in ["pas de réponse à la commande", "réponse de commande vide"] {
             let error = anyhow::anyhow!("{raw}");

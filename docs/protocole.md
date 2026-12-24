@@ -111,7 +111,7 @@ première connexion (`protocol::discovery`, `ostal_server::announce`, `ostal_cli
 | `GET /api/devices/{id}/history.csv` | CSV température et humidité (même fenêtre, 7 jours par défaut) |
 | `DELETE /api/devices/{id}/history` | effacer l'historique (202) |
 | `GET`, `PUT /api/plan` | lire, remplacer le plan de la maison (au moins un étage : sinon `plan_without_floor`, 400) |
-| `GET`, `PUT /api/rules` | lire, remplacer les règles |
+| `GET`, `PUT /api/rules` | lire, remplacer les règles. Une règle activée qui ne partirait jamais (aucun jour, plage horaire vide) est refusée (400), sauf si elle était déjà enregistrée ainsi. Pour le plan comme pour les règles, si l'écriture échoue (500), rien n'est changé ni diffusé |
 | `PUT /api/mode` | `{"mode": "present" \| "absent" \| "nuit" \| "vacances", "source": {"kind": "web"}}` (`source` facultatif) : change le mode de la maison (200 `{mode, changed}`). Accepte un jeton de session **ou** le jeton de mode (voir « Le mode de la maison ») |
 | `POST /api/rules/{id}/test` | exécuter une règle maintenant (202 ; résultat en `rule_run`) |
 | `GET /api/rule-runs` | journal des 200 dernières exécutions de règles |
@@ -547,7 +547,7 @@ clés privées du contrôleur et les mots de passe des caméras en clair** : le 
 
 `POST /api/import` valide **à fond** la sauvegarde : identité du contrôleur (clés et certificats
 lisibles), `maison.json` et `regles.json` (désérialisés, puis mêmes bornes que `PUT /api/plan` et
-`PUT /api/rules`), `cameras.json` (voir « Caméras »). Une sauvegarde invalide est refusée (`invalid_import`, 400) sans rien écrire. Une vraie
+`PUT /api/rules`, sauf les règles qui ne partiraient jamais, acceptées telles quelles), `cameras.json` (voir « Caméras »). Une sauvegarde invalide est refusée (`invalid_import`, 400) sans rien écrire. Une vraie
 sauvegarde dont le plan n'a aucun étage (`floors: []`) n'est pas refusée : son plan est remplacé
 par le plan par défaut, avant d'être déposée (le même remplacement a lieu au chargement d'un
 `maison.json` sans étage).

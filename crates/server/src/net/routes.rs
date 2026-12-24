@@ -1821,6 +1821,15 @@ mod tests {
         );
         assert_eq!(told["detail"], "l'appareil a refusé l'ordre");
 
+        let offline = Err(crate::automation::Undelivered::NotConnected.into());
+        let (_, end, told) = followed("offline", device_says(offline)).await;
+        let told = told.unwrap();
+        assert_eq!(end, Outcome::Error);
+        assert_eq!(
+            (&told["ok"], &told["unknown"]),
+            (&false.into(), &serde_json::Value::Null)
+        );
+
         let silent = Err(anyhow::anyhow!("pas de réponse à la commande"));
         let (_, end, told) = followed("silent", device_says(silent)).await;
         let told = told.unwrap();

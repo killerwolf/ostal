@@ -22,7 +22,9 @@ use rand::Rng;
 use tokio::sync::{mpsc, Notify};
 use tokio::task::JoinHandle;
 
-use crate::automation::{self, Actuator, BoxFuture, CoverCommand, OnOffCommand};
+use crate::automation::{
+    self, Actuator, BoxFuture, CoverCommand, OnOffCommand, Orders, Undelivered,
+};
 use crate::cover_reply::NotDone;
 use crate::events::{BridgeLink, Capabilities, Command, Event, EventSink, NodeInfo};
 use crate::history_store::{self, HistorySink, HistoryStore};
@@ -632,10 +634,18 @@ async fn run(
     if let Some(e) = rules_error {
         events.send(Event::Info(e));
     }
-    let actuator: Arc<dyn Actuator> = Arc::new(MatterActuator(ctx.clone()));
+    let actuator: Arc<dyn Actuator> = Arc::new(MatterActuator(ctx.clone(), Orders::default()));
     // Le mode enregistré (lu comme le hub le lit), retenu par le moteur sans rien déclencher.
     let mode = crate::home_mode::load(&persistence::data_dir());
-    automation::spawn(rules.rules, mode, tap_rx, engine_rx, ui, actuator.clone());
+    let engine = automation::spawn(
+        rules.rules,
+        mode,
+        tap_rx,
+        engine_rx,
+        ui,
+        actuator.clone(),
+        Some(persistence::data_dir().join(automation::STATE_FILE)),
+    );
 
     let mut handles: HashMap<u64, NodeHandle> = HashMap::new();
     for n in &nodes {
@@ -688,6 +698,12 @@ async fn run(
                     Command::DetectionDescribed { event } => {
                         let _ = engine_tx.send(automation::EngineCommand::Described(event));
                     }
+                    Command::ExtensionOrder(node_id) => {
+                        actuator.orders().next(node_id);
+                    }
+                    Command::ExtensionDevice(event) => {
+                        let _ = engine_tx.send(automation::EngineCommand::Device(event));
+                    }
                     Command::Customize { node_id, name, icon } => {
                         let name = name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
                         if let Some(info) = ctx.customize(node_id, name, icon) {
@@ -695,6 +711,7 @@ async fn run(
                         }
                     }
                     Command::SetCover { node_id, command, request } => {
+                        actuator.orders().next(node_id);
                         let ctx = ctx.clone();
                         let actuator = actuator.clone();
                         tokio::spawn(async move {
@@ -712,6 +729,7 @@ async fn run(
                         });
                     }
                     Command::SetOnOff { node_id, command, request } => {
+                        actuator.orders().next(node_id);
                         let ctx = ctx.clone();
                         let actuator = actuator.clone();
                         tokio::spawn(async move {
@@ -767,6 +785,9 @@ async fn run(
             },
         }
     }
+    // Le moteur des règles écrit son état avant que le runtime ne disparaisse.
+    drop(engine_tx);
+    let _ = tokio::time::timeout(Duration::from_secs(2), engine).await;
     Ok(())
 }
 
@@ -879,7 +900,13 @@ async fn pair(
 
 /// Commandes Matter des automatisations et de la fiche, envoyées sur la session
 /// ouverte du nœud (ou du pont) qui porte l'appareil.
-struct MatterActuator(Arc<Ctx>);
+struct MatterActuator(Arc<Ctx>, Orders);
+
+/// La session de l'appareil, ou « rien n'est parti » : une règle réessaie alors plus tard, une
+/// personne lit « non exécuté » ([`crate::cover_reply::of_device`]).
+fn connected<T>(connection: Option<T>) -> Result<T> {
+    connection.ok_or_else(|| Undelivered::NotConnected.into())
+}
 
 impl MatterActuator {
     /// Envoie une commande sur la session du nœud `parent` (l'appareil lui-même ou son pont).
@@ -891,21 +918,23 @@ impl MatterActuator {
         command: u32,
         payload: &[u8],
     ) -> Result<()> {
-        let conn = self
-            .0
-            .connection(parent)
-            .ok_or(NotDone::NotSent("appareil non connecté pour l'instant"))?;
+        let conn = connected(self.0.connection(parent))?;
         let msg = tokio::time::timeout(
             COMMAND_TIMEOUT,
             conn.invoke_request(endpoint, cluster, command, payload),
         )
         .await
-        .map_err(|_| anyhow::anyhow!("pas de réponse à la commande"))??;
+        .map_err(|_| Undelivered::NoAnswer("pas de réponse à la commande".into()))?
+        .map_err(|e| Undelivered::NoAnswer(format!("{e:#}")))?;
         invoke_status(&msg.payload)
     }
 }
 
 impl Actuator for MatterActuator {
+    fn orders(&self) -> &Orders {
+        &self.1
+    }
+
     fn set_on_off(&self, node_id: u64, command: OnOffCommand) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
             let device = self
@@ -1000,6 +1029,16 @@ mod tests {
         let secs: Vec<u64> = (0..7).map(|n| network_backoff(n).as_secs()).collect();
         assert_eq!(secs, vec![2, 4, 8, 16, 30, 30, 30]);
         assert_eq!(network_backoff(u32::MAX).as_secs(), 30);
+    }
+
+    /// Un appareil non connecté : la règle réessaiera, et la personne lit « non exécuté ».
+    #[test]
+    fn a_device_not_connected_is_retried_by_a_rule_and_not_done_for_a_person() {
+        use crate::cover_reply::{failure_word, of_device, End};
+        let error = connected::<()>(None).unwrap_err();
+        assert_eq!(error.downcast_ref(), Some(&Undelivered::NotConnected));
+        assert_eq!(failure_word(&error), "échec");
+        assert_eq!(of_device(&Err(error)), End::NotDone("ne répond pas".into()));
     }
 
     fn transient() -> anyhow::Error {

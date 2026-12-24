@@ -92,6 +92,8 @@ ring = "0.17"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo"] }
 
 [dev-dependencies]
+# Temps simulé des tests (aucune crate de plus).
+tokio = { version = "1", features = ["test-util"] }
 tokio-tungstenite = "0.29"
 # Fausse caméra RTSP des tests : en-tête d'authentification Basic (base64 est aussi une
 # dépendance : voir plus haut).

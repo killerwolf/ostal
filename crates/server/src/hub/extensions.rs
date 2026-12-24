@@ -210,6 +210,7 @@ mod tests {
     use super::super::tests::{hub_with, temp};
     use super::*;
     use crate::audit::Filter;
+    use crate::events::{Command, Event};
 
     fn audit_details(hub: &Hub) -> Vec<String> {
         hub.audit()
@@ -421,10 +422,60 @@ mod tests {
         assert!(!state.exists());
     }
 
+    /// Un ordre donné à la main à un volet Somfy annule le second essai d'une règle ; l'ordre d'une
+    /// règle, premier ou second essai, n'annule rien et n'écrit à personne.
+    #[test]
+    fn an_order_by_hand_to_a_somfy_shutter_is_told_to_the_rules() {
+        use protocol::automation::CoverCommand;
+        let dir = temp("ext-somfy-main");
+        let (hub, mut commands) = hub_with(&dir, 16);
+        let who = Who::server_app();
+        hub.extension_update(
+            somfy::ID,
+            Update {
+                enabled: Some(true),
+                ..Update::default()
+            },
+            &who,
+        )
+        .unwrap();
+        hub.somfy_set_account("sam@example.org", Some("secret-1"), None, &who)
+            .unwrap();
+        let id = hub.extensions().somfy().exposed()[0].id;
+        let mut by_hand = || {
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .filter(|c| matches!(c, Command::ExtensionOrder(n) if *n == id))
+                .count()
+        };
+        assert_eq!(by_hand(), 0);
+        let sent = hub
+            .track(|request| hub.set_cover_for(id, CoverCommand::Open, request, None))
+            .unwrap();
+        assert_eq!(by_hand(), 1, "la règle sait qu'un ordre plus récent existe");
+        assert_eq!(
+            sent.outcome.blocking_recv(),
+            Ok(crate::cover_reply::End::Done)
+        );
+
+        let mut rx = hub.subscribe().rx;
+        for _ in 0..2 {
+            let (request, answer) = crate::cover_reply::register();
+            let reply = crate::cover_reply::take(request);
+            hub.set_cover_for_rule(id, CoverCommand::Close, reply)
+                .unwrap();
+            assert_eq!(answer.blocking_recv(), Ok(Ok(())));
+        }
+        assert_eq!(by_hand(), 0, "une règle ne s'annule pas elle-même");
+        while let Ok(json) = rx.try_recv() {
+            assert!(!json.contains("command_result"), "{json}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn unlinking_somfy_forgets_the_account_but_keeps_the_shutter_ids() {
         let dir = temp("ext-somfy-unlink");
-        let (hub, _rx) = hub_with(&dir, 16);
+        let (hub, mut commands) = hub_with(&dir, 16);
         let who = Who::server_app();
         hub.extension_update(
             somfy::ID,
@@ -445,11 +496,41 @@ mod tests {
             .map(|e| e.id)
             .collect();
         assert_eq!(ids.len(), 2);
+        // Le moteur des règles les connaît aussi, avec leur état (#46).
+        let mut heard = |wanted: fn(&Command) -> Option<u64>| -> Vec<u64> {
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .filter_map(|c| wanted(&c))
+                .collect()
+        };
+        let known = heard(|c| match c {
+            Command::ExtensionDevice(e) => match **e {
+                Event::Status { node_id, .. } => Some(node_id),
+                _ => None,
+            },
+            _ => None,
+        });
+        assert!(ids.iter().all(|id| known.contains(id)), "{known:?}");
+        // Un ordre donné à la main annule le second essai d'une règle.
+        hub.set_cover(ids[0], protocol::automation::CoverCommand::Open)
+            .unwrap();
+        let ordered = heard(|c| match c {
+            Command::ExtensionOrder(id) => Some(*id),
+            _ => None,
+        });
+        assert_eq!(ordered, ids[..1]);
         // « Actualiser » trop tôt après la première lecture : refusé, sans appel.
         assert_eq!(hub.somfy_refresh(), Err(RefreshError::TooSoon));
 
         hub.somfy_unlink(&who).unwrap();
         assert!(!hub.extensions().is_enabled(somfy::ID));
+        let gone = heard(|c| match c {
+            Command::ExtensionDevice(e) => match **e {
+                Event::NodeRemoved(id) => Some(id),
+                _ => None,
+            },
+            _ => None,
+        });
+        assert_eq!(gone, ids);
         assert!(hub
             .extensions()
             .secret(somfy::ID, somfy::PASSWORD)

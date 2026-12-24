@@ -8,8 +8,8 @@
 //! Chaque modification prend `write_lock` **une seule fois**, change la mémoire, enregistre
 //! `cameras.json`, diffuse, et si le plan est concerné l'enregistre et le diffuse dans la même
 //! prise (`Hub::delete_camera`). Ne jamais appeler d'ici une méthode qui reprend `write_lock`
-//! (`set_plan`, `replace_document`, `update_document`) : `std::sync::Mutex` n'est pas réentrant, ce
-//! serait un blocage. `persist_and_publish` convient : il suppose `write_lock` déjà pris (et rend le garde de l'état).
+//! (`set_plan`, `set_rules`, `update_plan`) : `std::sync::Mutex` n'est pas réentrant, ce
+//! serait un blocage. `persist_and_publish_plan` convient : il suppose `write_lock` déjà pris.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -27,7 +27,7 @@ use crate::cameras::{
 };
 use crate::persistence;
 
-use super::{Document, Hub, HubState};
+use super::{Hub, HubState};
 
 impl Hub {
     /// Les caméras vues par les clients : sans adresse ni mot de passe.
@@ -102,7 +102,7 @@ impl Hub {
         // --- Emplacement du plan (#6) ---
         if st.plan.remove_camera(id) {
             // Diffusé même si l'écriture échoue : la mémoire fait foi, comme pour tout le plan.
-            let _ = self.persist_and_publish(st, Document::Plan);
+            self.persist_and_publish_plan(st);
         } else {
             drop(st);
         }

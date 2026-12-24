@@ -94,12 +94,35 @@ abandonne ce brouillon. Une règle **désactivée** peut garder une adresse inco
 ce que fait l'import d'une sauvegarde de la v0.2.1 pour ses brouillons (voir
 [migration.md](migration.md)).
 
+Une règle **activée** qui ne partirait jamais n'est pas enregistrée non plus : une heure **sans aucun
+jour coché**, ou une plage horaire **qui commence et finit à la même heure**. Le message nomme la règle.
+Une règle déjà enregistrée ainsi par une ancienne version ne bloque rien : ni le démarrage, ni l'import
+d'une sauvegarde, ni l'enregistrement des autres règles.
+
+Si le Mac ne peut pas écrire les règles (disque plein), rien ne change : les anciennes règles restent en
+service, chez tout le monde, et l'app dit que l'enregistrement a échoué. Il en va de même pour le plan.
+
 ## Quand une règle se déclenche
 
 - **Anti-rafale** : « pas plus d'une exécution toutes les N minutes » (1 min par défaut).
 - **Seuils** : une règle ne se déclenche qu'une fois tant que le seuil reste franchi ; elle
-  se réarme quand la mesure repasse de l'autre côté. Un seuil déjà franchi au démarrage se
-  déclenche à la première mesure reçue.
+  se réarme quand la mesure repasse de l'autre côté. Un redémarrage ne la fait pas repartir si elle
+  l'a déjà fait ; si le seuil a été franchi pendant l'arrêt, elle part à la première mesure reçue.
+  « Pendant N minutes » ne compte que le temps où l'appareil répond : injoignable, le décompte est
+  suspendu, puis reprend à son retour (une minute d'écoute au moins). Un redémarrage remet ce décompte
+  à zéro.
+- **Appareil injoignable** : le décompte continue pendant un redémarrage, et la règle ne prévient
+  qu'une fois par absence. Après un redémarrage, l'appareil doit rester injoignable encore 5 minutes
+  (moins si la règle demande moins) avant qu'elle parte : le réseau du Mac met parfois un moment à
+  revenir. Les volets Somfy comptent aussi (compte refusé).
+- **À heure fixe** : une fois par jour, même si le serveur redémarre. Un horaire manqué de **10 minutes
+  au plus** (redémarrage, Mac en veille) est rattrapé, et le journal le dit ; au-delà, la règle ne part
+  pas et une notification « Règle non exécutée » le signale (sauf si le mode de la maison ne convient
+  pas). Plusieurs règles manquées ou inachevées après un même arrêt donnent **une seule** notification
+  (4 noms, puis « et N autres ») ; le journal garde une ligne par règle. Les conditions sont regardées une seule fois, à ce moment-là. Une règle créée, déplacée ou
+  réactivée après son heure attend le lendemain. **Changement d'heure** : une heure qui n'existe pas
+  (2 h 30 en mars) devient une heure plus tard (3 h 30) ; une heure qui existe deux fois (2 h 30 en
+  octobre) ne compte que la première fois.
 - **Mode** : une règle « Quand le mode devient X » ne se lance que sur un **changement** : redemander
   le mode actuel, ou le mode lu au démarrage du serveur, ne déclenche rien. Dans « Seulement si », au
   moins un mode doit être coché (le serveur refuse une condition sans mode).
@@ -111,11 +134,26 @@ ce que fait l'import d'une sauvegarde de la v0.2.1 pour ses brouillons (voir
   (voir [Notifications](notifications.md#ce-que-lon-reçoit)) ; les autres actions ne changent pas.
 - **Changements uniquement** : au démarrage ou à la reconnexion, la première valeur connue
   d'un appareil ne déclenche rien, pas plus que les mesures relues de l'historique.
-- **Commandes** : une prise, une lampe ou un volet ne peut être commandé que si l'appareil
-  (ou son pont) est connecté à ce moment-là ; sinon l'action échoue et le journal l'indique.
+- **Commandes** : si une prise, une lampe ou un volet Matter n'est pas connecté ou ne répond pas,
+  l'ordre est réessayé **une fois**, dès que l'appareil est revenu, dans les 3 minutes. Les autres
+  actions n'attendent pas ; l'étape suivante (après « Attendre ») et la fin de la règle, si. En cas
+  d'échec, le journal le dit et une notification « Appareil non commandé » (ou « Volet non commandé »)
+  part. Jamais de second essai pour un ordre refusé par l'appareil, pour « Arrêter » un volet, ni pour
+  « Inverser » quand l'ordre est **peut-être** passé : inverser deux fois ne ferait rien. « Tester »
+  répond tout de suite, sans second essai.
+- **Le second essai ne défait rien.** Il est abandonné si la règle n'est plus voulue, si un ordre **plus
+  récent** a été donné à l'appareil (dans l'app ou par une autre règle : le dernier ordre demandé gagne),
+  ou, pour « Quand le mode devient X », si la maison n'est plus en X. À son retour, l'appareil dit
+  d'abord son état (30 secondes au plus) : le même qu'avant la panne, l'ordre part ; déjà celui voulu, il
+  n'y a rien à faire ; un autre, quelqu'un y a touché (au mur, par exemple) et l'ordre est abandonné. Une
+  prise ou une lampe qui ne dit rien est commandée. Un **volet**, lui, n'est renvoyé que si sa position
+  est connue et n'a pas bougé : dans le doute, il reste où il est et une notification le signale.
+- **Changer le mode** : la règle ne se dit réussie que si le mode est vraiment enregistré. Sinon le
+  journal en donne la cause et une notification « Mode non changé » part.
 - **Volets Somfy (extension)** : la règle attend la réponse de Somfy (une minute au plus) avant de
   se dire réussie. Si Somfy ne répond pas, l'ordre est réessayé **une fois**, environ une minute plus
-  tard, et seulement si la règle est toujours voulue (comme après « Attendre ») ; en cas d'échec, le
+  tard, et seulement si la règle est toujours voulue et si aucun ordre plus récent n'a été donné à ce
+  volet (Ostal ne voit pas la télécommande Somfy) ; en cas d'échec, le
   journal de la règle le dit et une notification « Volet non commandé » part. Un mot de passe refusé
   n'est jamais réessayé. Un ordre plus récent pour le même volet remplace celui qui attend : la règle
   dont l'ordre est remplacé le dit (« abandonné »).
@@ -124,6 +162,19 @@ ce que fait l'import d'une sauvegarde de la v0.2.1 pour ses brouillons (voir
   pendant 30 s, puis une minute au plus si la panne dure. Un volet que Somfy refuse attend 30 s, sans
   bloquer les autres. « Trop de demandes » garde une longue attente (1, 2, 4… 15 minutes), pour tout le
   compte.
+- **Une seule exécution à la fois par règle** : si elle se déclenche de nouveau pendant « Attendre »,
+  elle repart du début et l'attente aussi. « Mouvement : allumer, attendre 5 min, éteindre » éteint donc
+  5 minutes après le **dernier** passage. Les actions d'avant l'attente sont refaites (allumer une lampe
+  allumée ne change rien), sauf « Inverser », déjà fait. Si l'anti-rafale ou une condition retient ce
+  nouveau déclenchement (souvent parce que la règle a elle-même allumé la lampe), rien n'est refait,
+  seule l'attente repart ; cela vaut pour les portes, prises, détections, modes et horaires, pas pour
+  les seuils ni « injoignable ». Pendant qu'une action se fait, les déclenchements attendent leur tour :
+  tous (5 au plus) pour une règle sans « Attendre », seulement le dernier pour une règle avec.
+- **Redémarrage pendant « Attendre »** : la suite est gardée sur le disque et reprend. Une échéance
+  passée depuis **15 minutes au plus** est faite tout de suite ; plus vieille, elle ne l'est pas (la
+  maison a pu changer) et une notification « Règle non terminée » dit ce qui reste à vérifier. De même
+  si le serveur s'arrête au milieu des actions : rien n'est refait, pour ne pas agir deux fois. La même
+  limite vaut après une longue veille du Mac.
 - **Après « Attendre »** : la règle est relue. Si elle a été désactivée, supprimée ou modifiée pendant
   l'attente, ou si la maison n'est plus dans un des modes de sa condition « mode », la suite n'est pas
   faite et le journal de la règle dit « arrêtée » et pourquoi. Les autres conditions ne sont pas revues :
@@ -135,13 +186,22 @@ ce que fait l'import d'une sauvegarde de la v0.2.1 pour ses brouillons (voir
 ## Limites
 
 - Les règles sont exécutées par **le serveur**, en continu, même quand aucun client n'est ouvert.
-  Elles s'arrêtent si le serveur s'arrête (Mac en veille, service arrêté).
+  Rien ne part pendant que le serveur est arrêté ou que le Mac est en veille ; ce qui est repris
+  ensuite est décrit ci-dessus.
 - Les notifications partent vers les clients connectés au serveur et s'affichent dans leur
   interface, **et** vers les iPhone et iPad abonnés en web push, même app fermée (catégorie
   « Règles », voir [Notifications](notifications.md)). Un client de bureau fermé ne reçoit rien.
+- Le temps de veille du Mac compte dans « pendant N minutes » et « injoignable N minutes » : au réveil,
+  une telle règle peut partir un peu trop tôt.
+- Des passages qui se suivent sans arrêt prolongent « Attendre » sans limite.
+- Une règle modifiée pendant son attente est abandonnée : seul le journal le dit.
 - Pas encore de déclencheur « appui sur un bouton » (BILRESA…).
 
 ## Sauvegarde
 
-Les règles sont dans `regles.json` (voir [Données](donnees.md)). Le mode démo utilise
+Les règles sont dans `regles.json` (voir [Données](donnees.md)). Ce que le serveur retient de leur
+exécution (dernière fois, « déjà signalé », suites en attente) est dans `regles-etat.json`, qui n'est
+**pas** dans la sauvegarde. Sans ce fichier (première fois avec cette version, import), les règles
+repartent sans mémoire et sans rafale : aucun horaire passé n'est rattrapé, et un seuil déjà franchi est
+tenu pour signalé. Le mode démo utilise
 `regles-demo.json`, avec trois règles d'exemple.
