@@ -2,10 +2,12 @@
 //! Le pendant côté réseau, contre le vrai serveur, est dans `tests/connection.rs`.
 
 use super::*;
+use ostal_client::net::Response;
 use ostal_client::net::Store;
 use protocol::events::{BridgeLink, Capabilities, CoverMotion};
 use protocol::wire::{
-    DeviceView, ErrorCode, HistoryPoint, LatestReading, Metric, RuleRunView, WireBridge, WireNode,
+    CameraView, DeviceView, ErrorCode, HistoryPoint, LatestReading, Metric, RuleRunView,
+    WireBridge, WireNode,
 };
 
 fn node(node_id: u64, name: &str, caps: Capabilities) -> WireNode {
@@ -2793,4 +2795,528 @@ fn the_faces_screens_draw_and_name_the_events() {
     // Déconnexion : tout est oublié.
     view.clear();
     assert!(!view.open && view.names().is_empty() && !view.contact_form_open());
+}
+
+// ---------------------------------------------------------------------------
+// Fenêtres au clavier, « Voir l'appareil », vignettes de caméra
+// ---------------------------------------------------------------------------
+
+use super::headless::{click_at, key, Screen};
+
+fn pairs(f: &Fixture) -> usize {
+    f.app
+        .pending
+        .values()
+        .filter(|p| matches!(p, Pending::Pair))
+        .count()
+}
+
+fn add_frame(f: &mut Fixture, view: &mut Screen, events: Vec<egui::Event>) {
+    view.frame(events, |ui| f.app.add_window(&ui.ctx().clone()));
+}
+
+#[test]
+fn escape_closes_the_add_window_and_enter_pairs_exactly_once() {
+    let mut f = Fixture::new();
+    f.connect(snapshot(1, vec![]));
+    let mut view = Screen::new();
+    f.app.add_open = true;
+    add_frame(&mut f, &mut view, vec![]);
+    add_frame(&mut f, &mut view, vec![key(egui::Key::Escape)]);
+    assert!(!f.app.add_open, "Échap ferme");
+
+    // Entrée depuis le champ : un seul appairage.
+    f.app.add_open = true;
+    add_frame(&mut f, &mut view, vec![]);
+    let field = view.fields()[0];
+    let focus = view.action(egui::accesskit::Action::Focus, field);
+    add_frame(&mut f, &mut view, vec![focus]);
+    add_frame(
+        &mut f,
+        &mut view,
+        vec![egui::Event::Text("12345678901".into())],
+    );
+    add_frame(&mut f, &mut view, vec![key(egui::Key::Enter)]);
+    assert_eq!(pairs(&f), 1);
+    add_frame(&mut f, &mut view, vec![key(egui::Key::Enter)]);
+    assert_eq!(pairs(&f), 1, "pas de second pendant le premier");
+
+    // Entrée sans rien de sélectionné : l'action principale de la fenêtre.
+    let mut f = Fixture::new();
+    f.connect(snapshot(1, vec![]));
+    let mut view = Screen::new();
+    f.app.add_open = true;
+    f.app.code = "12345678901".into();
+    add_frame(&mut f, &mut view, vec![]);
+    add_frame(&mut f, &mut view, vec![key(egui::Key::Enter)]);
+    assert_eq!(pairs(&f), 1);
+}
+
+#[test]
+fn enter_never_validates_a_destructive_dialog_even_on_the_focused_button() {
+    for (identity_warning, enter) in [None, Some("AUTRE identité".to_string())]
+        .into_iter()
+        .flat_map(|w| enters().map(|enter| (w.clone(), enter)))
+    {
+        let label = if identity_warning.is_some() {
+            "Oui, remplacer l'identité et importer"
+        } else {
+            "Importer"
+        };
+        let mut f = Fixture::new();
+        f.connect(snapshot(1, vec![]));
+        f.app.data_dialog = Some(DataDialog::ConfirmImport {
+            path: PathBuf::from("essai.ostal"),
+            summary: "1 appareil".into(),
+            bytes: Arc::new(vec![1, 2, 3]),
+            server: f.app.server.clone(),
+            replace_armed: identity_warning.is_some(),
+            identity_warning,
+        });
+        let mut view = Screen::new();
+        let frame = |f: &mut Fixture, view: &mut Screen, events| {
+            view.frame(events, |ui| f.app.data_dialog_window(&ui.ctx().clone()));
+        };
+        frame(&mut f, &mut view, vec![]);
+        frame(&mut f, &mut view, vec![]);
+        assert!(view.has(label), "{label}");
+        let focus = view.focus_on(label);
+        frame(&mut f, &mut view, vec![focus]);
+        assert_eq!(view.focused(), label);
+        frame(&mut f, &mut view, vec![enter]);
+        assert!(
+            pending_of(&f, |p| matches!(p, Pending::ImportApply)).is_none(),
+            "rien n'est envoyé"
+        );
+        assert!(f.app.data_dialog.is_none(), "Entrée vaut « Annuler »");
+    }
+
+    // Fermeture avec un brouillon : « Quitter sans enregistrer » a le focus, Entrée reste.
+    let mut f = Fixture::new();
+    f.connect(snapshot(1, vec![]));
+    f.app.plan.edit_name("Étage A");
+    disconnect(&mut f);
+    assert!(matches!(f.app.on_close_requested(), CloseDecision::Ask(_)));
+    let mut view = Screen::new();
+    let frame = |f: &mut Fixture, view: &mut Screen, events| {
+        view.frame(events, |ui| f.app.close_prompt_window(&ui.ctx().clone()));
+    };
+    frame(&mut f, &mut view, vec![]);
+    frame(&mut f, &mut view, vec![]);
+    let focus = view.focus_on("Quitter sans enregistrer");
+    frame(&mut f, &mut view, vec![focus]);
+    frame(&mut f, &mut view, vec![key(egui::Key::Enter)]);
+    assert!(
+        f.app.close_prompt.is_none(),
+        "la question est refermée : on reste"
+    );
+}
+
+#[test]
+fn escape_closes_a_message_and_tab_stays_inside_the_dialog() {
+    let mut f = Fixture::new();
+    f.connect(snapshot(1, vec![]));
+    f.app.data_dialog = Some(DataDialog::Message {
+        ok: true,
+        text: "Export terminé.".into(),
+    });
+    let mut view = Screen::new();
+    let frame = |f: &mut Fixture, view: &mut Screen, events| {
+        view.frame(events, |ui| {
+            let _ = ui.button("Derrière le voile");
+            f.app.data_dialog_window(&ui.ctx().clone());
+        });
+    };
+    frame(&mut f, &mut view, vec![]);
+    frame(&mut f, &mut view, vec![]);
+    for _ in 0..5 {
+        frame(&mut f, &mut view, vec![key(egui::Key::Tab)]);
+        frame(&mut f, &mut view, vec![]);
+        assert_ne!(view.focused(), "Derrière le voile");
+    }
+    assert_eq!(view.focused(), "OK", "Tab atteint le bouton de la fenêtre");
+    frame(&mut f, &mut view, vec![key(egui::Key::Escape)]);
+    assert!(f.app.data_dialog.is_none());
+}
+
+#[test]
+fn see_the_device_is_greyed_while_the_plan_or_the_room_order_is_being_edited() {
+    let mut f = lamp_and_shutter_fixture();
+    f.live(WireEvent::Status {
+        node_id: 1,
+        status: WireStatus::Unreachable {
+            code: ErrorCode::DeviceUnreachable,
+            detail: None,
+            retry_in_s: 1,
+        },
+    });
+    let mut view = Screen::new();
+    view.frame(vec![], |ui| f.app.status_bar(ui));
+    assert!(view.has("Voir l'appareil") && !view.disabled("Voir l'appareil"));
+    // Plan en mode Modifier, puis un autre onglet : le clic ne mènerait nulle part.
+    f.app.show_plan();
+    f.app.plan.start_editing();
+    f.app.view = View::Cameras;
+    view.frame(vec![], |ui| f.app.status_bar(ui));
+    assert!(view.disabled("Voir l'appareil"));
+    let click = view.click("Voir l'appareil");
+    view.frame(vec![click], |ui| f.app.status_bar(ui));
+    assert_eq!(f.app.view, View::Cameras);
+    assert!(f.app.plan.is_editing(), "le brouillon reste");
+}
+
+#[test]
+fn a_camera_tile_is_named_for_voiceover_and_takes_the_keyboard_focus() {
+    let mut f = Fixture::new();
+    let mut state = snapshot(1, vec![]);
+    state.cameras = vec![CameraView {
+        id: 7,
+        name: "Garage".into(),
+        status: protocol::wire::CameraStatus::Unreachable {
+            problem: protocol::wire::CameraProblem::Unreachable,
+            detail: None,
+            since: None,
+        },
+        has_sub_stream: false,
+        stream: None,
+        emplacement: Default::default(),
+        modes: Default::default(),
+    }];
+    f.connect(state);
+    let mut view = Screen::new();
+    let plan = HomePlan::default();
+    view.frame(vec![], |ui| cameras::show(ui, &f.app.model, &plan));
+    let name = "Caméra Garage, injoignable";
+    assert!(view.has(name));
+    let focus = view.focus_on(name);
+    view.frame(vec![focus], |ui| cameras::show(ui, &f.app.model, &plan));
+    view.frame(vec![], |ui| cameras::show(ui, &f.app.model, &plan));
+    assert_eq!(view.focused(), name);
+}
+
+// ---------------------------------------------------------------------------
+// Demandes d'agents d'IA
+// ---------------------------------------------------------------------------
+
+/// Entrée seule, avec ⌘, avec Ctrl, avec Maj : egui « clique » le bouton dans tous les cas.
+fn enters() -> [egui::Event; 4] {
+    [
+        egui::Modifiers::NONE,
+        egui::Modifiers::COMMAND,
+        egui::Modifiers::CTRL,
+        egui::Modifiers::SHIFT,
+    ]
+    .map(|modifiers| egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: Some(egui::Key::Enter),
+        pressed: true,
+        repeat: false,
+        modifiers,
+    })
+}
+
+const REQUEST: &str = "0123456789abcdef0123456789abcdef";
+
+fn answer(f: &mut Fixture, wanted: impl Fn(&Pending) -> bool, result: Result<Response, NetError>) {
+    let id = pending_of(f, wanted).expect("requête en vol");
+    f.send(Event::Reply { id, result });
+    f.app.pump_network();
+}
+
+fn ok(body: serde_json::Value) -> Result<Response, NetError> {
+    Ok(Response {
+        status: 200,
+        headers: vec![],
+        body: body.to_string().into_bytes(),
+    })
+}
+
+/// Une image, une image, puis le temps que « Autoriser » réponde.
+fn armed_band(f: &mut Fixture, view: &mut Screen) {
+    band(f, view, vec![]);
+    band(f, view, vec![]);
+    view.time += 2.0;
+    band(f, view, vec![]);
+}
+
+/// Une demande en attente, lue comme à la connexion.
+fn with_request() -> Fixture {
+    let mut f = Fixture::new();
+    f.connect(snapshot(1, vec![]));
+    let ctx = egui::Context::default();
+    f.app.maintain_requests(&ctx, Instant::now());
+    let body = serde_json::json!({"requests": [{
+        "id": REQUEST, "agent": "Claude Code", "text": "Mettre la maison en mode Vacances.",
+        "details": ["Le mode Vacances dit que la maison est vide."], "rules": ["Nuit"],
+        "created": 1.0, "expires": now_unix() + 250.0,
+    }]});
+    answer(&mut f, |p| matches!(p, Pending::AgentRequests), ok(body));
+    f
+}
+
+fn band(f: &mut Fixture, view: &mut Screen, events: Vec<egui::Event>) {
+    view.frame(events, |ui| f.app.requests_band(ui));
+}
+
+fn decisions(f: &Fixture) -> usize {
+    f.app
+        .pending
+        .values()
+        .filter(|p| matches!(p, Pending::AgentDecision { .. }))
+        .count()
+}
+
+#[test]
+fn a_request_shows_the_exact_action_and_enter_never_approves_it() {
+    let mut f = with_request();
+    let mut view = Screen::new();
+    armed_band(&mut f, &mut view);
+    for text in [
+        "Demande à valider",
+        "Claude Code demande",
+        "Mettre la maison en mode Vacances.",
+        "• Le mode Vacances dit que la maison est vide.",
+        "Elle ferait partir l'automatisation « Nuit ».",
+    ] {
+        assert!(view.has(text), "{text}");
+    }
+    assert_eq!(view.focused(), "", "aucun focus donné d'office");
+    band(&mut f, &mut view, vec![key(egui::Key::Enter)]);
+    assert_eq!(decisions(&f), 0);
+    // Même avec le focus sur « Autoriser », Entrée ne l'autorise pas.
+    let approve = "Autoriser la demande de Claude Code";
+    let focus = view.focus_on(approve);
+    band(&mut f, &mut view, vec![focus]);
+    band(&mut f, &mut view, vec![]);
+    assert_eq!(view.focused(), approve);
+    for enter in enters() {
+        let again = view.focus_on(approve);
+        band(&mut f, &mut view, vec![again]);
+        band(&mut f, &mut view, vec![]);
+        band(&mut f, &mut view, vec![enter]);
+        assert_eq!(decisions(&f), 0);
+    }
+    // Ni quand Tab amène le focus et qu'Entrée suit dans la même image.
+    for tabs in 1..=4 {
+        let mut f = with_request();
+        let mut view = Screen::new();
+        armed_band(&mut f, &mut view);
+        let mut events = vec![key(egui::Key::Tab); tabs];
+        events.push(key(egui::Key::Enter));
+        band(&mut f, &mut view, events);
+        band(&mut f, &mut view, vec![]);
+        assert_eq!(decisions(&f), 0, "{tabs} tabulations");
+    }
+    // Un clic (ou VoiceOver) l'autorise, une seule fois.
+    let click = view.click(approve);
+    band(&mut f, &mut view, vec![click]);
+    assert_eq!(decisions(&f), 1);
+    assert!(f.app.sent_commands.is_empty(), "rien à rejouer");
+    answer(
+        &mut f,
+        |p| matches!(p, Pending::AgentDecision { id } if id == REQUEST),
+        ok(serde_json::json!({"accepted": true})),
+    );
+    assert!(f.app.requests.cards.is_empty());
+}
+
+#[test]
+fn a_refused_decision_is_explained_and_nothing_survives_a_lost_link() {
+    let mut f = with_request();
+    let mut view = Screen::new();
+    armed_band(&mut f, &mut view);
+    let click = view.click("Refuser la demande de Claude Code");
+    band(&mut f, &mut view, vec![click]);
+    answer(
+        &mut f,
+        |p| matches!(p, Pending::AgentDecision { .. }),
+        Err(NetError::Api {
+            status: 400,
+            code: Some(ErrorCode::BadRequest),
+            detail: None,
+            retry_after_s: None,
+        }),
+    );
+    band(&mut f, &mut view, vec![]);
+    assert!(view.has("Cette demande n'est plus à valider."));
+    disconnect(&mut f);
+    assert!(f.app.requests.cards.is_empty());
+}
+
+#[test]
+fn an_older_server_without_the_route_is_not_asked_again() {
+    let mut f = Fixture::new();
+    f.connect(snapshot(1, vec![]));
+    let ctx = egui::Context::default();
+    let start = Instant::now();
+    f.app.maintain_requests(&ctx, start);
+    answer(
+        &mut f,
+        |p| matches!(p, Pending::AgentRequests),
+        Err(NetError::Api {
+            status: 404,
+            code: Some(ErrorCode::NotFound),
+            detail: None,
+            retry_after_s: None,
+        }),
+    );
+    f.app
+        .maintain_requests(&ctx, start + Duration::from_secs(3600));
+    assert!(pending_of(&f, |p| matches!(p, Pending::AgentRequests)).is_none());
+}
+
+/// Deux demandes en attente.
+fn with_two_requests() -> Fixture {
+    let mut f = with_request();
+    let mut second = f.app.requests.cards[0].clone();
+    second.id = "f".repeat(32);
+    second.agent = "Cursor".into();
+    f.app.requests.cards.push(second);
+    f
+}
+
+#[test]
+fn a_double_click_on_approve_never_reaches_the_next_request() {
+    let mut f = with_two_requests();
+    let mut view = Screen::new();
+    let first = "Autoriser la demande de Claude Code";
+    // À l'apparition, grisé : un clic destiné à ce qui était là n'autorise rien.
+    band(&mut f, &mut view, vec![]);
+    band(&mut f, &mut view, vec![]);
+    assert!(view.disabled(first));
+    let at = view.rect(first).center();
+    band(&mut f, &mut view, click_at(at));
+    assert_eq!(decisions(&f), 0, "à l'apparition");
+    view.time += 2.0;
+    band(&mut f, &mut view, vec![]);
+    band(&mut f, &mut view, click_at(at));
+    assert_eq!(decisions(&f), 1);
+    // La réponse arrive, la première carte part, la suivante prend sa place : second clic.
+    answer(
+        &mut f,
+        |p| matches!(p, Pending::AgentDecision { .. }),
+        ok(serde_json::json!({"accepted": true})),
+    );
+    view.time += 0.1;
+    band(&mut f, &mut view, vec![]);
+    assert!(view.rect("Autoriser la demande de Cursor").contains(at));
+    band(&mut f, &mut view, click_at(at));
+    band(&mut f, &mut view, click_at(at));
+    assert_eq!(decisions(&f), 0, "le second clic du double clic");
+    view.time += 2.0;
+    band(&mut f, &mut view, vec![]);
+    band(&mut f, &mut view, click_at(at));
+    assert_eq!(decisions(&f), 1);
+}
+
+/// La demande expire pendant que la décision est en route : la réponse arrive sans carte.
+#[test]
+fn an_answer_that_arrives_after_the_card_left_still_names_the_agent() {
+    // Le second nom est celui qu'on donne à un agent sans libellé.
+    for (agent, of) in [
+        ("Claude Code", "de Claude Code"),
+        ("Un agent d'IA", "d'un agent d'IA"),
+    ] {
+        let mut f = with_request();
+        f.app.requests.cards[0].agent = agent.into();
+        let mut view = Screen::new();
+        armed_band(&mut f, &mut view);
+        let click = view.mouse(&format!("Autoriser la demande {of}"));
+        band(&mut f, &mut view, click);
+        f.app.requests.cards[0].expires = 0.0;
+        band(&mut f, &mut view, vec![]);
+        answer(
+            &mut f,
+            |p| matches!(p, Pending::AgentDecision { .. }),
+            Err(NetError::Timeout),
+        );
+        band(&mut f, &mut view, vec![]);
+        band(&mut f, &mut view, vec![]);
+        let text = ostal_client::requests::decision_error(&NetError::Timeout);
+        assert!(view.has(&format!("Demande {of} : {text}")), "{of}");
+        assert!(!view.has("Demande à valider"), "plus rien à valider");
+    }
+}
+
+#[test]
+fn a_retry_that_succeeds_leaves_no_error_behind() {
+    let mut f = with_request();
+    let mut view = Screen::new();
+    armed_band(&mut f, &mut view);
+    for result in [
+        Err(NetError::Timeout),
+        ok(serde_json::json!({"accepted": true})),
+    ] {
+        let click = view.mouse("Autoriser la demande de Claude Code");
+        band(&mut f, &mut view, click);
+        answer(
+            &mut f,
+            |p| matches!(p, Pending::AgentDecision { .. }),
+            result,
+        );
+        // Le message déplace le bouton : le délai repart.
+        armed_band(&mut f, &mut view);
+    }
+    assert!(!view.has("Fermer"));
+}
+
+#[test]
+fn a_late_answer_stays_on_screen_after_its_card_is_gone() {
+    let mut f = with_request();
+    let mut view = Screen::new();
+    armed_band(&mut f, &mut view);
+    let click = view.mouse("Autoriser la demande de Claude Code");
+    band(&mut f, &mut view, click);
+    answer(
+        &mut f,
+        |p| matches!(p, Pending::AgentDecision { .. }),
+        Err(NetError::Api {
+            status: 404,
+            code: Some(ErrorCode::NotFound),
+            detail: None,
+            retry_after_s: None,
+        }),
+    );
+    // La liste relue ne la contient plus.
+    let ctx = egui::Context::default();
+    f.app.maintain_requests(&ctx, Instant::now());
+    answer(
+        &mut f,
+        |p| matches!(p, Pending::AgentRequests),
+        ok(serde_json::json!({"requests": []})),
+    );
+    let message = "Demande de Claude Code : Cette demande n'existe plus (expirée, déjà traitée ou agent révoqué).";
+    view.time += 30.0;
+    band(&mut f, &mut view, vec![]);
+    band(&mut f, &mut view, vec![]);
+    assert!(view.has(message));
+    let close = view.mouse("Fermer");
+    band(&mut f, &mut view, close);
+    band(&mut f, &mut view, vec![]);
+    assert!(!view.has(message));
+}
+
+#[test]
+fn a_failed_device_shows_the_attempt_in_progress_on_its_sheet() {
+    let mut f = lamp_and_shutter_fixture();
+    let status = |status| WireEvent::Status { node_id: 1, status };
+    f.live(status(WireStatus::Unreachable {
+        code: ErrorCode::DeviceUnreachable,
+        detail: None,
+        retry_in_s: 8,
+    }));
+    f.app.select(1);
+    let mut view = Screen::new();
+    let sheet = |f: &mut Fixture, view: &mut Screen| {
+        let layout = devices::groups(&f.app.model.devices, f.app.plan.plan());
+        view.frame(vec![], |ui| f.app.details(ui, &layout));
+    };
+    sheet(&mut f, &mut view);
+    assert!(view.has("Nouvel essai automatique sous 8 s."));
+    f.live(status(WireStatus::Connecting));
+    sheet(&mut f, &mut view);
+    sheet(&mut f, &mut view);
+    assert!(view.has("Connexion… (nouvel essai en cours)"));
+    assert!(view.has("Appareil injoignable"), "toujours en panne");
+    assert!(!view.has("Nouvel essai automatique sous 8 s."));
 }

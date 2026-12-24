@@ -74,6 +74,21 @@ fn create_account(dir: &Path) {
     );
 }
 
+/// Allume l'accès des agents d'IA (éteint par défaut), dans le dossier de l'essai.
+pub fn enable_agents(dir: &Path) {
+    let out = Command::new(server_binary())
+        .args(["agent", "enable", "--data-dir"])
+        .arg(dir)
+        .env("HOME", dir.join("home"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// Un serveur `--demo` en cours d'exécution.
 pub struct Server {
     child: Option<Child>,

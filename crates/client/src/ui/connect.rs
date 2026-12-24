@@ -51,7 +51,7 @@ pub struct ConnectScreen {
     show_security: bool,
     /// La recherche d'Ostal Server sur le réseau de la maison (Bonjour), lancée à la première
     /// ouverture, quand aucun serveur n'est encore connu.
-    finder: Option<Finder>,
+    finder: Option<Box<dyn Search>>,
     /// L'adresse est saisie à la main : plus de serveur trouvé proposé.
     manual: bool,
     /// Lequel des serveurs trouvés est choisi (s'il y en a plusieurs).
@@ -99,8 +99,38 @@ fn alts_for_submit(
     }
 }
 
+/// La recherche du serveur sur le réseau : la vraie, ou celle des essais.
+trait Search {
+    fn found(&self) -> Vec<Found>;
+    fn searching(&self) -> bool;
+}
+
+impl Search for Finder {
+    fn found(&self) -> Vec<Found> {
+        Finder::found(self)
+    }
+    fn searching(&self) -> bool {
+        Finder::searching(self)
+    }
+}
+
+#[cfg(not(test))]
+fn start_search(ctx: &egui::Context) -> Box<dyn Search> {
+    let ctx = ctx.clone();
+    Box::new(Finder::start(std::sync::Arc::new(move || {
+        ctx.request_repaint()
+    })))
+}
+
+/// Les essais ne lancent jamais de vraie recherche : elle pourrait trouver le serveur de la
+/// maison.
+#[cfg(test)]
+fn start_search(_: &egui::Context) -> Box<dyn Search> {
+    tests::start_fake_search()
+}
+
 /// Phrase sous un champ d'adresses quand l'une d'elles est jugée par un certificat public (nom de
-/// domaine sur le 443) : dit clairement à quel nom l'app se connectera, sans empreinte à
+/// domaine sur le 443) : dit clairement à quel nom l'app se connectera, sans code à
 /// comparer. `None` s'il n'y en a pas.
 fn public_chain_note(text: &str) -> Option<String> {
     let names: Vec<String> = ServerAddr::parse_list(text)
@@ -113,7 +143,7 @@ fn public_chain_note(text: &str) -> Option<String> {
         return None;
     }
     Some(format!(
-        "Vérifiée par un certificat public, sans empreinte : l'app se connectera à {} et refusera \
+        "Vérifiée par un certificat public, sans code de vérification : l'app se connectera à {} et refusera \
          tout autre nom. Vérifiez qu'il s'agit bien de votre serveur.",
         names.join(", ")
     ))
@@ -122,7 +152,7 @@ fn public_chain_note(text: &str) -> Option<String> {
 /// Texte de l'écran d'approbation quand le certificat est public et valable pour le nom.
 fn public_confirm_text() -> &'static str {
     "Le certificat de ce nom a été vérifié : il est délivré par une autorité publique pour \
-     exactement ce nom, et encore valable. Il n'y a aucune empreinte à comparer. Approuvez \
+     exactement ce nom, et encore valable. Il n'y a aucun code de vérification à comparer. Approuvez \
      seulement si ce nom est bien celui de votre serveur : l'app refusera ensuite tout autre \
      nom ou tout certificat qui ne serait pas valable pour lui."
 }
@@ -267,51 +297,59 @@ impl ConnectScreen {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(p.bg))
             .show(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(122.0);
-                    // La carte : 420 px pour le formulaire, 480 px pour les écrans de
-                    // certificat et de versions (maquettes Bureau-*.dc.html).
-                    let wide = matches!(
-                        link,
-                        Link::CertificateChanged { .. } | Link::Incompatible { .. }
-                    ) || matches!(self.stage, Stage::Confirm { .. });
-                    let width = if wide { 480.0 } else { 420.0 };
-                    let pad = if wide { (24, 22) } else { (28, 24) };
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(width, 0.0),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            theme::card_frame(ui)
-                                .inner_margin(egui::Margin::symmetric(pad.0, pad.1))
-                                .show(ui, |ui| {
-                                    ui.set_width(width - 2.0 * pad.0 as f32);
-                                    ui.spacing_mut().item_spacing.y = 6.0;
-                                    // Les champs sur fond blanc gardent un trait fin visible.
-                                    let line = egui::Stroke::new(1.0, p.line);
-                                    let w = &mut ui.visuals_mut().widgets;
-                                    w.inactive.bg_stroke = line;
-                                    w.hovered.bg_stroke = line;
-                                    match link {
-                                        Link::CertificateChanged {
-                                            url,
-                                            expected,
-                                            found,
-                                        } => {
-                                            self.show_message(ui);
-                                            self.certificate_changed(
-                                                ui, backend, url, expected, found,
-                                            );
-                                        }
-                                        Link::Incompatible { message } => {
-                                            self.show_message(ui);
-                                            Self::incompatible(ui, backend, message);
-                                        }
-                                        _ => self.form(ui, backend),
-                                    }
-                                });
-                        },
-                    );
-                });
+                // Une fenêtre basse : la carte défile, « Se connecter » reste atteignable.
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.vertical_centered(|ui| {
+                            // Moins de marge quand la fenêtre est basse.
+                            ui.add_space(
+                                (ui.ctx().content_rect().height() - 640.0).clamp(16.0, 122.0),
+                            );
+                            // La carte : 420 px pour le formulaire, 480 px pour les écrans de
+                            // certificat et de versions (maquettes Bureau-*.dc.html).
+                            let wide = matches!(
+                                link,
+                                Link::CertificateChanged { .. } | Link::Incompatible { .. }
+                            ) || matches!(self.stage, Stage::Confirm { .. });
+                            let width = if wide { 480.0 } else { 420.0 };
+                            let pad = if wide { (24, 22) } else { (28, 24) };
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(width, 0.0),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    theme::card_frame(ui)
+                                        .inner_margin(egui::Margin::symmetric(pad.0, pad.1))
+                                        .show(ui, |ui| {
+                                            ui.set_width(width - 2.0 * pad.0 as f32);
+                                            ui.spacing_mut().item_spacing.y = 6.0;
+                                            // Les champs sur fond blanc gardent un trait fin visible.
+                                            let line = egui::Stroke::new(1.0, p.line);
+                                            let w = &mut ui.visuals_mut().widgets;
+                                            w.inactive.bg_stroke = line;
+                                            w.hovered.bg_stroke = line;
+                                            match link {
+                                                Link::CertificateChanged {
+                                                    url,
+                                                    expected,
+                                                    found,
+                                                } => {
+                                                    self.show_message(ui);
+                                                    self.certificate_changed(
+                                                        ui, backend, url, expected, found,
+                                                    );
+                                                }
+                                                Link::Incompatible { message } => {
+                                                    self.show_message(ui);
+                                                    Self::incompatible(ui, backend, message);
+                                                }
+                                                _ => self.form(ui, backend),
+                                            }
+                                        });
+                                },
+                            );
+                        });
+                    });
             });
     }
 
@@ -362,21 +400,19 @@ impl ConnectScreen {
         let p = theme::palette(ui);
         // Aucun serveur connu : on le cherche sur le réseau de la maison (Bonjour). Un serveur
         // déjà approuvé (adresse gardée) n'a rien à chercher.
-        let discover = self.pinned_url.is_none() && !self.manual;
-        if discover && self.finder.is_none() {
-            let ctx = ui.ctx().clone();
-            self.finder = Some(Finder::start(std::sync::Arc::new(move || {
-                ctx.request_repaint()
-            })));
-        }
-        let found: Vec<Found> = if discover {
-            self.finder.as_ref().map(Finder::found).unwrap_or_default()
+        let discover = self.pinned_url.is_none();
+        let (found, searching) = if discover {
+            self.search(ui.ctx())
         } else {
-            Vec::new()
+            (Vec::new(), false)
         };
-        let searching = discover && self.finder.as_ref().is_some_and(Finder::searching);
+        // Tant que rien n'est tapé, le serveur trouvé remplit l'adresse. Ensuite elle reste celle
+        // de la personne : le serveur trouvé est seulement proposé à côté.
+        let automatic = !self.manual && !found.is_empty();
         if !found.is_empty() {
             self.found_choice = self.found_choice.min(found.len() - 1);
+        }
+        if automatic {
             self.url = found[self.found_choice].url();
         }
         // Une erreur sous son champ : l'icône, le texte en gras (kit §12), role=alert.
@@ -414,8 +450,8 @@ impl ConnectScreen {
         };
         let full = ui.available_width();
 
-        if found.is_empty() {
-            if searching {
+        if !automatic {
+            if searching && found.is_empty() {
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label(
@@ -425,22 +461,49 @@ impl ConnectScreen {
                     );
                 });
                 ui.add_space(4.0);
+            } else if discover && found.is_empty() {
+                self.nothing_found(ui);
+            }
+            for (i, f) in found.iter().enumerate() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!("Serveur trouvé : {}", f.name))
+                            .size(12.0)
+                            .color(p.text_secondary),
+                    );
+                    if ui
+                        .add_enabled(
+                            !busy,
+                            egui::Button::new(
+                                RichText::new("Utiliser ce serveur").color(p.accent_text),
+                            )
+                            .frame(false),
+                        )
+                        .clicked()
+                    {
+                        self.found_choice = i;
+                        self.manual = false;
+                    }
+                });
             }
             label(ui, "Adresse du serveur");
             ui.scope(|ui| {
                 invalid(ui, Field::Server);
-                ui.add_enabled(
+                let field = ui.add_enabled(
                     !busy,
                     egui::TextEdit::singleline(&mut self.url)
+                        .id(egui::Id::unique("connect-server"))
                         .hint_text("192.168.1.20:8443, mac-mini.local ou https://maison.exemple.fr")
                         .desired_width(full),
                 );
+                self.manual |= field.changed();
             });
             error(ui, Field::Server);
             ui.label(
                 RichText::new(
-                    "Elle s'affiche sur le Mac serveur : menu › Connecter un Mac ou un iPhone… Un nom \
-                     de domaine (https://nom) est vérifié par son certificat public, sans empreinte.",
+                    "Elle s'affiche sur le Mac serveur : Ostal Server › Ordinateurs. Un nom de \
+                     domaine (https://nom) est vérifié par son certificat public, sans code de \
+                     vérification.",
                 )
                 .size(12.0)
                 .color(p.text_secondary),
@@ -450,14 +513,16 @@ impl ConnectScreen {
             label(ui, "Adresse à distance (facultatif)");
             ui.scope(|ui| {
                 invalid(ui, Field::Remote);
-                ui.add_enabled(
+                let field = ui.add_enabled(
                     !busy,
                     egui::TextEdit::singleline(&mut self.remote)
+                        .id(egui::Id::unique("connect-remote"))
                         .hint_text(
                             "https://maison.exemple.fr, mac-mini.exemple.ts.net ou 100.x.y.z",
                         )
                         .desired_width(full),
                 );
+                self.manual |= field.changed();
             });
             error(ui, Field::Remote);
             ui.label(
@@ -479,7 +544,9 @@ impl ConnectScreen {
         label(ui, "Identifiant");
         ui.add_enabled(
             !busy,
-            egui::TextEdit::singleline(&mut self.username).desired_width(full),
+            egui::TextEdit::singleline(&mut self.username)
+                .id(egui::Id::unique("connect-username"))
+                .desired_width(full),
         );
         ui.add_space(theme::tokens().space.sm);
 
@@ -490,6 +557,7 @@ impl ConnectScreen {
                 ui.add_enabled(
                     !busy,
                     egui::TextEdit::singleline(&mut self.password)
+                        .id(egui::Id::unique("connect-password"))
                         .password(true)
                         .desired_width(full),
                 )
@@ -558,8 +626,8 @@ impl ConnectScreen {
         if self.show_security {
             ui.label(
                 RichText::new(
-                    "Seuls l'adresse, l'empreinte du certificat et un jeton de session sont \
-                     gardés sur ce Mac. Le mot de passe n'est lu que le temps de la connexion, \
+                    "Seuls l'adresse, le code de vérification du serveur et un jeton de session \
+                     sont gardés sur ce Mac. Le mot de passe n'est lu que le temps de la connexion, \
                      puis effacé de la mémoire ; il n'est jamais écrit sur le disque ni dans le \
                      journal.",
                 )
@@ -567,6 +635,33 @@ impl ConnectScreen {
                 .color(p.text_secondary),
             );
         }
+    }
+
+    /// Ce que la recherche a trouvé jusqu'ici, et si elle cherche encore ; la lance au besoin.
+    fn search(&mut self, ctx: &egui::Context) -> (Vec<Found>, bool) {
+        let finder = self.finder.get_or_insert_with(|| start_search(ctx));
+        (finder.found(), finder.searching())
+    }
+
+    /// La recherche est finie sans rien trouver : le dire, et pouvoir la relancer.
+    fn nothing_found(&mut self, ui: &mut egui::Ui) {
+        let p = *theme::palette(ui);
+        ui.label(RichText::new("Aucun serveur trouvé").strong());
+        ui.label(
+            RichText::new(
+                "Vérifiez qu'Ostal Server tourne et que les deux Mac sont sur le même réseau. Si \
+                 macOS a demandé l'accès au réseau local, autorisez Ostal (Réglages Système › \
+                 Confidentialité et sécurité › Réseau local). Vous pouvez aussi taper l'adresse.",
+            )
+            .size(12.0)
+            .color(p.text_secondary),
+        );
+        if theme::secondary_button(ui, "Chercher à nouveau").clicked() {
+            // La recherche suivante démarre à l'image d'après.
+            self.finder = None;
+            ui.ctx().request_repaint();
+        }
+        ui.add_space(4.0);
     }
 
     /// « Ostal Server trouvé » (maquette Bureau-Serveur-Trouve) : le serveur annoncé sur le réseau,
@@ -630,7 +725,6 @@ impl ConnectScreen {
                 .clicked()
             {
                 self.manual = true;
-                self.finder = None;
             }
         });
         ui.label(
@@ -699,20 +793,20 @@ impl ConnectScreen {
             ui.label(public_confirm_text());
         } else {
             ui.label(
-                "Le serveur présente un certificat qu'il a fabriqué lui-même. Comparez son \
-                 empreinte avec celle affichée au lancement du serveur (ou par la commande \
-                 « ostal-server fingerprint »). Si elles sont identiques, approuvez : seul ce \
-                 certificat sera accepté ensuite.",
+                "Comparez le code de vérification ci-dessous avec celui affiché sur le Mac \
+                 serveur, dans Ostal Server › Ordinateurs (ou par la commande « ostal-server \
+                 fingerprint »). S'ils sont identiques, approuvez : seul ce serveur sera accepté \
+                 ensuite.",
             );
             ui.add_space(8.0);
-            ui.label(RichText::new("Empreinte SHA-256 reçue :").strong());
+            ui.label(RichText::new("Code de vérification reçu :").strong());
             ui.add(
                 egui::Label::new(RichText::new(fingerprint).monospace())
                     .wrap_mode(egui::TextWrapMode::Wrap),
             );
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.label("Empreinte attendue (facultatif) :");
+                ui.label("Code attendu (facultatif) :");
                 ui.add(egui::TextEdit::singleline(&mut self.expected).desired_width(240.0));
             });
         }
@@ -722,10 +816,10 @@ impl ConnectScreen {
         if mismatch {
             ui.colored_label(
                 theme::palette(ui).error,
-                "Cette empreinte est différente de celle que vous avez saisie : n'approuvez pas.",
+                "Ce code est différent de celui que vous avez saisi : n'approuvez pas.",
             );
         } else if !public && !self.expected.trim().is_empty() {
-            ui.colored_label(theme::palette(ui).ok, "Identique à l'empreinte saisie.");
+            ui.colored_label(theme::palette(ui).ok, "Identique au code saisi.");
         }
         ui.add_space(10.0);
         ui.horizontal(|ui| {
@@ -772,9 +866,9 @@ impl ConnectScreen {
              remplacé. Cela peut aussi signaler un autre appareil qui se fait passer pour lui.",
         );
         ui.add_space(8.0);
-        ui.label(RichText::new("Empreinte approuvée :").strong());
+        ui.label(RichText::new("Code de vérification approuvé :").strong());
         ui.label(RichText::new(expected).monospace());
-        ui.label(RichText::new("Empreinte présentée :").strong());
+        ui.label(RichText::new("Code de vérification présenté :").strong());
         ui.label(RichText::new(found).monospace());
         ui.add_space(10.0);
         ui.checkbox(
@@ -821,6 +915,166 @@ impl ConnectScreen {
 mod tests {
     use super::*;
 
+    use super::super::headless::Screen;
+    use eframe::egui::accesskit::Action;
+
+    thread_local! {
+        /// Ce que dit la fausse recherche, et combien de fois elle a été lancée.
+        static SEARCH: std::cell::RefCell<(Vec<Found>, bool)> = Default::default();
+        static STARTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
+    struct Fake;
+
+    impl Search for Fake {
+        fn found(&self) -> Vec<Found> {
+            SEARCH.with_borrow(|s| s.0.clone())
+        }
+        fn searching(&self) -> bool {
+            SEARCH.with_borrow(|s| s.1)
+        }
+    }
+
+    pub(super) fn start_fake_search() -> Box<dyn Search> {
+        STARTS.set(STARTS.get() + 1);
+        set_search(Vec::new(), true);
+        Box::new(Fake)
+    }
+
+    fn set_search(found: Vec<Found>, searching: bool) {
+        SEARCH.set((found, searching));
+    }
+
+    fn found_server() -> Found {
+        Found {
+            name: "Mac de la maison".into(),
+            addr: ServerAddr::parse("192.0.2.7:8443").unwrap(),
+            fingerprint: None,
+        }
+    }
+
+    /// L'écran de connexion sans fenêtre ni réseau : la recherche est jouée par `injected`.
+    fn draw(view: &mut Screen, screen: &mut ConnectScreen, events: Vec<egui::Event>) {
+        static BACKEND: std::sync::OnceLock<std::sync::Mutex<Backend>> = std::sync::OnceLock::new();
+        let backend = BACKEND.get_or_init(|| {
+            let path = std::env::temp_dir()
+                .join(format!("mhd-connect-test-{}", std::process::id()))
+                .join("connexion.json");
+            let (backend, _) = Backend::start(
+                ostal_client::net::Store::at(path),
+                std::sync::Arc::new(|| {}),
+            );
+            std::sync::Mutex::new(backend)
+        });
+        let backend = backend.lock().unwrap();
+        let link = Link::LoggedOut {
+            url: None,
+            pinned: false,
+            reason: None,
+        };
+        view.frame(events, |ui| screen.show(ui, &link, &backend));
+    }
+
+    #[test]
+    fn a_typed_address_is_not_replaced_by_a_server_found_afterwards() {
+        let (mut view, mut screen) = (Screen::new(), ConnectScreen::new());
+        draw(&mut view, &mut screen, vec![]);
+        let address = view.fields()[0];
+        let focus = view.action(Action::Focus, address);
+        draw(&mut view, &mut screen, vec![focus]);
+        draw(
+            &mut view,
+            &mut screen,
+            vec![egui::Event::Text("autre.local".into())],
+        );
+        assert_eq!(screen.url, "autre.local");
+        set_search(vec![found_server()], true);
+        for _ in 0..3 {
+            draw(&mut view, &mut screen, vec![]);
+        }
+        assert_eq!(screen.url, "autre.local", "l'adresse tapée reste");
+        assert!(view.has("Serveur trouvé : Mac de la maison"));
+        // Le serveur trouvé reste proposé, et ne s'applique qu'à la demande.
+        let use_it = view.click("Utiliser ce serveur");
+        draw(&mut view, &mut screen, vec![use_it]);
+        draw(&mut view, &mut screen, vec![]);
+        assert_eq!(screen.url, "https://192.0.2.7:8443");
+    }
+
+    #[test]
+    fn typing_keeps_the_focus_when_the_search_ends_or_finds_more() {
+        let second = Found {
+            name: "Autre Mac".into(),
+            ..found_server()
+        };
+        for after in [(Vec::new(), false), (vec![found_server(), second], true)] {
+            let (mut view, mut screen) = (Screen::new(), ConnectScreen::new());
+            draw(&mut view, &mut screen, vec![]);
+            let address = view.fields()[0];
+            let focus = view.action(Action::Focus, address);
+            draw(&mut view, &mut screen, vec![focus]);
+            draw(
+                &mut view,
+                &mut screen,
+                vec![egui::Event::Text("autre".into())],
+            );
+            set_search(after.0, after.1);
+            draw(&mut view, &mut screen, vec![]);
+            draw(&mut view, &mut screen, vec![]);
+            draw(
+                &mut view,
+                &mut screen,
+                vec![egui::Event::Text(".local".into())],
+            );
+            assert_eq!(screen.url, "autre.local");
+        }
+    }
+
+    #[test]
+    fn a_search_that_found_nothing_says_so_and_can_be_started_again() {
+        let (mut view, mut screen) = (Screen::new(), ConnectScreen::new());
+        draw(&mut view, &mut screen, vec![]);
+        assert!(!view.has("Aucun serveur trouvé"), "elle cherche encore");
+        set_search(Vec::new(), false);
+        draw(&mut view, &mut screen, vec![]);
+        draw(&mut view, &mut screen, vec![]);
+        assert!(view.has("Aucun serveur trouvé"));
+        assert_eq!(STARTS.get(), 1);
+        // Un vrai clic de souris relance une recherche.
+        let click = view.mouse("Chercher à nouveau");
+        draw(&mut view, &mut screen, click);
+        draw(&mut view, &mut screen, vec![]);
+        draw(&mut view, &mut screen, vec![]);
+        assert_eq!(STARTS.get(), 2);
+        assert!(!view.has("Aucun serveur trouvé"), "elle cherche de nouveau");
+    }
+
+    #[test]
+    fn connect_stays_reachable_in_a_low_window_when_nothing_is_found() {
+        let (mut view, mut screen) = (Screen::new(), ConnectScreen::new());
+        view.size = egui::vec2(600.0, 520.0);
+        draw(&mut view, &mut screen, vec![]);
+        set_search(Vec::new(), false);
+        draw(&mut view, &mut screen, vec![]);
+        for _ in 0..30 {
+            let wheel = vec![
+                egui::Event::PointerMoved(egui::pos2(300.0, 260.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -100.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: Default::default(),
+                },
+            ];
+            // egui étale le défilement dans le temps.
+            view.time += 0.1;
+            draw(&mut view, &mut screen, wheel);
+        }
+        let button = view.rect("Se connecter");
+        assert!(button.max.y <= 520.0, "{button:?}");
+    }
+
     #[test]
     fn the_user_is_told_which_name_a_public_certificate_will_check() {
         let note = public_chain_note("https://maison.exemple.fr 100.64.0.5").unwrap();
@@ -839,7 +1093,7 @@ mod tests {
             assert_eq!(public_chain_note(none), None, "{none:?}");
         }
         // L'écran d'approbation d'un nom public ne demande aucune empreinte.
-        assert!(public_confirm_text().contains("aucune empreinte"));
+        assert!(public_confirm_text().contains("aucun code de vérification"));
     }
 
     #[test]

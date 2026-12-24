@@ -61,7 +61,7 @@ vrai certificat.
 
 **Première connexion à un nom public.** Si vous saisissez `https://maison.exemple.fr` comme
 adresse principale, l'app vérifie la chaîne publique puis affiche « Approuver ce serveur ? » avec le
-**nom vérifié** en gros : il n'y a aucune empreinte à comparer, la phrase dit seulement que le
+**nom vérifié** en gros : il n'y a aucun code de vérification à comparer, la phrase dit seulement que le
 certificat est délivré par une autorité publique pour ce nom, et qu'il faut approuver si c'est bien
 votre serveur. Une chaîne invalide arrête tout avant l'écran d'approbation. Le champ « Adresse à
 distance » rappelle de la même façon le nom qui sera vérifié.
@@ -76,7 +76,7 @@ publiques. Elle passe **après** les adresses déjà connues : l'adresse princip
 première, l'adresse publique ne sert que quand les précédentes ne répondent pas.
 
 Conseil : enregistrez toujours comme adresse principale l'adresse directe (maison ou
-`:8443`), c'est elle dont l'empreinte est approuvée au premier lancement ; l'adresse en 443
+`:8443`), c'est elle dont le code de vérification est approuvé au premier lancement ; l'adresse en 443
 n'est qu'une alternative.
 
 ## Limites de sécurité derrière `tailscale serve` ou un relais
@@ -184,14 +184,14 @@ appareil. Le nouveau nom n'est joignable que depuis le tailnet (Tailscale actif 
 2. Si l'app Mac est déjà connectée par son adresse directe (maison, `:8443`, `100.x`), **il n'y a
    rien à faire** : à la prochaine ouverture de session avec le mot de passe (le serveur l'annonce
    dans la réponse du login, pas à une simple reconnexion avec le jeton déjà gardé : déconnectez-vous
-   puis reconnectez-vous), l'app la garde dans « Adresse à distance », même empreinte, rien à
+   puis reconnectez-vous), l'app la garde dans « Adresse à distance », même code de vérification, rien à
    approuver. Vous la voyez apparaître dans ce champ.
 3. Pour **remplacer** l'ancienne adresse `.ts.net` : ouvrez l'écran de connexion (menu › Changer de
    serveur), dans « Adresse à distance » effacez `mon-mac.tailnet-xxxx.ts.net…` et écrivez
    `https://maison.exemple.fr` (sans port : 443), puis « Se connecter ». Gardez l'adresse
-   directe en haut : c'est elle dont l'empreinte est approuvée.
+   directe en haut : c'est elle dont le code de vérification est approuvé.
 4. Pour **n'avoir que ce nom** (pas d'adresse directe) : saisissez `https://maison.exemple.fr`
-   en haut. L'app vérifie la chaîne publique et affiche le nom vérifié, sans empreinte à comparer ;
+   en haut. L'app vérifie la chaîne publique et affiche le nom vérifié, sans code de vérification à comparer ;
    approuvez si le nom est bien le vôtre. Vous perdez le repli sur l'adresse de la maison hors
    tailnet : préférez le point 3.
 

@@ -402,7 +402,7 @@ impl MatterApp {
 
     /// Phrase d'état, 36 px : une icône, le titre en gras, le détail, et « Voir l'appareil » quand
     /// il y a quelque chose à ouvrir.
-    fn status_bar(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn status_bar(&mut self, ui: &mut egui::Ui) {
         let p = *theme::palette(ui);
         let phrase = self.status_phrase();
         let fill = match phrase.tone {
@@ -447,7 +447,13 @@ impl MatterApp {
                             .stroke(Stroke::new(1.0, p.line))
                             .corner_radius(CornerRadius::same(theme::tokens().radius.md))
                             .min_size(Vec2::new(0.0, 24.0));
-                            if ui.add(button).clicked() {
+                            let open =
+                                !matches!(target, Target::Device(_)) || !self.detail_blocked();
+                            if ui
+                                .add_enabled(open, button)
+                                .on_disabled_hover_text("Terminez d'abord la modification")
+                                .clicked()
+                            {
                                 go = Some(target);
                             }
                         });

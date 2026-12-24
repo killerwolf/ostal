@@ -125,8 +125,9 @@ Pour reprendre vos appareils, plan, règles et historique de la v0.2.1 :
 `Ostal-<version>-universal.dmg`, pour **macOS 12 et plus**, Apple Silicon comme Intel
 (environ 13 Mo). Ouvrez-le et glissez **Ostal** dans **Applications**. Au
 lancement, saisissez l'adresse du serveur, l'identifiant et le mot de passe ; la première fois,
-le client affiche l'empreinte du certificat du serveur (à comparer avec `ostal-server
-fingerprint`) puis ne fait confiance qu'à lui. Au premier lancement, macOS demande l'accès au
+le client affiche le code de vérification du serveur (l'empreinte de son certificat, à
+comparer avec Ostal Server › Ordinateurs ou `ostal-server fingerprint`) puis ne fait confiance
+qu'à lui. Au premier lancement, macOS demande l'accès au
 **réseau local** : acceptez (Réglages Système → Confidentialité et sécurité → Réseau local),
 sans quoi le client ne voit rien. Le même réglage concerne le serveur : voir le guide
 d'installation. Le client n'a besoin de voir que le serveur ;

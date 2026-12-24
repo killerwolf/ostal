@@ -126,6 +126,32 @@ composants.
   (pile faible) ou `error` (injoignable). Jamais de pastille verte « en ligne ».
 - **Vignette** (`thumbnail`) : une image 16/9 de rayon `radius.md`, le nom dessous, la pièce en
   légende (`caption`, `text_secondary`). Seul l'« injoignable » est signalé.
+  Dans l'app de bureau, VoiceOver l'annonce « Caméra {nom} » (suivi de l'état anormal) et le
+  contour `accent_text` du survol marque aussi le focus clavier.
+- **Fenêtre de l'app de bureau** (`dialog_window`, `egui::Modal`, comme les feuilles d'Ostal
+  Server) : une carte sur un voile ; ni clic ni tabulation ne passent derrière. Échap annule ou
+  ferme (aussi le direct ouvert depuis le plan). Entrée déclenche l'action principale ; quand la
+  fenêtre porte une action qui ne se défait pas (importer, quitter sans enregistrer), Entrée vaut
+  « Annuler » ou « Rester », même si le bouton destructif a le focus (Espace l'active, exprès).
+- **« Voir l'appareil »** (phrase d'état) : grisé, avec « Terminez d'abord la modification » au
+  survol, tant que le plan ou l'ordre des pièces est en cours de modification.
+- **Demandes à valider** (app de bureau, `requests_band`) : sous les onglets, visible de toutes
+  les vues tant que la liaison est là ; trait `warn`, une section par demande : « {agent}
+  demande », le temps restant, la phrase exacte de l'action, les motifs, les automatisations qui
+  partiraient, « Autoriser » (`primary_button`) et « Refuser ». Ni bouton par défaut, ni raccourci,
+  ni focus d'office ; Entrée n'autorise pas, même avec le focus sur « Autoriser » (Espace, exprès).
+  « Autoriser » reste grisé 1 s après être apparu ou avoir bougé (double clic, clic destiné à
+  autre chose). La phrase de l'action et les noms d'automatisations ne sont jamais coupés. Une
+  réponse refusée (trop tard) reste affichée après le départ de la carte, jusqu'à « Fermer ».
+  Au-delà de 260 px, les cartes défilent.
+- **Écran de connexion de l'app de bureau** : tant que rien n'est tapé, le serveur trouvé sur le
+  réseau est proposé seul (« Ostal Server trouvé »). Dès la première frappe dans une adresse, les
+  champs restent et le serveur trouvé est proposé à côté (« Utiliser ce serveur »). Recherche
+  finie sans résultat : « Aucun serveur trouvé » et « Chercher à nouveau ». Le certificat se
+  compare par son **code de vérification**, qu'affiche Ostal Server › Ordinateurs. La carte défile
+  dans une fenêtre basse.
+- **Fiche d'un appareil en panne** (app de bureau) : pendant un essai, « Connexion… (nouvel essai
+  en cours) » remplace le délai, sans que l'appareil cesse d'être « injoignable ».
 - **Bouton principal** (`primary_button`) : fond `accent`, texte `on_accent`, rayon `radius.md`. Un
   seul par écran (« + Ajouter »).
 - **Onglets** (`tab`) : texte seul ; l'onglet choisi a le fond `accent` et le texte `on_accent`.

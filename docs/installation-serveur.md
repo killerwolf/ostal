@@ -61,10 +61,11 @@ quatre étapes :
 2. **Votre compte** : un identifiant et un mot de passe (10 caractères au minimum), saisis
    deux fois.
 3. **Ce Mac** : lancer ou non Ostal Server à l'ouverture de session.
-4. **C'est prêt** : comment connecter votre ordinateur, avec l'adresse du serveur
+4. **C'est prêt** : l'écran de fin donne, pas à pas, **l'adresse du serveur**
    (`https://nom-du-mac.local:8443`) et le **code de vérification** (l'empreinte du certificat) :
-   dans le client, saisissez l'adresse, comparez l'empreinte affichée avec celle-ci, puis
-   connectez-vous. Ces informations restent ensuite dans la page **Ordinateurs** de la fenêtre.
+   dans le client, choisissez le Mac trouvé (ou saisissez l'adresse), entrez l'identifiant et le mot
+   de passe, puis approuvez seulement si le code affiché est identique à celui-ci. Les mêmes étapes
+   restent dans la page **Ordinateurs** de la fenêtre.
 
 Si l'identité et le compte existent déjà (par exemple parce que vous avez déjà utilisé le serveur
 sur ce Mac), l'application démarre directement le serveur, sans rien demander ni importer.
@@ -79,9 +80,9 @@ terminer).
 Le menu répond à « la maison va bien ? » : un titre (« La maison va bien. », « Une chose à
 regarder », « Le serveur est à l'arrêt »), une ligne par sujet (appareils, caméras et détection,
 accès à distance) et, seulement quand quelque chose ne va pas, une action (« Voir l'appareil
-injoignable… »). Viennent ensuite le sous-menu « Mode de la maison », puis « Ouvrir Ostal
-Server… », « Connecter un Mac ou un iPhone… », « Caméras… », « Réglages… » (ils ouvrent la fenêtre
-sur l'onglet correspondant) et « Quitter ». Quitter demande confirmation : les automatismes
+injoignable… »). Viennent ensuite le sous-menu « Mode de la maison », les sous-menus « Ajouter »
+et « Connecter » (« Un ordinateur… », « L'iPhone hors de la maison… »), puis « Ouvrir Ostal
+Server », « Réglages… » et « Quitter Ostal Server… ». Quitter demande confirmation : les automatismes
 s'arrêtent tant que l'application n'est pas rouverte.
 
 ### La fenêtre
@@ -350,14 +351,14 @@ droits et affiche les commandes. À lancer dans le Terminal, une fois :
 Dans l'application « Ostal », saisissez l'adresse du serveur
 (`https://nom-du-mac.local:8443`, ou son adresse IP), l'identifiant et le mot de passe du compte.
 
-À la première connexion, le client affiche **l'empreinte du certificat** du serveur. Comparez-la
-avec celle affichée par `install.sh`, ou donnez-la vous-même :
+À la première connexion, le client affiche le **code de vérification** du serveur (l'empreinte de
+son certificat). Comparez-le avec celui affiché par `install.sh`, ou redemandez-le :
 
 ```bash
 ostal-server fingerprint
 ```
 
-Si elles sont identiques, acceptez : le client ne fera plus confiance qu'à ce certificat.
+S'ils sont identiques, approuvez : le client ne fera plus confiance qu'à ce certificat.
 
 ## Où sont les choses
 

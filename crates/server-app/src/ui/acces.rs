@@ -81,19 +81,19 @@ impl App {
         });
         widgets::step(ui, 2, StepState::Todo, |ui| {
             ui.label("Elle trouve ce Mac toute seule sur le réseau de la maison : choisissez-le dans la liste.");
-            ui.label("Si elle ne le trouve pas, choisissez « Saisir une adresse à la main » et tapez celle-ci :");
+            ui.label("Si elle ne le trouve pas, tapez cette adresse dans « Adresse du serveur » :");
             if let Some(url) = &st.url {
                 self.copy_field(ui, "url", url);
             }
         });
         widgets::step(ui, 3, StepState::Todo, |ui| {
-            ui.label("Elle affiche un code de vérification. Acceptez seulement s'il est identique à celui-ci : c'est la preuve que vous parlez bien à ce Mac.");
+            ui.label("Entrez l'identifiant et le mot de passe du compte créé sur ce Mac, puis « Se connecter ».");
+        });
+        widgets::step(ui, 4, StepState::Todo, |ui| {
+            ui.label("Elle affiche un code de vérification. Approuvez seulement s'il est identique à celui-ci : c'est la preuve que vous parlez bien à ce Mac.");
             if let Some(fingerprint) = &st.fingerprint {
                 self.copy_field(ui, "fingerprint", fingerprint);
             }
-        });
-        widgets::step(ui, 4, StepState::Todo, |ui| {
-            ui.label("Entrez l'identifiant et le mot de passe du compte créé sur ce Mac.");
         });
     }
 
