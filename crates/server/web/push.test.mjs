@@ -192,7 +192,7 @@ test("le toucher d'une notification n'ouvre que l'app", () => {
 test("les catégories : les quatre cases de la maquette, puis les automatismes, avec les mots du serveur", async () => {
   const { CATEGORIES } = await import("./push.js");
   assert.deepEqual(CATEGORIES.map((c) => c.id), ["detections", "battery", "unreachable", "agent_requests", "rules"]);
-  assert.deepEqual(CATEGORIES.slice(0, 4).map((c) => c.label), ["Détections de caméra", "Pile faible", "Un appareil ne répond plus", "Demande d'un agent"]);
+  assert.deepEqual(CATEGORIES.slice(0, 4).map((c) => c.label), ["Détections de caméra", "Pile faible", "Un appareil ou une caméra ne répond plus", "Demande d'un agent"]);
   assert.match(CATEGORIES.at(-1).label, /Automatismes/);
   assert.ok(CATEGORIES.every((c) => !/injoignable|jeton|Règles/.test(c.label)));
 });

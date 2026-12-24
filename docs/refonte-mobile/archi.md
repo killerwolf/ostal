@@ -154,7 +154,7 @@ séparés par une bande de 8 px (C-04), rangées de 44 pt à chevron, valeur à 
    marquée) ; **Se déconnecter** (rouge) → alerte de confirmation.
 3. **Pied, une phrase** (Footnote) : « Agents d'IA, journal et plan : dans l'app de bureau. »
 Sous-pages (pile dans la feuille, « ‹ Réglages ») : Notifications = un interrupteur « Autoriser » + 4 cases
-(Détections de caméra, Pile faible, Un appareil ne répond plus, Demande d'un agent) + « Envoyer un essai » ; Mon
+(Détections de caméra, Pile faible, Un appareil ou une caméra ne répond plus, Demande d'un agent) + « Envoyer un essai » ; Mon
 téléphone = la liste de choix (`Mob-Connexion-etats`) ; Raccourcis et widget = une rangée « Installer » par élément ; « Retirer l'accès »
 n'apparaît que pour un élément installé (rien de grisé), les étapes sur une seule page de 4 lignes ; Extensions = nom + Actif/Inactif + « Se règle sur le Mac ».
 - **Retiré** : « Mes agents » (jeton, `.mcp.json`, commandes de terminal : poste de travail, M-11), les 10 phrases

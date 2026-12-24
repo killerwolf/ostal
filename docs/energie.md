@@ -64,7 +64,7 @@ valeur.
 # Gaz (extension « Gaz (GRDF) »)
 
 Ostal montre la consommation de gaz par jour, en kWh et en m³, relevée par le compteur **Gazpar** : une
-rangée « Hier : X kWh (gaz) » en fin de Maison (section « Énergie » avec l'électricité) et la feuille
+rangée « Gaz, hier : X kWh » en fin de Maison (section « Énergie » avec l'électricité) et la feuille
 **Consommation**, qui passe de l'électricité au gaz.
 
 ## Pourquoi l'espace client

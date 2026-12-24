@@ -1,5 +1,5 @@
 // Cette app web est une connexion : un identifiant tiré au hasard à la première ouverture (gardé
-// dans le stockage local) et un nom déduit du navigateur (« iPhone », « Android », « Ordinateur »),
+// dans le stockage local) et un nom déduit du navigateur (« iPhone · Safari », « Mac · Chrome »),
 // que le serveur reçoit au login. « Mes connexions » liste celles du compte (GET
 // /api/me/installations) et en coupe une (DELETE). Logique pure ici, sans DOM, pour l'essayer à
 // la main : node --test crates/server/web/connections.test.mjs
@@ -16,9 +16,33 @@ export function deviceClass(userAgent = "", maxTouchPoints = 0) {
   return "computer";
 }
 
-/** Le nom proposé, que le serveur affichera : « iPhone », « iPad », « Android », « Ordinateur ». */
+/** Le nom de la sorte d'appareil : « iPhone », « iPad », « Android », « Ordinateur ». */
 export function defaultName(device) {
   return { iphone: "iPhone", ipad: "iPad", android: "Android", computer: "Ordinateur" }[device] ?? "Navigateur";
+}
+
+/** Le navigateur, d'après ce qu'il dit de lui (les autres se disent aussi « Safari » ou « Chrome » : l'ordre compte) ;
+ *  `null` quand rien ne le dit (app posée sur l'écran d'accueil d'un iPhone). */
+export function browserName(userAgent = "") {
+  const ua = String(userAgent);
+  if (/Edg(e|A|iOS)?\//.test(ua)) return "Edge";
+  if (/Firefox\/|FxiOS\//.test(ua)) return "Firefox";
+  if (/OPR\/|OPT\//.test(ua)) return "Opera";
+  if (/SamsungBrowser\//.test(ua)) return "Samsung Internet";
+  if (/Chrome\/|CriOS\//.test(ua)) return "Chrome";
+  return /Safari\//.test(ua) ? "Safari" : null;
+}
+
+/** Un ordinateur par son système (« Mac », « PC Windows », « PC Linux »), sinon le nom de `defaultName`. */
+function machineName(device, userAgent = "") {
+  if (device !== "computer") return defaultName(device);
+  const ua = String(userAgent);
+  return /Macintosh/.test(ua) ? "Mac" : /Windows/.test(ua) ? "PC Windows" : /Linux/.test(ua) ? "PC Linux" : defaultName(device);
+}
+
+/** Le nom que cette app donne au login : « iPhone · Safari », « Mac · Chrome » (Compte › Connexions ouvertes). */
+export function installationName(userAgent = "", maxTouchPoints = 0) {
+  return [machineName(deviceClass(userAgent, maxTouchPoints), userAgent), browserName(userAgent)].filter(Boolean).join(" · ");
 }
 
 /** Un identifiant neuf : 32 caractères hexadécimaux du générateur du navigateur. */
@@ -49,7 +73,7 @@ export function describeInstallation(env = {}) {
     id: installationId(env.storage, env.crypto),
     kind: "web",
     device,
-    name: defaultName(device),
+    name: installationName(nav.userAgent, nav.maxTouchPoints ?? 0),
   };
 }
 

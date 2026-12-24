@@ -110,7 +110,8 @@ Caméras, Événements et Plan (lot 3).
   - **Raccourcis et widget** : une rangée par élément (« Installés » / « À installer »), « Retirer l'accès »
     seulement pour ce qui est installé, les liens des raccourcis et les 4 étapes du widget après l'installation.
   - **Extensions** (lecture seule) : nom, Active / Inactive, « Se règle dans Ostal Server, sur le Mac ».
-  - **Compte** : connexions ouvertes (« Sur place · 18:31 »), « Retirer l'accès » pour chacune sauf « Cette
+  - **Compte** : connexions ouvertes, nommées par l'appareil et le navigateur (« iPhone · Safari », donné à la connexion : les
+    anciennes gardent leur nom) (« Sur place · 18:31 »), « Retirer l'accès » pour chacune sauf « Cette
     connexion ».
   - Plus de « Mes agents » (jeton, `.mcp.json`) sur le téléphone : les agents se créent dans **Ostal Server, sur le Mac** (Réglages › Agents IA › « Créer un agent »). Les « Demandes à valider » restent ici.
 - **Connexion et choix du téléphone** : « Ostal » (le logotype servi) à 120 pt sous la zone sûre, toujours à
@@ -229,9 +230,11 @@ pas de framework, pas de nouvelle dépendance Rust.
   - **Fiche d'appareil** (feuille à la hauteur de son contenu, `sheetModel` + `renderSheet`) : grande valeur
     (34 pt) et « Pièce · détail » ; lampe avec son interrupteur ; volet « Ouvrir · Arrêter · Fermer » (deux
     boutons pour un volet RTS) ; prise avec valeur en W et rangée à interrupteur ; thermomètre avec courbe 24 h
-    (min et max) et « Voir toutes les températures » ; appareil muet : « Ne répond plus », « depuis HH:MM »
-    (d'après `last_seen`), la cause probable (le Mac, en cas de panne d'ensemble) et « Vérifier maintenant »
-    (`POST /api/devices/{id}/retry`). « Informations techniques » : repliées, sous le contenu.
+    (min et max, dans la couleur du capteur sur Températures) et « Voir toutes les températures » ; appareil muet :
+    « Ne répond plus », « depuis 18:02 », « depuis hier 18:02 » ou « depuis le 3 nov. 18:02 » (d'après `last_seen`), la cause probable (le Mac, en cas de panne d'ensemble) et « Vérifier maintenant »
+    (`POST /api/devices/{id}/retry` ; la cause reste pendant l'essai, puis la fiche dit « Vérifié à 18:40 : ne répond
+    toujours pas » ; `nextCheck` suit les états reçus, et au bout d'une minute « Le Mac continue d'essayer »). Un volet
+    qui n'a jamais dit sa position : « Position inconnue », et deux boutons dans sa rangée. « Informations techniques » : repliées, sous le contenu.
   - Garde-fous : retour visuel immédiat (la tuile montre l'effet attendu et un contour pendant
     l'envoi), pas de double envoi (un nouveau tap est ignoré tant que la commande n'est pas
     acquittée et pendant 400 ms). L'attente (`createOrders` de `api.js`) cesse à l'événement attendu, au refus, ou

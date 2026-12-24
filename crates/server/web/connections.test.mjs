@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  deviceClass, defaultName, installationId, describeInstallation, kindLabel,
+  deviceClass, defaultName, installationName, installationId, describeInstallation, kindLabel,
   lastSeenLabel, sortConnections, newId, viaShort, lastSeenShort, countValue,
 } from "./connections.js";
 
@@ -40,7 +40,18 @@ test("l'identifiant est créé une fois, gardé, et refait si le stockage est ab
 
 test("le login décrit cette app", () => {
   const out = describeInstallation({ navigator: { userAgent: IPHONE, maxTouchPoints: 5 }, storage: memoryStorage() });
-  assert.deepEqual({ ...out, id: "x" }, { id: "x", kind: "web", device: "iphone", name: "iPhone" });
+  assert.deepEqual({ ...out, id: "x" }, { id: "x", kind: "web", device: "iphone", name: "iPhone · Safari" });
+});
+
+test("deux connexions du même type se distinguent par leur navigateur", () => {
+  assert.equal(installationName(MAC, 0), "Mac · Safari");
+  assert.equal(installationName(MAC, 5), "iPad · Safari");
+  assert.equal(installationName(ANDROID, 5), "Android · Chrome", "Chrome se dit aussi Safari");
+  assert.equal(installationName(IPHONE.replace("Mobile/", "CriOS/126.0 Mobile/"), 5), "iPhone · Chrome");
+  assert.equal(installationName(IPHONE.replace("Mobile/", "FxiOS/127.0 Mobile/"), 5), "iPhone · Firefox");
+  assert.equal(installationName("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36 Edg/126.0"), "PC Windows · Edge");
+  assert.equal(installationName(IPHONE.replace(/ Safari.*$/, ""), 5), "iPhone", "app de l'écran d'accueil : pas de navigateur annoncé");
+  assert.equal(installationName(""), "Ordinateur");
 });
 
 test("les mots des connexions suivent les maquettes", () => {

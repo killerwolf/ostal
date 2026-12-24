@@ -1217,7 +1217,7 @@ function renderDevices() {
 }
 
 /** La section « Électricité » (ou « Gaz », ou « Énergie » pour les deux) de Maison : la bande d'en-tête
- *  (aplat `surface`, 44) puis une rangée-lien par fluide (« Hier · 12,3 kWh », « Hier · 67,0 kWh (gaz) », 45)
+ *  (aplat `surface`, 44) puis une rangée-lien par fluide (« Électricité, hier · 12,3 kWh », « Gaz, hier · 67,0 kWh », 45)
  *  qui ouvre la page Consommation sur ce fluide. Cachée sans relevé. */
 function patchEnergy() {
   const slot = $("#energy-slot");
@@ -1339,7 +1339,7 @@ function renderEnergySheet() {
   const pickAt = (i) => {
     const entry = entries[i] ?? null;
     energyUi.pick = entry?.key ?? null;
-    if (!entry) { chart.cursor.hide(); readout.replaceChildren(make("span", "combo-hint", chart.hasData ? "Touchez le graphique pour lire un jour." : "")); }
+    if (!entry) { chart.cursor.hide(); readout.replaceChildren(make("span", "combo-hint", chart.hasData ? `Touchez le graphique pour lire un ${months ? "mois" : "jour"}.` : "")); }
     else {
       chart.cursor.show(i);
       const items = en.comboReadout(entry, show).map((it) => {
@@ -2136,7 +2136,7 @@ let techOpen = false; // « Informations techniques » dépliées dans la fiche 
 const chevronEnd = (name) => icon(name, "ico card-chev");
 
 /** La courbe 24 h d'un thermomètre (361 × 140) : le dessin seul, à la largeur réelle de la feuille (marqueur rond de 8, sans mise à l'échelle). */
-function sparkElement(spark, label) {
+function sparkElement(spark, label, series) {
   const NS = "http://www.w3.org/2000/svg";
   const at = (tag, attrs, text) => {
     const n = document.createElementNS(NS, tag);
@@ -2144,7 +2144,7 @@ function sparkElement(spark, label) {
     if (text !== undefined) n.textContent = text;
     return n;
   };
-  const svg = at("svg", { class: "spark", viewBox: `0 0 ${spark.w} ${spark.h}`, role: "img", "aria-label": label });
+  const svg = at("svg", { class: `spark s${series}`, viewBox: `0 0 ${spark.w} ${spark.h}`, role: "img", "aria-label": label });
   for (const y of [spark.top, spark.bottom]) svg.appendChild(at("line", { class: "spark-grid", x1: 0, y1: y, x2: spark.w, y2: y }));
   svg.append(
     at("path", { class: "spark-line", d: spark.d }),
@@ -2167,7 +2167,8 @@ function sparkSlot(dev) {
     const spark = sparkline(points, end - 86400, end, { w: width });
     if (!spark) { slot.appendChild(make("p", "spark-empty", "Pas encore d'historique.")); return; }
     const label = `Courbe de la température sur 24 heures, de ${temperatureText(spark.lo).replace(/ /g, " ")} à ${temperatureText(spark.hi).replace(/ /g, " ")}, ${temperatureText(spark.now).replace(/ /g, " ")} à présent`;
-    slot.appendChild(sparkElement(spark, label));
+    const rank = tempSensors().findIndex((s) => s.id === id); // la couleur que ce capteur a sur la page Températures (temps.js)
+    slot.appendChild(sparkElement(spark, label, (Math.max(0, rank) % 8) + 1));
   };
   loadHistory(id).then((points) => { if (slot.isConnected && sheetId === id) draw(points); })
     .catch(() => { if (slot.isConnected) slot.appendChild(make("p", "spark-empty", "Historique indisponible.")); });

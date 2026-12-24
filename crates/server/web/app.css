@@ -352,7 +352,7 @@ button.row:active, a.row:active { background-color: var(--color-state-hover); }
 #login > * { width: 100%; max-width: 420px; }
 .login-logo { margin: 0; text-align: center; line-height: 0; }
 .login-logo img { height: 41px; width: auto; max-width: 100%; }
-#login .notice { margin-top: 16px; }
+#login > .notice { width: calc(100% - 2 * var(--web-inset)); max-width: calc(420px - 2 * var(--web-inset)); margin-top: 16px; }
 #login-form { margin-top: 48px; display: flex; flex-direction: column; gap: 0; }
 #login .notice:not([hidden]) + #login-form { margin-top: 16px; }
 .field { display: flex; flex-direction: column; gap: 4px; padding-top: 8px; min-height: 76px; }
@@ -556,7 +556,7 @@ button.row:active, a.row:active { background-color: var(--color-state-hover); }
 #back-row { flex: 0 0 calc(100% + 12px); height: var(--web-control-h); display: flex; align-items: center; margin-left: -12px; }
 .back-link { height: var(--web-control-h); padding: 0 16px 0 8px; display: inline-flex; align-items: center; gap: 4px; border: 0; border-radius: 0; background: none; color: var(--color-accent-text); font-size: var(--fs-body); }
 .back-link .ico { width: 24px; height: 24px; }
-#topbar.sub #title { flex: 1 0 100%; padding: 5.5px 0; }
+@media (max-width: 1199.98px) { #topbar.sub #title { flex: 1 0 100%; padding: 5.5px 0; } }
 #topbar.sub .mode-chip { display: none; }
 .ev-list { list-style: none; margin: 0; padding: 0; background: var(--color-bg); }
 .ev-list > * + * { border-top: 0; }
@@ -798,8 +798,8 @@ dl.tech dd { margin: 0; overflow-wrap: anywhere; }
 .spark-slot { min-height: 140px; }
 .spark { display: block; width: 100%; height: auto; }
 .spark-grid { stroke: var(--color-line); stroke-width: 1; stroke-dasharray: 4 4; }
-.spark-line { fill: none; stroke: var(--color-series-2); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
-.spark-dot { fill: var(--color-series-2); } /* marqueur de fin, rond de 8 */
+.spark-line { fill: none; stroke: var(--series); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+.spark-dot { fill: var(--series); } /* marqueur de fin, rond de 8 ; même couleur que le capteur dans Températures */
 .spark-text { fill: var(--color-text-secondary); font-size: 12px; font-family: var(--font-family); }
 #sheet-body .spark-empty { margin: 0; padding: 48px 16px; text-align: center; font-size: var(--fs-sub); color: var(--color-text-secondary); }
 
@@ -907,7 +907,7 @@ button.secondary { border: var(--web-line) solid var(--color-line); }
   #topbar > .mode-chip { grid-column: 3; margin: 0 8px 0 0; }
   #events-open { grid-column: 4; }
   #settings-open { grid-column: 5; }
-  #back-row { grid-row: 2; grid-column: 1 / -1; }
+  #back-row { grid-row: 2; grid-column: 1 / -1; margin-left: 4px; }
   /* Titre de 26 px, qui ne se replie pas (la rangée défile avec le contenu). */
   #title, #topbar.collapsed #title {
     grid-row: 3; grid-column: 1; position: static; transform: none; max-width: none; align-self: center;
