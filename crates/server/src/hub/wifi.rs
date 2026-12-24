@@ -1798,6 +1798,7 @@ mod tests {
 
     fn relink(name: &str, error: BoxError, stopped: Link) {
         use crate::extensions::{Apis, Extensions};
+        use crate::wifi::connector::BoxConnector as _;
         let dir = temp(name);
         let (mut hub, _rx) = hub_with(&dir, 16);
         let fake = FakeBox::default();
@@ -1833,6 +1834,10 @@ mod tests {
         let calls = fake.calls();
         hub.wifi.observe(now + 30_000.0, true);
         assert_eq!(fake.calls(), calls + 1);
+        // La relier encore, alors qu'elle va bien, ne fait rien oublier.
+        let before = hub.extensions().bbox().generation();
+        hub.extensions().bbox().proved();
+        assert_eq!(hub.extensions().bbox().generation(), before);
         let _ = std::fs::remove_dir_all(dir);
     }
 
