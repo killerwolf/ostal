@@ -295,6 +295,7 @@ des mesures y est gardé **7 jours**.
 | [Notifications](docs/notifications.md) | alertes sur l'iPhone ou l'iPad même app fermée (web push) : activer, ce qui sort du serveur, révoquer, limites |
 | [Descriptions des événements](docs/descriptions.md) | une phrase et un niveau de menace par événement, avec l'API Anthropic (clé de l'utilisateur, désactivé par défaut) ; ce qui est envoyé, coûts, limite de dépense |
 | [Données et confidentialité](docs/donnees.md) | fichiers, historique, rétention, changer de Mac, remise à zéro |
+| [Droits des comptes](docs/comptes-droits.md) | administrateur ou membre : qui peut quoi, choisir les rôles, mise à jour |
 | [Agents d'IA](docs/agents-ia.md) | serveur MCP intégré, **éteint par défaut** (Claude Code, Cursor) : lecture, commandes (prises, lampes, volets, pièces) et mode, **avec l'accord d'une personne pour ce qui est sensible** ; jetons, interrupteur, ce qui est lu, ce qui ne l'est jamais |
 | [Accès à distance](docs/acces-distant.md) | Tailscale, adresses multiples, certificats, flux caméra |
 | [Dépannage](docs/depannage.md) | diagnostic réseau, journaux |

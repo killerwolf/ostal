@@ -101,6 +101,14 @@ pub struct ConnectionView {
     pub unknown: bool,
 }
 
+/// Réponse de `GET /api/me` : le compte ouvert. `admin` : toute la maison ; sinon un membre, qui voit,
+/// commande et change le mode.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MeView {
+    pub name: String,
+    pub admin: bool,
+}
+
 /// Réponse de `GET /api/me/installations`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConnectionsResponse {

@@ -48,6 +48,8 @@ ostal-server agent disable     # éteint tout : /mcp n'existe plus
   par défaut, 365 au plus. 16 agents au plus par personne, un libellé par agent.
 - Ces commandes agissent aussi sur un serveur qui tourne, sans redémarrage : le serveur relit
   `serveur/agents.json` dès qu'il change. Une révocation prend effet à la requête suivante.
+- **Les agents sont réservés aux [administrateurs](comptes-droits.md)** : ceux d'une personne devenue membre
+  sont refusés (`agent_rights` au journal), et remarchent si elle redevient administratrice.
 - Un compte désactivé coupe ses agents, le temps qu'il l'est. Un jeton expiré est refusé.
 - **Un nouveau mot de passe révoque tous les agents du compte** : ils sont à recréer.
 - Un agent créé par une session de l'app web (`POST /api/agents`) est lié à cette connexion : couper le
@@ -269,7 +271,8 @@ serveur, pas seulement par le schéma). Chaque résultat est un objet `structure
 JSON** en bloc `text`. Une erreur d'exécution est un résultat `isError: true` avec un code de motif
 (`invalid_argument`, `not_found`, `forbidden`) et une phrase en français. Un jeton ne voit dans
 `tools/list` que les outils qu'il peut appeler, et **le compte du jeton doit avoir le droit de lire la
-maison** (`View`, toujours accordé en V1) en plus du droit du jeton.
+maison** (`View`) et d'avoir des agents (`UseAgents`, réservé aux
+[administrateurs](comptes-droits.md)) en plus du droit du jeton.
 
 ### Avec le droit « lecture »
 

@@ -80,6 +80,8 @@ pub struct FacesView {
     textures: HashMap<String, egui::TextureHandle>,
     /// La page Visages est affichée (dans la vue Caméras).
     pub open: bool,
+    /// Un membre ne nomme ni ne corrige les visages : il garde le sien (`account_card`).
+    pub locked: bool,
     last_epoch: u64,
     menu: Option<Menu>,
     confirm: Option<Confirm>,
@@ -93,6 +95,7 @@ impl FacesView {
             feed: None,
             textures: HashMap::new(),
             open: false,
+            locked: false,
             last_epoch: u64::MAX,
             menu: None,
             confirm: None,
@@ -786,6 +789,13 @@ impl FacesView {
                     .color(p.text_secondary),
                 );
             });
+            // Un membre ne retire que son propre nom.
+            let mine =
+                face.person.is_some() && face.person.as_ref() == st.status.as_ref().map(|s| &s.me);
+            if self.locked && !mine {
+                ui.add_space(2.0);
+                continue;
+            }
             let path = format!("/api/events/{}/faces/{slot}/assign", ev.id);
             ui.horizontal(|ui| {
                 ui.add_enabled_ui(!st.busy, |ui| {
@@ -795,6 +805,9 @@ impl FacesView {
                         if ui.add(button).clicked() {
                             self.send(Self::assign_request(path.clone(), None));
                         }
+                    }
+                    if self.locked {
+                        return;
                     }
                     ui.menu_button(RichText::new(pick).small(), |ui| {
                         if let Some(person) = self.account_menu(ui, &groups, st.busy) {

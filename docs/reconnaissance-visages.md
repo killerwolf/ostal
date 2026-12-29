@@ -132,12 +132,12 @@ présence déclarée restent tels quels après une reconnaissance.
   charge, pas un réglage). Le bouton est donc **laissé de côté**, sans commande inventée.
 - **Sécurité** : la notification ne porte **que l'identifiant du passage**, aucun jeton, aucune action ;
   seul un appui, dans une session connectée, avec les droits que le serveur exige déjà (`ChangeMode` pour le
-  mode, `ControlDevices` pour corriger un visage), agit ; sans réponse, rien ne se passe. Un compte sans le
+  mode, « Ce n'est pas moi » : ouvert à la personne nommée), agit ; sans réponse, rien ne se passe. Un compte sans le
   droit voit le refus du serveur sur l'écran.
 
 **Contacts sans compte** (famille, aide à domicile, enfants) :
 
-- Un membre de la maison (droit `ControlDevices`) ajoute un contact (nom de 40 caractères au plus,
+- Un administrateur (droit `ManageFaces`) ajoute un contact (nom de 40 caractères au plus,
   20 contacts au plus) en cochant **« La personne a donné son accord »** (obligatoire : sans la case,
   l'API refuse) ; pour un enfant, la case « C'est un enfant : un parent a donné son accord ». Le compte qui
   atteste et la date restent écrits avec le contact (`agreed_by`, `agreed_at`).
@@ -186,7 +186,7 @@ en trop, les filtres des règles sont inchangés.
   Inconnu ».
 - **Compte désactivé** : plus reconnu, ne compte plus comme la maison (il devient inconnu) ; ses signatures
   sont gardées, il est reconnu de nouveau à la réactivation. Il apparaît sous « Comptes désactivés »
-  (Réglages › Visages, et page Visages de l'app de bureau), où un membre avec le droit `ControlDevices`
+  (Réglages › Visages, et page Visages de l'app de bureau), où un administrateur (droit `ManageFaces`)
   peut **oublier son visage** à sa place (`DELETE /api/faces/accounts/{id}`, refusé pour un compte actif :
   il s'oublie seul). Un compte **disparu** (il n'y a pas de suppression de compte aujourd'hui ; fichier de
   comptes restauré autrement) est effacé par la purge périodique.
@@ -446,8 +446,8 @@ la maison en Présent ou non.
 ## API (écrite dans le lot 2)
 
 Droits : lire (statut, groupes, vignettes) est ouvert à toute personne connectée, comme les captures
-d'événement ; nommer, réunir, ignorer et corriger demandent le droit des événements des caméras
-(`ControlDevices`, il n'y a pas de droit « caméras » à part) ; l'accord et « oublier mon visage »
+d'événement ; nommer, réunir, ignorer et corriger demandent le droit
+`ManageFaces`, réservé aux [administrateurs](comptes-droits.md), sauf « Ce n'est pas moi » sur un passage à son nom ; l'accord et « oublier mon visage »
 ne concernent que son propre compte et sont toujours permis. Détails dans `crates/server/src/net/faces.rs`.
 `POST /api/faces/groups/{id}/assign {person}` : `person` obligatoire (compte actif qui a accepté).
 `POST /api/faces/{signature}/assign {person|null}` : `null` renvoie la signature aux inconnus ; corriger
@@ -458,7 +458,7 @@ retirer l'accord efface aussi le visage.
 Contacts sans compte (lot 6) : `POST /api/faces/contacts {display_name, agreed, child, counts_as_house}`
 (`agreed` doit être vrai ; le compte de la session atteste) · `PUT /api/faces/contacts/{id}
 {display_name?, counts_as_house?}` · `DELETE /api/faces/contacts/{id}` (oubli complet), tous trois avec le
-droit `ControlDevices`. `GET /api/faces/groups` rend aussi `contacts` (et les contacts dans `consenting` et
+droit `ManageFaces`. `GET /api/faces/groups` rend aussi `contacts` (et les contacts dans `consenting` et
 `people`, avec `contact: true`) ; `POST …/assign` accepte l'identifiant d'un contact ; `GET
 /api/faces/status` rend `me` (le compte qui interroge). Le champ `outside` de `faces[]` (absent = faux) dit
 qu'un contact reconnu ne compte pas parmi les gens de la maison.

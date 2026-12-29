@@ -14,6 +14,8 @@ use protocol::mode::HomeMode;
 use super::widgets::StepState;
 use super::{widgets, App};
 
+/// La cadence de relecture de « Qui est administrateur ? ».
+const ROLES_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 /// Les points montrés avant « et N autres ».
 const SHOWN: usize = 3;
 
@@ -30,6 +32,14 @@ impl App {
             _ => None,
         };
         self.refresh_public(st);
+        // Pas un fichier lu à chaque image.
+        if self
+            .roles_checked
+            .is_none_or(|at| at.elapsed() > ROLES_EVERY)
+        {
+            self.roles_checked = Some(std::time::Instant::now());
+            self.roles_to_review = ostal_server_app::accounts::roles_to_review(&st.data_dir);
+        }
         self.todos = todo::list(&todo::Input {
             overview: &self.overview,
             health: &st.health,
@@ -38,6 +48,7 @@ impl App {
             presence: wifi.as_ref(),
             public: self.public.is_some(),
             migrated: st.migrated.is_some(),
+            roles_to_review: self.roles_to_review,
             mode_failed,
             now: ostal_server::events::now_unix(),
         });

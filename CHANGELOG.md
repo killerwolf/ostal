@@ -8,6 +8,16 @@ respecte le [versionnage sémantique](https://semver.org/lang/fr/).
 Les téléchargements de chaque version sont sur la
 [page des versions](https://github.com/killerwolf/ostal/releases).
 
+## [Unreleased]
+
+> **À faire une fois.** Si la maison a plusieurs comptes, ouvrez Ostal Server › Comptes et choisissez qui est administrateur. Jusque-là, tout le monde le reste, comme avant.
+
+### Sécurité
+
+- **Deux rôles pour les comptes : administrateur et membre** ([doc](docs/comptes-droits.md)). Un membre commande la maison, change le mode et voit tout ; seul un administrateur peut exporter ou importer une sauvegarde, ajouter ou retirer un appareil, changer les automatismes et le plan, effacer un historique ou un événement, gérer les visages et avoir des agents d'IA. Le serveur le vérifie à chaque demande.
+- **Un compte ajouté est membre**, sauf si vous cochez « Administrateur ». Il reste toujours au moins un administrateur.
+- **L'adresse des webhooks est cachée aux membres** : elle porte souvent une clé.
+
 ## [2.2.0] - 2026-12-24
 
 Une version de fiabilité : elle corrige un audit complet d'Ostal 2.1.0. Rien à refaire dans vos réglages ; vos appareils restent appairés.

@@ -54,6 +54,8 @@ pub struct Input<'a> {
     pub public: bool,
     /// Les données de l'ancienne app viennent d'être reprises.
     pub migrated: bool,
+    /// Tous les comptes sont encore administrateurs, sans que personne ne l'ait choisi.
+    pub roles_to_review: bool,
     /// Le dernier changement de mode demandé a échoué.
     pub mode_failed: Option<HomeMode>,
     /// L'heure (secondes depuis 1970).
@@ -246,6 +248,15 @@ pub fn list(i: &Input<'_>) -> Vec<Todo> {
         }
     }
     out.sort_by_key(|t| t.kind != Kind::Settle(true));
+    if i.roles_to_review {
+        out.push(open(
+            Kind::Finish,
+            "Choisir qui est administrateur".into(),
+            "Plusieurs comptes peuvent encore exporter les clés de la maison.",
+            Dest::page(Page::Accounts),
+            "Voir les comptes…",
+        ));
+    }
     if i.migrated {
         out.push(open(
             Kind::Finish,
@@ -316,9 +327,36 @@ mod tests {
             presence: None,
             public: false,
             migrated,
+            roles_to_review: false,
             mode_failed: None,
             now: 1_000.0 + 7_300.0,
         })
+    }
+
+    #[test]
+    fn choosing_the_administrators_is_left_to_finish_and_the_house_is_still_fine() {
+        let h = health(3, &[]);
+        let cameras = CameraSummary::default();
+        let web = WebAccess::NotInstalled;
+        let o = overview::build(&Phase::Running, &h, Some(&cameras), &web, false);
+        let t = list(&Input {
+            overview: &o,
+            health: &h,
+            cameras: Some(&cameras),
+            web: &web,
+            presence: None,
+            public: false,
+            migrated: false,
+            roles_to_review: true,
+            mode_failed: None,
+            now: 0.0,
+        });
+        assert_eq!(t.len(), 1);
+        assert_eq!(
+            (t[0].kind, t[0].dest),
+            (Kind::Finish, Dest::page(Page::Accounts))
+        );
+        assert_eq!(headline(&t), "La maison va bien");
     }
 
     #[test]

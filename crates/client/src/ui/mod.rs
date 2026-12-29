@@ -120,6 +120,8 @@ enum Pending {
     People,
     /// Les demandes d'agents d'IA qui attendent un accord (`GET /api/agent-requests`).
     AgentRequests,
+    /// Ce que ce compte peut faire (`GET /api/me`).
+    Me,
     /// « Autoriser » ou « Refuser » une de ces demandes.
     AgentDecision {
         id: String,
@@ -199,6 +201,12 @@ struct Toast {
     message: String,
     until: Instant,
 }
+
+/// Le temps d'attente avant de redemander des droits qui n'ont pas pu être lus.
+const RIGHTS_RETRY: Duration = Duration::from_secs(5);
+
+/// Pourquoi un élément est grisé pour un membre.
+const ADMIN_ONLY: &str = "Réservé aux administrateurs de la maison";
 
 const TOAST_LIFETIME: Duration = Duration::from_secs(20);
 /// Au plus 5 toasts à l'écran : le plus ancien part quand un sixième arrive.
@@ -301,6 +309,11 @@ pub struct MatterApp {
     server: Option<String>,
     /// Le compte ouvert (identifiant), lu à `Link::Connected` : montré dans le menu Fichier.
     account: Option<String>,
+    /// Ce compte est administrateur (`GET /api/me`, relu à chaque liaison et après un refus) ; `true`
+    /// tant qu'on ne sait pas, comme avec un serveur d'avant les droits. Le serveur décide toujours.
+    admin: bool,
+    /// Les droits n'ont pas pu être lus : quand les redemander.
+    rights_retry: Option<Instant>,
     /// Adresse configurée (fichier de connexion), lue au lancement : la barre du haut l'affiche
     /// même si le serveur n'a jamais répondu.
     saved_address: Option<String>,
@@ -404,6 +417,8 @@ impl MatterApp {
             requests: Default::default(),
             server: None,
             account: None,
+            admin: true,
+            rights_retry: None,
             draft_server: None,
             test_after_save: None,
             notifier: notify::system_notifier(),
@@ -504,8 +519,9 @@ impl MatterApp {
     /// fonctions que l'ancien menu de la fenêtre.
     fn pump_native_menu(&mut self, ctx: &egui::Context) {
         let mode = (self.connected() && self.model.has_mode).then_some(self.model.mode);
-        let state =
-            native_menu::FileMenuState::new(self.connected(), self.session_open()).with_mode(mode);
+        let state = native_menu::FileMenuState::new(self.connected(), self.session_open())
+            .with_mode(mode)
+            .for_admin(self.admin);
         let Some(menu) = self.native_menu.as_mut() else {
             return;
         };
@@ -1446,6 +1462,7 @@ impl MatterApp {
                 self.clear_data(false, true);
                 self.server = None;
                 self.account = None;
+                self.set_admin(true);
                 let reason = match (reason.clone(), lost) {
                     (Some(r), Some(l)) => Some(format!("{r} {l}")),
                     (r, l) => r.or(l),
@@ -1460,7 +1477,33 @@ impl MatterApp {
                 self.connect.note(lost);
             }
         }
+        let linked = matches!(link, Link::Connected { .. });
         self.link = link;
+        if linked {
+            self.ask_rights();
+        }
+    }
+
+    /// Demande au serveur ce que ce compte peut faire.
+    fn ask_rights(&mut self) {
+        if !self.pending.values().any(|p| matches!(p, Pending::Me)) {
+            self.request(Pending::Me, Request::get("/api/me"));
+        }
+    }
+
+    /// Un membre voit les règles, le plan et les visages sans pouvoir les modifier.
+    fn set_admin(&mut self, admin: bool) {
+        self.admin = admin;
+        self.plan.set_locked(!admin);
+        self.rules.locked = !admin;
+        self.faces_view.locked = !admin;
+        if !admin {
+            self.add_open = false;
+            self.faces_view.open = false;
+            self.device_edit = None;
+            self.confirm_clear = None;
+            self.confirm_forget = None;
+        }
     }
 
     fn on_snapshot(&mut self, snapshot: Snapshot) {
@@ -1606,6 +1649,20 @@ impl MatterApp {
         let Some(pending) = self.pending.remove(&id) else {
             return;
         };
+        if matches!(pending, Pending::Me) {
+            match result.and_then(|r| r.json::<protocol::wire::MeView>()) {
+                Ok(me) => self.set_admin(me.admin),
+                // Un serveur d'avant les droits n'a pas la route : tout y est permis.
+                Err(e) if e.api_code() == Some(ErrorCode::NotFound) => self.set_admin(true),
+                // Coupure : on garde ce qu'on savait, relu dans un instant.
+                Err(_) => self.rights_retry = Some(Instant::now() + RIGHTS_RETRY),
+            }
+            return;
+        }
+        // Un refus : le compte est peut-être devenu membre.
+        if matches!(&result, Err(e) if e.api_code() == Some(ErrorCode::Forbidden)) {
+            self.ask_rights();
+        }
         if matches!(pending, Pending::People) {
             // Cette lecture périodique n'invalide aucun cache de données (`data_epoch`).
             self.people_pending = false;
@@ -1633,7 +1690,7 @@ impl MatterApp {
         self.data_epoch += 1;
         match pending {
             // Traités plus haut : ces lectures périodiques n'invalident aucun cache de données.
-            Pending::People | Pending::AgentRequests => {}
+            Pending::People | Pending::AgentRequests | Pending::Me => {}
             Pending::AgentDecision { id } => self.on_decision(id, result),
             Pending::History { node_id } => {
                 let Some(entry) = self.series.get_mut(&node_id) else {
@@ -2645,6 +2702,7 @@ impl MatterApp {
                     retry = ui.button("Reconnecter").clicked();
                     let editing = self.device_edit.as_ref().is_some_and(|e| e.node_id == id);
                     if !editing
+                        && self.admin
                         && ui
                             .button("Nom et icône")
                             .on_hover_text("Personnaliser le nom et l'icône")
@@ -2652,7 +2710,9 @@ impl MatterApp {
                     {
                         customize = true;
                     }
-                    if self.confirm_clear == Some(id) {
+                    if !self.admin {
+                        // Effacer et oublier : administrateurs seulement.
+                    } else if self.confirm_clear == Some(id) {
                         ui.label("Effacer tout l'historique de cet appareil ?");
                         clear = ui
                             .button(RichText::new("Oui, effacer").color(p.error))
@@ -2669,7 +2729,7 @@ impl MatterApp {
                     {
                         self.confirm_clear = Some(id);
                     }
-                    if device.info.bridge.is_none() {
+                    if self.admin && device.info.bridge.is_none() {
                         if self.confirm_forget == Some(id) {
                             ui.label("Oublier cet appareil ?");
                             forget = ui
@@ -3337,8 +3397,12 @@ impl MatterApp {
         self.maintain_requests(ctx, now);
     }
 
-    /// Relit qui est à la maison : à la connexion, toutes les minutes, et dès que le mode change.
+    /// Relit qui est à la maison (et les droits qu'une coupure a empêché de lire) : à la connexion, toutes les minutes, et dès que le mode change.
     fn maintain_people(&mut self, now: Instant) {
+        if self.connected() && self.rights_retry.is_some_and(|at| now >= at) {
+            self.rights_retry = None;
+            self.ask_rights();
+        }
         const EVERY: Duration = Duration::from_secs(60);
         if !self.connected() || self.people_pending || self.people_unsupported {
             return;

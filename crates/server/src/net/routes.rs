@@ -26,7 +26,7 @@ use super::AppState;
 use crate::audit::{Action, ConnRef, Entry, ModeCause, Origin, Outcome, Who};
 use crate::cover_reply::End;
 use crate::hub::Tracked;
-use crate::rights::Capability;
+use crate::rights::{hide_webhooks, Capability, HIDDEN_WEBHOOK};
 use crate::security::account::Verdict;
 use crate::security::network::ClientIp;
 use crate::security::sessions::{clean_installation, ConnectionRecord, SessionInfo};
@@ -43,6 +43,7 @@ const FAILURE_PAUSE: std::time::Duration = std::time::Duration::from_millis(250)
 pub fn router(state: AppState) -> Router {
     let protected = Router::new()
         .route("/api/logout", post(logout))
+        .route("/api/me", get(me))
         .route("/api/me/installations", get(my_connections))
         .route("/api/me/installations/{id}", delete(cut_connection))
         .route("/api/state", get(full_state))
@@ -324,18 +325,27 @@ impl FromRequestParts<AppState> for Ctx {
 }
 
 /// Le point de passage des droits : toute route qui modifie la maison appelle ceci avant d'agir
-/// (avant même de lire le corps ou de chercher l'équipement). En V1 la réponse est toujours oui.
+/// (avant de chercher l'équipement).
 pub(super) fn require(state: &AppState, user_id: &str, capability: Capability) -> ApiResult<()> {
     if state.hub.rights().can(user_id, capability) {
         Ok(())
     } else {
-        Err(ApiError::with_detail(
-            ErrorCode::Forbidden,
-            "ce compte n'a pas le droit de faire cela",
-        )
-        .into())
+        Err(ApiError::with_detail(ErrorCode::Forbidden, refusal(capability)).into())
     }
 }
+
+/// Pourquoi c'est refusé, et quoi faire : la phrase que les apps montrent.
+pub(super) fn refusal(capability: Capability) -> &'static str {
+    if capability.for_member() {
+        "ce compte n'a pas le droit de faire cela"
+    } else {
+        ADMIN_ONLY
+    }
+}
+
+/// Le refus d'un membre. Les rôles se changent sur le Mac, dans Ostal Server.
+pub(super) const ADMIN_ONLY: &str =
+    "réservé aux administrateurs de la maison : demandez à l'un d'eux";
 
 /// Écrit une ligne du journal sans bloquer le réseau (c'est une écriture sur disque).
 pub(super) async fn audit(state: &AppState, entry: Entry) {
@@ -1223,6 +1233,24 @@ async fn logout(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// `GET /api/me` : le compte ouvert, son rôle et ce qu'il peut faire. Les apps s'en servent pour ne
+/// pas proposer ce qui serait refusé ; le refus, lui, est toujours décidé ici, route par route.
+async fn me(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionInfo>,
+) -> Json<wire::MeView> {
+    use crate::security::account::Role;
+    let rights = state.hub.rights();
+    Json(wire::MeView {
+        name: state
+            .auth
+            .accounts
+            .display_name(&session.user_id)
+            .unwrap_or_default(),
+        admin: rights.role(&session.user_id) == Some(Role::Admin),
+    })
+}
+
 /// `GET /api/me/installations` : les connexions ouvertes sur le compte de la personne (jamais
 /// celles des autres), la plus récente d'abord.
 async fn my_connections(
@@ -1279,10 +1307,11 @@ async fn cut_connection(
 async fn full_state(
     State(state): State<AppState>,
     read_only: Option<Extension<ReadOnly>>,
+    session: Option<Extension<SessionInfo>>,
 ) -> Response {
     let full: Snapshot = state.hub.current_snapshot();
-    if read_only.is_none() {
-        return Json(full).into_response();
+    if let (None, Some(Extension(session))) = (read_only, session) {
+        return seen_by(&state, &session.user_id, full);
     }
     Json(ReadState {
         seq: full.seq,
@@ -1291,6 +1320,20 @@ async fn full_state(
         mode: full.mode,
     })
     .into_response()
+}
+
+/// Un JSON qui porte des règles, tel que cette personne peut le voir ([`hide_webhooks`]).
+fn seen_by(state: &AppState, user_id: &str, full: impl serde::Serialize) -> Response {
+    if state.hub.rights().sees_webhooks(user_id) {
+        return Json(full).into_response();
+    }
+    match serde_json::to_value(full) {
+        Ok(mut value) => {
+            hide_webhooks(&mut value);
+            Json(value).into_response()
+        }
+        Err(_) => ApiErr(ApiError::new(ErrorCode::Internal)).into_response(),
+    }
 }
 
 async fn rule_runs(State(state): State<AppState>) -> Json<Vec<wire::RuleRunView>> {
@@ -1339,8 +1382,21 @@ async fn put_plan(
     Ok(Json(TextIds(after)))
 }
 
-async fn get_rules(State(state): State<AppState>) -> Json<TextIds<RuleSet>> {
-    Json(TextIds(state.hub.rules()))
+async fn get_rules(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionInfo>,
+) -> Response {
+    seen_by(&state, &session.user_id, TextIds(state.hub.rules()))
+}
+
+/// Une règle porte l'adresse cachée : la garder effacerait la vraie.
+fn has_hidden_webhook(rules: &RuleSet) -> bool {
+    use protocol::automation::Action::Webhook;
+    rules
+        .rules
+        .iter()
+        .flat_map(|r| &r.actions)
+        .any(|a| matches!(a, Webhook { url, .. } if url == HIDDEN_WEBHOOK))
 }
 
 async fn put_rules(
@@ -1350,6 +1406,13 @@ async fn put_rules(
     ApiJson(TextIds(rules)): ApiJson<TextIds<RuleSet>>,
 ) -> ApiResult<Json<TextIds<RuleSet>>> {
     require(&state, &session.user_id, Capability::EditAutomations)?;
+    if has_hidden_webhook(&rules) {
+        return Err(ApiError::with_detail(
+            ErrorCode::BadRequest,
+            "cette app montre encore les règles sans leurs adresses web : fermez-la et rouvrez-la",
+        )
+        .into());
+    }
     let hub = state.hub.clone();
     let result = blocking({
         let who = who.clone();
@@ -1644,7 +1707,7 @@ async fn clear_history(
     Extension(session): Extension<SessionInfo>,
     Path(id): Path<String>,
 ) -> ApiResult<Response> {
-    require(&state, &session.user_id, Capability::ControlDevices)?;
+    require(&state, &session.user_id, Capability::EraseRecords)?;
     let id = parse_id(&id)?;
     let name = state.hub.device_name(id);
     let result = state.hub.clear_history(id);
@@ -1699,9 +1762,11 @@ async fn import(
     Ctx(who): Ctx,
     Extension(session): Extension<SessionInfo>,
     q: Result<Query<ImportQuery>, axum::extract::rejection::QueryRejection>,
-    ApiBytes(body): ApiBytes,
+    request: Request,
 ) -> ApiResult<Response> {
+    // Avant de lire le corps : il peut faire 128 Mo.
     require(&state, &session.user_id, Capability::ExportImport)?;
+    let ApiBytes(body) = ApiBytes::from_request(request, &()).await?;
     let flag = |value: Option<String>, name: &str| match value.as_deref() {
         None | Some("0" | "false" | "") => Ok(false),
         Some("1" | "true") => Ok(true),

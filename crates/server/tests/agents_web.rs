@@ -224,7 +224,10 @@ fn a_token_is_created_with_the_ticked_rights_shown_once_and_revoked_at_once() {
         assert_eq!(state["enabled"], true);
         assert_eq!(state["default_days"], 90);
         assert_eq!(state["max_days"], 365);
-        assert_eq!(state["can"], json!({"control": true, "mode": true}));
+        assert_eq!(
+            state["can"],
+            json!({"create": true, "control": true, "mode": true})
+        );
 
         // Tant que les deux listes sont vides, on ne donne pas le droit de commander.
         let blocked = create(
@@ -509,7 +512,14 @@ fn every_guard_of_the_creation_refuses_and_writes_nothing() {
 fn nothing_the_web_can_send_changes_the_switch_the_lists_or_someone_elses_agents() {
     let d = demo("web-agents-owner");
     let sdir = server_dir(&d.dir).unwrap();
-    account::add(&sdir, "lea", Some("Léa"), "le-mot-de-passe-de-lea").unwrap();
+    account::add_as(
+        &sdir,
+        "lea",
+        Some("Léa"),
+        "le-mot-de-passe-de-lea",
+        account::Role::Admin,
+    )
+    .unwrap();
     // L'interrupteur reste éteint : l'app web ne l'allume pas.
     let (client, hamdi) = (&d.client, d.session.as_str());
     common::runtime().block_on(async {
@@ -649,7 +659,10 @@ fn the_account_can_only_give_the_rights_it_has_itself() {
         // Le mode, lui, n'est pas retiré à ce compte.
         assert_eq!(create(&client, &session, &mode).await.status, 201);
         let state = client.get("/api/agents", &session).await.json();
-        assert_eq!(state["can"], json!({"control": false, "mode": true}));
+        assert_eq!(
+            state["can"],
+            json!({"create": true, "control": false, "mode": true})
+        );
         rig.hub.rights().allow_all();
         rig.hub
             .rights()

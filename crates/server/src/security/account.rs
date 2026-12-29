@@ -36,11 +36,31 @@ const MAX_PASSWORD_LEN: usize = 512;
 const MAX_USERNAME_LEN: usize = 64;
 const MAX_DISPLAY_NAME_LEN: usize = 64;
 
-/// Rôle d'un utilisateur. En V1, tout le monde est administrateur (accès complet) ; le champ
-/// existe pour que les rôles puissent venir plus tard sans migration.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+/// Rôle d'un utilisateur : ce qu'il ouvre est dans [`crate::rights`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
+    /// Tout, y compris exporter les clés de la maison.
+    Admin,
+    /// L'usage de tous les jours : voir, commander, changer le mode.
+    Member,
+}
+
+impl Role {
+    /// En français, en minuscules : « administrateur », « membre ».
+    pub fn label(self) -> &'static str {
+        match self {
+            Role::Admin => "administrateur",
+            Role::Member => "membre",
+        }
+    }
+}
+
+/// Le champ `role` de `comptes.json`, écrit depuis la 2.0 et toujours « admin ». Les versions d'avant
+/// les droits refusent tout autre mot, donc **tout le fichier** : personne ne pourrait plus se connecter
+/// après un retour en arrière. Un membre se lit donc à côté, dans `member`, qu'elles ignorent.
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum LegacyRole {
     #[default]
     Admin,
 }
@@ -60,7 +80,10 @@ struct StoredUser {
     /// Hachage argon2id au format PHC (sel et paramètres inclus).
     password_hash: String,
     #[serde(default)]
-    role: Role,
+    role: LegacyRole,
+    /// Un membre, pas un administrateur. Absent (tous les comptes d'avant les droits) : administrateur.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    member: bool,
     #[serde(default = "default_true")]
     active: bool,
     created: f64,
@@ -80,6 +103,32 @@ struct UsersFile {
     version: u32,
     #[serde(default)]
     users: Vec<StoredUser>,
+    /// Quelqu'un a vu, sur le Mac, qui est administrateur (voir [`roles_to_review`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    roles_reviewed: bool,
+}
+
+impl StoredUser {
+    fn is_active_admin(&self) -> bool {
+        self.active && !self.member
+    }
+}
+
+impl UsersFile {
+    /// Un seul administrateur au plus : rien à revoir. Les suivants seront nommés exprès, la question
+    /// ne se posera plus. À appeler avant de changer un rôle ou d'ajouter un compte. Les comptes
+    /// désactivés comptent : réactivé, un ancien compte redeviendrait administrateur sans être choisi.
+    fn settle_roles(&mut self) {
+        if self.users.iter().filter(|u| !u.member).count() <= 1 {
+            self.roles_reviewed = true;
+        }
+    }
+
+    /// Ce compte est-il le seul administrateur actif ? Sans lui, plus personne n'aurait tous les droits.
+    fn is_last_admin(&self, i: usize) -> bool {
+        self.users[i].is_active_admin()
+            && self.users.iter().filter(|u| u.is_active_admin()).count() <= 1
+    }
 }
 
 /// Ancien format : `compte.json`.
@@ -114,7 +163,7 @@ impl From<&StoredUser> for User {
             } else {
                 u.display_name.clone()
             },
-            role: u.role,
+            role: if u.member { Role::Member } else { Role::Admin },
             active: u.active,
             created: u.created,
             session_epoch: u.session_epoch,
@@ -288,12 +337,14 @@ fn read_users(dir: &Path) -> Result<UsersFile> {
                 display_name: old.username.clone(),
                 username: old.username,
                 password_hash: old.password_hash,
-                role: Role::Admin,
+                role: LegacyRole::Admin,
+                member: false,
                 active: true,
                 created: old.created,
                 session_epoch: 0,
                 access_epoch: 0,
             }],
+            roles_reviewed: true,
         };
         write_users_if_absent(dir, &migrated)?;
         // On relit : si un autre processus a écrit `comptes.json` entre-temps, c'est lui qui fait foi.
@@ -412,8 +463,20 @@ pub fn any_account_file(dir: &Path) -> bool {
     users_path(dir).is_file() || legacy_path(dir).is_file()
 }
 
-/// Ajoute un utilisateur (administrateur en V1). `display_name` vaut par défaut l'identifiant.
+/// Ajoute un membre. `display_name` vaut par défaut l'identifiant. Voir [`add_as`].
 pub fn add(dir: &Path, username: &str, display_name: Option<&str>, password: &str) -> Result<User> {
+    add_as(dir, username, display_name, password, Role::Member)
+}
+
+/// Ajoute un utilisateur avec ce rôle. S'il n'y a aucun administrateur actif (le tout premier
+/// compte), il est administrateur quoi qu'on demande.
+pub fn add_as(
+    dir: &Path,
+    username: &str,
+    display_name: Option<&str>,
+    password: &str,
+    role: Role,
+) -> Result<User> {
     check_username(username)?;
     let display_name = display_name.unwrap_or(username);
     check_display_name(display_name)?;
@@ -424,12 +487,15 @@ pub fn add(dir: &Path, username: &str, display_name: Option<&str>, password: &st
         if find_index(&file, username).is_some() {
             bail!("l'identifiant « {username} » est déjà pris");
         }
+        let first = !file.users.iter().any(StoredUser::is_active_admin);
+        file.settle_roles();
         let user = StoredUser {
             id: new_id(),
             username: username.to_string(),
             display_name: display_name.to_string(),
             password_hash: hash,
-            role: Role::Admin,
+            role: LegacyRole::Admin,
+            member: role == Role::Member && !first,
             active: true,
             created: now(),
             session_epoch: 0,
@@ -466,8 +532,47 @@ pub fn set_password(dir: &Path, key: &str, password: &str) -> Result<User> {
     Ok(user)
 }
 
+/// Donne un rôle à un compte. Le dernier administrateur actif ne peut pas devenir membre. Ses
+/// connexions restent ouvertes : les droits sont relus à chaque demande.
+pub fn set_role(dir: &Path, key: &str, role: Role) -> Result<User> {
+    with_users_lock(dir, || {
+        let mut file = read_users(dir)?;
+        let i = find_index(&file, key).with_context(|| format!("aucun compte « {key} »"))?;
+        let member = role == Role::Member;
+        if file.users[i].member != member {
+            if member && file.is_last_admin(i) {
+                bail!("c'est le dernier administrateur actif : nommez-en un autre d'abord");
+            }
+            file.settle_roles();
+            file.users[i].member = member;
+            write_users(dir, &file)?;
+        }
+        Ok(User::from(&file.users[i]))
+    })
+}
+
+/// Faut-il montrer sur le Mac qui est administrateur ? Oui après la mise à jour qui apporte les
+/// droits, s'il y a plusieurs comptes : tous y restent administrateurs, pour n'enfermer personne
+/// dehors. Non si le deuxième administrateur a été nommé exprès. Oui de nouveau si une version d'avant les droits a réécrit le fichier : elle efface les
+/// rôles, et tout le monde redevient administrateur.
+pub fn roles_to_review(dir: &Path) -> Result<bool> {
+    let file = read_users(dir)?;
+    let admins = file.users.iter().filter(|u| u.is_active_admin()).count();
+    Ok(!file.roles_reviewed && admins > 1)
+}
+
+/// Quelqu'un a choisi, sur le Mac, qui est administrateur.
+pub fn mark_roles_reviewed(dir: &Path) -> Result<()> {
+    with_users_lock(dir, || {
+        let mut file = read_users(dir)?;
+        file.roles_reviewed = true;
+        write_users(dir, &file)
+    })
+}
+
 /// Désactive ou réactive un compte. Désactiver coupe toutes ses sessions ; le dernier compte
-/// actif ne peut pas être désactivé (plus personne ne pourrait se connecter).
+/// actif ne peut pas être désactivé (plus personne ne pourrait se connecter), ni le dernier
+/// administrateur actif.
 pub fn set_active(dir: &Path, key: &str, active: bool) -> Result<User> {
     with_users_lock(dir, || {
         let mut file = read_users(dir)?;
@@ -477,6 +582,9 @@ pub fn set_active(dir: &Path, key: &str, active: bool) -> Result<User> {
         }
         if !active && file.users.iter().filter(|u| u.active).count() <= 1 {
             bail!("c'est le dernier compte actif : le désactiver empêcherait toute connexion");
+        }
+        if !active && file.is_last_admin(i) {
+            bail!("c'est le dernier administrateur actif : nommez-en un autre d'abord");
         }
         file.users[i].active = active;
         if !active {
@@ -512,12 +620,14 @@ pub fn create(dir: &Path, username: &str, password: &str, replace: bool) -> Resu
                 username: username.to_string(),
                 display_name: username.to_string(),
                 password_hash: hash,
-                role: Role::Admin,
+                role: LegacyRole::Admin,
+                member: false,
                 active: true,
                 created: now(),
                 session_epoch: 0,
                 access_epoch: 0,
             }],
+            roles_reviewed: true,
         };
         write_users(dir, &file)?;
         // Les anciennes sessions ne correspondent plus à aucun compte : on les retire aussi du
@@ -584,12 +694,14 @@ pub struct AccountStore {
 
 impl AccountStore {
     pub fn open(dir: &Path) -> Result<Self> {
+        // L'empreinte d'abord : une écriture pendant la lecture fera relire, jamais garder l'ancien.
+        let stamp = stamp_of(&users_path(dir));
         let file = read_users(dir)?;
         Ok(Self {
             dir: dir.to_path_buf(),
             cache: Mutex::new(Cache {
                 users: file.users,
-                stamp: stamp_of(&users_path(dir)),
+                stamp,
             }),
         })
     }
@@ -601,7 +713,8 @@ impl AccountStore {
             match read_users(&self.dir) {
                 Ok(file) => {
                     cache.users = file.users;
-                    cache.stamp = stamp_of(&users_path(&self.dir));
+                    // Celle d'avant la lecture (voir `open`).
+                    cache.stamp = stamp;
                 }
                 // Fichier illisible : on garde les comptes connus plutôt que d'ouvrir ou de
                 // fermer l'accès au hasard.
@@ -824,7 +937,7 @@ mod tests {
         create(&dir, "hamdi", PW, false).unwrap();
         let sam = add(&dir, "sam", Some("Sam"), "le-mot-de-passe-de-sam").unwrap();
         assert_eq!(sam.display_name, "Sam");
-        assert_eq!(sam.role, Role::Admin);
+        assert_eq!(sam.role, Role::Member);
         // Identifiant déjà pris, quelle que soit la casse.
         assert!(add(&dir, "SAM", None, PW).is_err());
         let store = AccountStore::open(&dir).unwrap();
@@ -892,7 +1005,7 @@ mod tests {
         let dir = temp("last");
         create(&dir, "hamdi", PW, false).unwrap();
         assert!(set_active(&dir, "hamdi", false).is_err());
-        add(&dir, "sam", None, PW).unwrap();
+        add_as(&dir, "sam", None, PW, Role::Admin).unwrap();
         set_active(&dir, "hamdi", false).unwrap();
         assert!(set_active(&dir, "sam", false).is_err());
         std::fs::remove_dir_all(dir).unwrap();
@@ -970,5 +1083,175 @@ mod tests {
         assert_eq!(users.len(), 2);
         assert_eq!(users[0].id, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// `comptes.json` tel que la 2.2.0 l'écrit : trois comptes, tous « admin », dont un désactivé.
+    fn write_v220(dir: &Path) {
+        create(dir, "hamdi", PW, false).unwrap();
+        let hash = read_users(dir).unwrap().users[0].password_hash.clone();
+        let user = |id: &str, name: &str, active: bool| {
+            serde_json::json!({
+                "id": id, "username": name, "display_name": name, "password_hash": hash,
+                "role": "admin", "active": active, "created": 1.0,
+                "session_epoch": 0, "access_epoch": 0,
+            })
+        };
+        let file = serde_json::json!({"version": 1, "users": [
+            user("a1", "Hamdi", true), user("b2", "Lea", true), user("c3", "Tom", false),
+        ]});
+        std::fs::write(dir.join(USERS_FILE), file.to_string()).unwrap();
+    }
+
+    /// Deux personnes se retirent le rôle l'une à l'autre au même instant : une seule y arrive.
+    #[test]
+    fn simultaneous_demotions_leave_one_administrator() {
+        let dir = temp("roles-ensemble");
+        add(&dir, "a", None, PW).unwrap();
+        add_as(&dir, "b", None, PW, Role::Admin).unwrap();
+        let store = AccountStore::open(&dir).unwrap();
+        for _ in 0..20 {
+            let done = std::thread::scope(|s| {
+                let run = |who: &'static str| {
+                    let dir = &dir;
+                    s.spawn(move || set_role(dir, who, Role::Member).is_ok())
+                };
+                let (a, b) = (run("a"), run("b"));
+                while !(a.is_finished() && b.is_finished()) {
+                    store.users();
+                }
+                [a.join().unwrap(), b.join().unwrap()]
+            });
+            assert_eq!(done.iter().filter(|ok| **ok).count(), 1);
+            // Le serveur voit le même rôle que le fichier, sans attendre une autre écriture.
+            let roles = |users: Vec<User>| users.iter().map(|u| u.role).collect::<Vec<_>>();
+            assert_eq!(roles(store.users()), roles(list(&dir).unwrap()));
+            set_role(&dir, "a", Role::Admin).unwrap();
+            set_role(&dir, "b", Role::Admin).unwrap();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn after_the_update_everybody_stays_an_administrator_until_someone_chooses() {
+        let dir = temp("roles-220");
+        write_v220(&dir);
+        let store = AccountStore::open(&dir).unwrap();
+        assert!(store.users().iter().all(|u| u.role == Role::Admin));
+        granted(store.verify("Lea", PW));
+        assert!(store.is_current("b2", 0), "les sessions ouvertes tiennent");
+        assert!(roles_to_review(&dir).unwrap());
+
+        assert_eq!(
+            set_role(&dir, "lea", Role::Member).unwrap().role,
+            Role::Member
+        );
+        assert_eq!(store.user("b2").unwrap().role, Role::Member);
+        assert!(
+            store.is_current("b2", 0),
+            "changer de rôle ne déconnecte pas"
+        );
+        assert!(
+            !roles_to_review(&dir).unwrap(),
+            "un seul administrateur actif"
+        );
+        set_role(&dir, "lea", Role::Admin).unwrap();
+        // Tom, désactivé, n'a pas été choisi : la question reste, jusqu'à « J'ai choisi ».
+        assert!(roles_to_review(&dir).unwrap());
+        mark_roles_reviewed(&dir).unwrap();
+        assert!(
+            !roles_to_review(&dir).unwrap(),
+            "choix fait, même à plusieurs"
+        );
+        // Un compte ajouté ensuite ne repose pas la question.
+        add_as(&dir, "ana", None, PW, Role::Admin).unwrap();
+        assert!(!roles_to_review(&dir).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Un ancien compte désactivé n'a pas été choisi : le réactiver pose la question.
+    #[test]
+    fn an_old_disabled_administrator_is_still_to_review_when_reactivated() {
+        let dir = temp("roles-reactive");
+        write_v220(&dir);
+        set_active(&dir, "lea", false).unwrap();
+        assert!(!roles_to_review(&dir).unwrap(), "un seul actif");
+        add(&dir, "sam", None, PW).unwrap();
+        set_active(&dir, "tom", true).unwrap();
+        assert!(roles_to_review(&dir).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Revenir à la 2.2.0 : elle lit le fichier (son `role` ne connaît que « admin »). Si elle le
+    /// réécrit, les rôles s'effacent : tout le monde redevient administrateur, et on le redemande.
+    #[test]
+    fn version_2_2_0_still_reads_the_file_and_locks_nobody_out() {
+        #[derive(Clone, Copy, Serialize, Deserialize)]
+        #[serde(rename_all = "lowercase")]
+        enum OldRole {
+            Admin,
+        }
+        #[derive(Serialize, Deserialize)]
+        struct OldUser {
+            id: String,
+            username: String,
+            display_name: String,
+            password_hash: String,
+            role: OldRole,
+            active: bool,
+            created: f64,
+            session_epoch: u64,
+            access_epoch: u64,
+        }
+        #[derive(Serialize, Deserialize)]
+        struct OldFile {
+            version: u32,
+            users: Vec<OldUser>,
+        }
+        let dir = temp("roles-retour");
+        write_v220(&dir);
+        set_role(&dir, "lea", Role::Member).unwrap();
+        add(&dir, "sam", None, PW).unwrap();
+        mark_roles_reviewed(&dir).unwrap();
+        let path = dir.join(USERS_FILE);
+        let old: OldFile = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(old.users.len(), 4);
+        std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+        assert!(list(&dir).unwrap().iter().all(|u| u.role == Role::Admin));
+        assert!(roles_to_review(&dir).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn there_is_always_an_active_administrator() {
+        let dir = temp("roles-dernier");
+        // Le premier compte est administrateur, même demandé « membre ».
+        assert_eq!(add(&dir, "hamdi", None, PW).unwrap().role, Role::Admin);
+        assert!(
+            !roles_to_review(&dir).unwrap(),
+            "rien à revoir sur une maison neuve"
+        );
+        assert_eq!(add(&dir, "sam", None, PW).unwrap().role, Role::Member);
+        for refused in [
+            set_role(&dir, "hamdi", Role::Member),
+            set_active(&dir, "hamdi", false),
+        ] {
+            let why = format!("{:#}", refused.unwrap_err());
+            assert!(why.contains("dernier administrateur"), "{why}");
+        }
+        // Un administrateur désactivé ne compte pas.
+        set_role(&dir, "sam", Role::Admin).unwrap();
+        set_active(&dir, "sam", false).unwrap();
+        assert!(set_role(&dir, "hamdi", Role::Member).is_err());
+        set_active(&dir, "sam", true).unwrap();
+        assert_eq!(
+            set_role(&dir, "hamdi", Role::Member).unwrap().role,
+            Role::Member
+        );
+        assert!(set_role(&dir, "sam", Role::Member).is_err());
+        // `create-account --replace` : un seul compte, administrateur.
+        create(&dir, "neuf", PW, true).unwrap();
+        assert_eq!(list(&dir).unwrap()[0].role, Role::Admin);
+        assert!(set_role(&dir, "inconnu", Role::Admin).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

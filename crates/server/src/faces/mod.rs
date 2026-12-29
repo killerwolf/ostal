@@ -932,17 +932,44 @@ impl Faces {
         slot: usize,
         person: Option<&str>,
     ) -> Result<(), FacesError> {
+        self.correct(hub, event_id, slot, person, None)
+    }
+
+    /// « Ce n'est pas moi » : retire **mon** nom de ce visage. Refusé si le visage de ce rang porte (ou
+    /// porte désormais) un autre nom : vérifié sous le même verrou que la correction.
+    pub fn not_me(
+        &self,
+        hub: &Hub,
+        event_id: &str,
+        slot: usize,
+        me: &str,
+    ) -> Result<(), FacesError> {
+        self.correct(hub, event_id, slot, None, Some(me))
+    }
+
+    fn correct(
+        &self,
+        hub: &Hub,
+        event_id: &str,
+        slot: usize,
+        person: Option<&str>,
+        only_if: Option<&str>,
+    ) -> Result<(), FacesError> {
+        let settings = self.settings();
+        // Le verrou d'abord : un oubli ou une autre correction peut décaler les rangs.
+        let mut library = lock(&self.library);
         let current = hub
             .detection()
             .store()
             .get(event_id)
             .and_then(|e| e.faces.get(slot).cloned())
             .ok_or(FacesError::NotFound)?;
+        if only_if.is_some() && current.person.as_deref() != only_if {
+            return Err(FacesError::NotFound);
+        }
         if current.person.as_deref() == person {
             return Ok(());
         }
-        let settings = self.settings();
-        let mut library = lock(&self.library);
         // Toutes les signatures de ce visage (plusieurs si deux visages ont été réunis).
         let signatures = library.find_all_by_link(event_id, slot);
         if signatures.is_empty() {

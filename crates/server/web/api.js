@@ -38,7 +38,13 @@ export const hasToken = () => token !== null;
  *  connu (session ouverte avant cette version). Le serveur ne le renvoie pas : il reste ici. */
 export const account = () => accountName;
 
+let sessions = 0;
+/** Le numéro de la session ouverte ici : il change à chaque connexion et déconnexion. Une réponse demandée par une
+ *  session ne vaut plus pour la suivante. */
+export const sessionNumber = () => sessions;
+
 function save(value, account = "") {
+  sessions += 1;
   token = value;
   accountName = value ? account : "";
   try {
@@ -118,6 +124,27 @@ export class ApiError extends Error {
 const unauthorizedListeners = new Set();
 export const onUnauthorized = (fn) => unauthorizedListeners.add(fn);
 
+const forbiddenListeners = new Set();
+/** Un refus du serveur (403) : le compte est peut-être devenu membre, l'app relit ses droits. */
+export const onForbidden = (fn) => forbiddenListeners.add(fn);
+
+/** Ce compte est-il administrateur ? (`GET /api/me`.) Un serveur d'avant les droits n'a pas la route : tout y est
+ *  permis. Sans réponse, un second essai peu après, puis `known` reste vrai : c'est le serveur qui décide de toute façon. */
+export async function loadAdmin(known, get = (path) => request("GET", path), wait = () => new Promise((done) => setTimeout(done, 5000)), session = sessionNumber) {
+  const mine = session();
+  for (let left = 2; ; ) {
+    try { return (await get("/api/me")).admin !== false; }
+    catch (error) {
+      if (error?.status === 404) return true;
+      left -= 1;
+      // Seulement une coupure ou une panne du serveur, et jamais au nom d'une autre session.
+      if (!left || (error?.status > 0 && error.status < 500)) return known;
+      await wait();
+      if (session() !== mine) return known;
+    }
+  }
+}
+
 /** Le délai d'une requête (réponse lue en entier) : sur un réseau figé, `fetch` attendrait des minutes.
  *  Une route que le Mac met longtemps à servir donne le sien (`{ timeout }`). */
 export const REQUEST_TIMEOUT_MS = 30_000;
@@ -129,6 +156,7 @@ async function exchange(path, init, timeout, read) {
   const timer = setTimeout(() => abort.abort(), timeout);
   const silent = () => new ApiError(0, abort.signal.aborted ? "timeout" : "network", HOUSE_SILENT, undefined, houseHint());
   const headers = { ...init.headers };
+  const session = sessions;
   if (token) headers.Authorization = `Bearer ${token}`;
   try {
     let response;
@@ -141,10 +169,12 @@ async function exchange(path, init, timeout, read) {
     if (abort.signal.aborted) throw silent(); // coupée pendant la lecture : jamais une réponse à moitié
     if (response.ok) return result;
     const error = result?.error ?? {};
-    if (response.status === 401 && path !== "/api/login") {
+    // Le refus tardif d'une session fermée ne ferme pas la suivante.
+    if (response.status === 401 && path !== "/api/login" && session === sessions) {
       save(null);
       unauthorizedListeners.forEach((fn) => fn());
     }
+    if (response.status === 403) forbiddenListeners.forEach((fn) => fn());
     throw new ApiError(response.status, error.code ?? "unknown", error.detail, error.retry_after_s);
   } finally {
     clearTimeout(timer);

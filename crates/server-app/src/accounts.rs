@@ -8,11 +8,11 @@
 
 use std::path::{Path, PathBuf};
 
-use ostal_server::audit::{Action, AuditLog, Entry, Who};
+use ostal_server::audit::{role_entry, Action, AuditLog, Entry, Who};
 use ostal_server::hub::Hub;
 use ostal_server::net::Auth;
 use ostal_server::persistence::SERVER_DIR;
-use ostal_server::security::account::{self, User};
+use ostal_server::security::account::{self, Role, User};
 use protocol::wire::{connection_kind_label, last_seen_label, via_label};
 
 /// Le message quand le fichier des comptes ne peut pas être lu (le détail va au journal).
@@ -65,6 +65,8 @@ pub struct NewAccount {
     pub username: String,
     pub password: String,
     pub confirm: String,
+    /// Tous les droits, au lieu de ceux d'un membre.
+    pub admin: bool,
 }
 
 impl NewAccount {
@@ -87,11 +89,17 @@ impl NewAccount {
 /// Crée le compte (calcul du mot de passe : à lancer hors du fil principal).
 pub fn add(data_dir: &Path, form: &NewAccount) -> Result<User, String> {
     form.check()?;
-    let user = account::add(
+    let role = if form.admin {
+        Role::Admin
+    } else {
+        Role::Member
+    };
+    let user = account::add_as(
         &dir(data_dir),
         form.username.trim(),
         Some(form.display_name.trim()),
         &form.password,
+        role,
     )
     .map_err(|e| format!("{e:#}"))?;
     record(data_dir, Action::UserCreated, &user.display_name);
@@ -122,6 +130,43 @@ pub fn set_active(data_dir: &Path, user_id: &str, active: bool) -> Result<User, 
     };
     record(data_dir, action, &user.display_name);
     Ok(user)
+}
+
+/// Donne un rôle à un compte. Le dernier administrateur actif reste administrateur.
+pub fn set_role(data_dir: &Path, user_id: &str, role: Role) -> Result<User, String> {
+    let dir = dir(data_dir);
+    let user = account::set_role(&dir, user_id, role).map_err(|e| format!("{e:#}"))?;
+    AuditLog::open(&dir).record(role_entry(&user, &Who::server_app()));
+    Ok(user)
+}
+
+/// Reste-t-il à choisir qui est administrateur ? Illisible : non (la page Comptes le dit déjà).
+pub fn roles_to_review(data_dir: &Path) -> bool {
+    account::roles_to_review(&dir(data_dir)).unwrap_or(false)
+}
+
+/// Le choix des administrateurs est fait.
+pub fn mark_roles_reviewed(data_dir: &Path) -> Result<(), String> {
+    account::mark_roles_reviewed(&dir(data_dir)).map_err(|e| format!("{e:#}"))
+}
+
+/// « Administrateur », « Membre » : le rôle, en tête d'une phrase.
+pub fn role_label(role: Role) -> &'static str {
+    match role {
+        Role::Admin => "Administrateur",
+        Role::Member => "Membre",
+    }
+}
+
+/// Ce que chaque rôle peut faire, sur la fiche et à la création.
+pub const ADMIN_HELP: &str = "Un administrateur peut tout faire, y compris exporter les clés de la maison, ajouter ou retirer un appareil et modifier les automatismes et le plan.";
+pub const MEMBER_HELP: &str =
+    "Un membre voit la maison, commande les appareils et change le mode. Rien d'autre.";
+
+/// Ce compte est-il le seul administrateur actif ? Il ne peut ni devenir membre, ni être désactivé.
+pub fn is_last_admin(users: &[User], id: &str) -> bool {
+    let mut admins = users.iter().filter(|u| u.active && u.role == Role::Admin);
+    admins.next().is_some_and(|u| u.id == id) && admins.next().is_none()
 }
 
 /// Ce compte est-il le seul à pouvoir encore se connecter ?
@@ -261,6 +306,7 @@ mod tests {
             username: user.into(),
             password: pw.into(),
             confirm: confirm.into(),
+            admin: false,
         }
     }
 
@@ -330,6 +376,29 @@ mod tests {
         let refused = set_active(&data, &hamdi.id, false).unwrap_err();
         assert!(refused.contains("dernier compte actif"), "{refused}");
         assert!(set_active(&data, &sam.id, true).unwrap().active);
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
+    fn roles_are_chosen_here_and_the_last_administrator_stays() {
+        let data = temp("roles");
+        account::create(&dir(&data), "hamdi", PW, false).unwrap();
+        let sam = add(&data, &form("Sam", "sam", PW, PW)).unwrap();
+        assert_eq!(sam.role, Role::Member, "membre si on ne coche rien");
+        let users = list(&data).unwrap();
+        let hamdi = users[0].id.clone();
+        assert!(is_last_admin(&users, &hamdi) && !is_last_admin(&users, &sam.id));
+        assert!(set_role(&data, &hamdi, Role::Member)
+            .unwrap_err()
+            .contains("dernier administrateur"));
+        assert!(!roles_to_review(&data));
+        set_role(&data, &sam.id, Role::Admin).unwrap();
+        let users = list(&data).unwrap();
+        assert!(!is_last_admin(&users, &hamdi));
+        let lines = AuditLog::open(&dir(&data)).read(&Default::default());
+        assert!(lines
+            .iter()
+            .any(|l| l.action == Action::RoleChanged && l.target.as_deref() == Some("Sam")));
         let _ = std::fs::remove_dir_all(data);
     }
 
