@@ -602,11 +602,22 @@ pub async fn next_json(ws: &mut WebSocketStream<Tls>, timeout: Duration) -> Opti
         let left = deadline.saturating_duration_since(Instant::now());
         match tokio::time::timeout(left, ws.next()).await {
             Err(_) => panic!("délai dépassé en attendant un message WebSocket"),
-            Ok(None) | Ok(Some(Err(_))) => return None,
+            // La raison d'une coupure, visible seulement si l'essai échoue.
+            Ok(None) => {
+                eprintln!("WebSocket terminé sans fermeture");
+                return None;
+            }
+            Ok(Some(Err(e))) => {
+                eprintln!("WebSocket coupé : {e}");
+                return None;
+            }
             Ok(Some(Ok(Message::Text(text)))) => {
                 return Some(serde_json::from_str(text.as_str()).unwrap())
             }
-            Ok(Some(Ok(Message::Close(_)))) => return None,
+            Ok(Some(Ok(Message::Close(frame)))) => {
+                eprintln!("WebSocket fermé par le serveur : {frame:?}");
+                return None;
+            }
             Ok(Some(Ok(_))) => continue,
         }
     }
