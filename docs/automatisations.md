@@ -161,7 +161,8 @@ service, chez tout le monde, et l'app dit que l'enregistrement a échoué. Il en
 - **Le second essai ne défait rien.** Il est abandonné si la règle n'est plus voulue, si un ordre **plus
   récent** a été donné à l'appareil (dans l'app ou par une autre règle : le dernier ordre demandé gagne),
   même si cet ordre a échoué. Une personne qui demande **la même chose** que la règle n'annule rien : si
-  son ordre échoue aussi, la règle réessaie quand même. Il est aussi abandonné,
+  son ordre échoue aussi, la règle réessaie quand même. Pour un volet Somfy dont le service reste en
+  panne, ce second essai peut être refusé sans être envoyé : la notification le dit. Il est aussi abandonné,
   pour « Quand le mode devient X », si la maison n'est plus en X. À son retour, l'appareil dit
   d'abord son état (30 secondes au plus) : le même qu'avant la panne, l'ordre part ; déjà celui voulu, il
   n'y a rien à faire ; un autre, quelqu'un y a touché (au mur, par exemple) et l'ordre est abandonné. Une

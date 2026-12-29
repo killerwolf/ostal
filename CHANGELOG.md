@@ -12,7 +12,7 @@ Les téléchargements de chaque version sont sur la
 
 ### Corrections
 
-- **Un volet ou une lampe qu'une règle n'a pas pu commander est bien réessayé, même si vous demandez la même chose entre-temps** ([doc](docs/automatisations.md)) : avant, votre ordre annulait le second essai de la règle, même quand il échouait lui aussi, et le volet restait ouvert. Demander le contraire l'annule toujours.
+- **Un volet ou une lampe qu'une règle n'a pas pu commander est bien réessayé, même si vous demandez la même chose entre-temps** ([doc](docs/automatisations.md)) : avant, votre ordre annulait le second essai de la règle, même quand il échouait lui aussi, et le volet restait ouvert. Demander le contraire l'annule toujours. Si le service Somfy reste en panne, le second essai peut encore échouer.
 
 ## [2.2.0] - 2026-12-24
 
