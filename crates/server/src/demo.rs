@@ -605,8 +605,8 @@ async fn run(mut commands: mpsc::UnboundedReceiver<Command>, ui: EventSink) {
                     Command::DetectionDescribed { event } => {
                         let _ = engine_tx.send(automation::EngineCommand::Described(event));
                     }
-                    Command::ExtensionOrder(node_id) => {
-                        actuator.orders().next(node_id);
+                    Command::ExtensionOrder(node_id, command) => {
+                        actuator.orders().by_hand(node_id, automation::Order::Cover(command));
                     }
                     Command::ExtensionDevice(event) => {
                         let _ = engine_tx.send(automation::EngineCommand::Device(event));
@@ -620,7 +620,7 @@ async fn run(mut commands: mpsc::UnboundedReceiver<Command>, ui: EventSink) {
                         }
                     }
                     Command::SetCover { node_id, command, request } => {
-                        actuator.orders().next(node_id);
+                        actuator.orders().by_hand(node_id, automation::Order::Cover(command));
                         let name = infos.get(&node_id).map_or_else(|| format!("{node_id:016X}"), |i| i.name.clone());
                         let what = format!("{name} : {}", command.label().to_lowercase());
                         let result = actuator.set_cover(node_id, command).await;
@@ -631,7 +631,7 @@ async fn run(mut commands: mpsc::UnboundedReceiver<Command>, ui: EventSink) {
                         }
                     }
                     Command::SetOnOff { node_id, command, request } => {
-                        actuator.orders().next(node_id);
+                        actuator.orders().by_hand(node_id, automation::Order::Switch(command));
                         let name = infos.get(&node_id).map_or_else(|| format!("{node_id:016X}"), |i| i.name.clone());
                         let what = format!("{name} : {}", command.label().to_lowercase());
                         let result = actuator.set_on_off(node_id, command).await;

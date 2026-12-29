@@ -23,7 +23,7 @@ use tokio::sync::{mpsc, Notify};
 use tokio::task::JoinHandle;
 
 use crate::automation::{
-    self, Actuator, BoxFuture, CoverCommand, OnOffCommand, Orders, Undelivered,
+    self, Actuator, BoxFuture, CoverCommand, OnOffCommand, Order, Orders, Undelivered,
 };
 use crate::cover_reply::NotDone;
 use crate::events::{BridgeLink, Capabilities, Command, Event, EventSink, NodeInfo};
@@ -749,8 +749,8 @@ async fn run(
                     Command::DetectionDescribed { event } => {
                         let _ = engine_tx.send(automation::EngineCommand::Described(event));
                     }
-                    Command::ExtensionOrder(node_id) => {
-                        actuator.orders().next(node_id);
+                    Command::ExtensionOrder(node_id, command) => {
+                        actuator.orders().by_hand(node_id, Order::Cover(command));
                     }
                     Command::ExtensionDevice(event) => {
                         let _ = engine_tx.send(automation::EngineCommand::Device(event));
@@ -762,7 +762,7 @@ async fn run(
                         }
                     }
                     Command::SetCover { node_id, command, request } => {
-                        actuator.orders().next(node_id);
+                        actuator.orders().by_hand(node_id, Order::Cover(command));
                         let ctx = ctx.clone();
                         let actuator = actuator.clone();
                         tokio::spawn(async move {
@@ -780,7 +780,7 @@ async fn run(
                         });
                     }
                     Command::SetOnOff { node_id, command, request } => {
-                        actuator.orders().next(node_id);
+                        actuator.orders().by_hand(node_id, Order::Switch(command));
                         let ctx = ctx.clone();
                         let actuator = actuator.clone();
                         tokio::spawn(async move {
