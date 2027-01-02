@@ -92,7 +92,13 @@ impl Fixture {
         self.app.pump_network();
     }
 
+    /// Relié, et les droits déjà lus (administrateur) : aucune requête en attente.
     fn connect(&mut self, snapshot: Snapshot) {
+        self.connect_asking_rights(snapshot);
+        self.app.pending.retain(|_, p| !matches!(p, Pending::Me));
+    }
+
+    fn connect_asking_rights(&mut self, snapshot: Snapshot) {
         self.send(Event::Link(Link::Connected {
             server_version: "0.1.0".into(),
             server: "https://127.0.0.1:8443#AA".into(),
@@ -948,10 +954,10 @@ fn closing_the_window_sends_what_is_pending_and_never_blocks() {
     stored.floors[0].name = "Dernier mot".into();
     let body = serde_json::to_vec(&TextIds(stored)).unwrap();
     let tx = f.tx.clone();
-    // Le moteur numérote ses requêtes à partir de 1 : c'est la première.
+    // Le moteur numérote ses requêtes à partir de 1, et la première a lu les droits.
     let answer = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(40));
-        tx.send(ok_reply(1, body)).unwrap();
+        tx.send(ok_reply(2, body)).unwrap();
     });
     let started = Instant::now();
     f.app.flush_on_exit(Duration::from_secs(5));
@@ -3319,4 +3325,52 @@ fn a_failed_device_shows_the_attempt_in_progress_on_its_sheet() {
     assert!(view.has("Connexion… (nouvel essai en cours)"));
     assert!(view.has("Cet appareil ne répond plus"), "toujours en panne");
     assert!(!view.has("Nouvel essai automatique sous 8 s."));
+}
+
+/// Un membre : l'app relit ses droits à la liaison et après un refus, et retire ce qui serait refusé.
+#[test]
+fn a_member_sees_the_rules_and_the_plan_without_changing_them() {
+    let mut f = Fixture::new();
+    f.connect_asking_rights(snapshot(1, vec![]));
+    let me = |f: &mut Fixture, body: &str| {
+        let id = pending_of(f, |p| matches!(p, Pending::Me)).expect("GET /api/me");
+        f.send(ok_reply(id, body.as_bytes().to_vec()));
+        f.app.pump_network();
+    };
+    assert!(f.app.admin, "tant qu'on ne sait pas");
+    f.app.open_add();
+    // Une première lecture ratée : redemandée peu après.
+    let id = pending_of(&f, |p| matches!(p, Pending::Me)).unwrap();
+    f.send(Event::Reply {
+        id,
+        result: Err(NetError::Timeout),
+    });
+    f.app.pump_network();
+    f.app
+        .maintain_people(Instant::now() + Duration::from_secs(6));
+    me(&mut f, r#"{"name":"Sam","admin":false}"#);
+    assert!(!f.app.admin && !f.app.add_open && f.app.rules.locked && f.app.faces_view.locked);
+    f.app.plan.start_editing();
+    assert!(!f.app.plan.is_editing());
+
+    // Un refus fait relire les droits ; devenu administrateur, tout revient.
+    f.app.forget_device(1);
+    let id = pending_of(&f, |p| matches!(p, Pending::Command { .. })).unwrap();
+    f.send(err_reply(id, api_error(403, ErrorCode::Forbidden)));
+    f.app.pump_network();
+    me(&mut f, r#"{"name":"Sam","admin":true}"#);
+    assert!(f.app.admin && !f.app.rules.locked);
+    f.app.plan.start_editing();
+    assert!(f.app.plan.is_editing());
+}
+
+/// Un serveur d'avant les droits n'a pas la route : rien n'est retiré.
+#[test]
+fn an_older_server_keeps_everything_open() {
+    let mut f = Fixture::new();
+    f.connect_asking_rights(snapshot(1, vec![]));
+    let id = pending_of(&f, |p| matches!(p, Pending::Me)).unwrap();
+    f.send(err_reply(id, api_error(404, ErrorCode::NotFound)));
+    f.app.pump_network();
+    assert!(f.app.admin && !f.app.rules.locked);
 }

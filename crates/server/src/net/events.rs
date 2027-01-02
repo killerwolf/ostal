@@ -116,7 +116,7 @@ async fn remove(
     Extension(session): Extension<SessionInfo>,
     Path(id): Path<String>,
 ) -> Result<Response, ApiErr> {
-    require(&state, &session.user_id, Capability::ControlDevices)?;
+    require(&state, &session.user_id, Capability::EraseRecords)?;
     let id = checked(&id)?.to_string();
     let detection = state.hub.detection().clone();
     let removed = tokio::task::spawn_blocking(move || {

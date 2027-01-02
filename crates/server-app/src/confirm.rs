@@ -34,6 +34,10 @@ pub enum Confirmation {
     RemoveApiKey,
     /// Désactiver le compte d'une personne du foyer.
     DisableAccount { name: String },
+    /// Un administrateur devient membre.
+    MakeMember { name: String },
+    /// Un membre devient administrateur.
+    MakeAdmin { name: String },
     /// Couper la connexion d'un téléphone ou d'un ordinateur.
     /// `reopen` : les appareils abonnés aux notifications qu'elle oublie aussi, à rouvrir.
     CutConnection { name: String, reopen: Vec<String> },
@@ -134,6 +138,16 @@ impl Confirmation {
                 format!("Désactiver le compte de {name} ?"),
                 "Ses connexions, ses raccourcis et son widget cessent de marcher tout de suite, tant que le compte est désactivé. Le compte reste là : vous pouvez le réactiver, et ses raccourcis et son widget remarcheront.".into(),
                 "Désactiver",
+            ),
+            Confirmation::MakeMember { name } => (
+                format!("Faire de {name} un membre ?"),
+                "Cette personne pourra toujours voir la maison, commander les appareils et changer le mode. Le reste lui sera refusé tout de suite : exporter, ajouter ou retirer un appareil, modifier les automatismes et le plan. Ses agents d'IA cesseront de marcher ; ils remarcheront si elle redevient administratrice.".into(),
+                "Rendre membre",
+            ),
+            Confirmation::MakeAdmin { name } => (
+                format!("Donner tous les droits à {name} ?"),
+                "Cette personne pourra tout faire depuis son téléphone, y compris exporter les clés de la maison et retirer des appareils.".into(),
+                "Rendre administrateur",
             ),
             Confirmation::CutConnection { name, reopen } => (
                 format!("Couper la connexion « {name} » ?"),
@@ -330,6 +344,8 @@ mod tests {
             },
             Confirmation::RemoveApiKey,
             Confirmation::DisableAccount { name: "Sam".into() },
+            Confirmation::MakeMember { name: "Sam".into() },
+            Confirmation::MakeAdmin { name: "Sam".into() },
             Confirmation::CutConnection {
                 name: "iPhone de Sam".into(),
                 reopen: vec!["« iPad »".into()],

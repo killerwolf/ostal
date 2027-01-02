@@ -111,6 +111,11 @@ pub fn plan(
         agent_tokens::normalize_scopes(&request.scopes).map_err(|_| bad("droit inconnu"))?;
     // Le compte ne donne que ce qu'il a lui-même.
     let can = |c| rights.can(user_id, c);
+    if !can(Capability::UseAgents) {
+        return Err(forbidden(
+            "les agents d'IA sont réservés aux administrateurs de la maison",
+        ));
+    }
     if scopes.contains(&Scope::Control) && !can(Capability::ControlDevices) {
         return Err(forbidden(
             "ce compte n'a pas le droit de commander la maison",

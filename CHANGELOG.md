@@ -10,9 +10,18 @@ Les téléchargements de chaque version sont sur la
 
 ## [Unreleased]
 
+> **À faire une fois.** Si la maison a plusieurs comptes, ouvrez Ostal Server › Comptes et choisissez qui est administrateur. Jusque-là, tout le monde le reste, comme avant.
+
+### Sécurité
+
+- **Deux rôles pour les comptes : administrateur et membre** ([doc](docs/comptes-droits.md)). Un membre commande la maison, change le mode et voit tout, sauf les visages des autres ; seul un administrateur peut exporter ou importer une sauvegarde, ajouter ou retirer un appareil, changer les automatismes et le plan, effacer un historique ou un événement, gérer les visages et avoir des agents d'IA. Le serveur le vérifie à chaque demande.
+- **Un compte ajouté est membre**, sauf si vous cochez « Administrateur ». Il reste toujours au moins un administrateur.
+- **L'adresse des webhooks est cachée aux membres** : elle porte souvent une clé.
+
 ### Corrections
 
 - **Un volet ou une lampe qu'une règle n'a pas pu commander est bien réessayé, même si vous demandez la même chose entre-temps** ([doc](docs/automatisations.md)) : avant, votre ordre annulait le second essai de la règle, même quand il échouait lui aussi, et le volet restait ouvert. Demander le contraire l'annule toujours. Si le service Somfy reste en panne, le second essai peut encore échouer.
+- **Un blocage rare du serveur est évité** quand il cherche le nom d'un contact.
 
 ## [2.2.0] - 2026-12-24
 

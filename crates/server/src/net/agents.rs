@@ -31,7 +31,7 @@ use serde_json::{json, Value};
 
 use protocol::wire::{ApiError, ErrorCode};
 
-use super::routes::{ApiErr, ApiJson, Ctx};
+use super::routes::{require, ApiErr, ApiJson, Ctx};
 use super::AppState;
 use crate::agent_create;
 use crate::audit::{Action, Entry};
@@ -102,6 +102,7 @@ async fn list(
         "sensitive": sensitive.iter().map(u64::to_string).collect::<Vec<_>>(),
         // Ce que ce compte peut donner : jamais plus que ce qu'il a lui-même.
         "can": {
+            "create": state.hub.rights().can(&session.user_id, Capability::UseAgents),
             "control": state.hub.rights().can(&session.user_id, Capability::ControlDevices),
             "mode": state.hub.rights().can(&session.user_id, Capability::ChangeMode),
         },
@@ -139,6 +140,7 @@ async fn create(
     Extension(session): Extension<SessionInfo>,
     ApiJson(request): ApiJson<CreateRequest>,
 ) -> Result<Response, ApiErr> {
+    require(&state, &session.user_id, Capability::UseAgents)?;
     // La validation est celle de la fenêtre d'Ostal Server : `agent_create`.
     let wanted = agent_create::Request {
         label: request.label,

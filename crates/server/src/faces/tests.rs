@@ -770,9 +770,13 @@ fn correcting_an_event_face_moves_its_signature_and_teaches_the_server() {
 
     // « Ce n'est pas Anna » : le rang 0 redevient inconnu et sa signature retourne aux inconnus,
     // avec son lien (le groupe sait encore de quel événement elle vient).
-    f.faces()
-        .correct_event_face(&f.hub, &a.id, 0, None)
-        .unwrap();
+    // Hamdi ne peut pas le dire à la place d'Anna, même si les rangs ont bougé entre-temps.
+    assert!(matches!(
+        f.faces().not_me(&f.hub, &a.id, 0, HAMDI),
+        Err(FacesError::NotFound)
+    ));
+    assert_eq!(who(&a.id), vec![Some(ANNA.into()), Some(HAMDI.into())]);
+    f.faces().not_me(&f.hub, &a.id, 0, ANNA).unwrap();
     assert_eq!(who(&a.id), vec![None, Some(HAMDI.into())]);
     assert_eq!(f.faces().status(Some(ANNA)).my_signatures, 0);
     assert_eq!(f.faces().library().groups().len(), 1);

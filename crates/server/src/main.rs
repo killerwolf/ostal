@@ -29,8 +29,8 @@ use std::time::Duration;
 use rand::RngCore;
 
 use ostal_server::app::{Outcome, Server, ServerConfig};
-use ostal_server::audit::{self, Action, AuditLog, Entry, Filter, Who};
-use ostal_server::security::account::{self, AccountStore};
+use ostal_server::audit::{self, role_entry, Action, AuditLog, Entry, Filter, Who};
+use ostal_server::security::account::{self, AccountStore, Role};
 use ostal_server::security::{self, tls};
 use ostal_server::{backup, matter, persistence};
 
@@ -52,18 +52,24 @@ Usage :
                                  (jamais en argument). --replace remplace TOUS les comptes
                                  par celui-là et ferme toutes les sessions. Pour en ajouter
                                  d'autres : « user add »
-  ostal-server user add --username ID [--display-name NOM] [--password-stdin]
+  ostal-server user add --username ID [--display-name NOM] [--admin] [--password-stdin]
                      [--data-dir DOSSIER]
-                                 ajoute un compte (accès complet pour tous en V1)
+                                 ajoute un membre (voir, commander, changer le mode), ou un
+                                 administrateur avec --admin (tout, y compris exporter les clés)
+  ostal-server user promote --username ID [--data-dir DOSSIER]
+  ostal-server user demote --username ID [--data-dir DOSSIER]
+                                 rend un compte administrateur, ou membre ; le dernier
+                                 administrateur actif le reste
   ostal-server user list [--data-dir DOSSIER]
-                                 liste les comptes (jamais de mot de passe)
+                                 liste les comptes et leur rôle (jamais de mot de passe)
   ostal-server user passwd --username ID [--password-stdin] [--data-dir DOSSIER]
                                  définit un nouveau mot de passe et ferme toutes les sessions
                                  de ce compte, sans toucher aux autres
   ostal-server user disable --username ID [--data-dir DOSSIER]
   ostal-server user enable --username ID [--data-dir DOSSIER]
                                  désactive (ferme ses sessions) ou réactive un compte ; le
-                                 dernier compte actif ne peut pas être désactivé.
+                                 dernier compte actif et le dernier administrateur actif ne
+                                 peuvent pas être désactivés.
                                  Ces commandes agissent aussi sur un serveur qui tourne,
                                  sans redémarrage
   ostal-server agent add --username ID --label LIBELLÉ [--days N] [--data-dir DOSSIER]
@@ -622,13 +628,14 @@ fn prepare_accounts_dir(
     }
 }
 
-/// `user add|list|passwd|disable|enable` : comptes nominatifs.
+/// `user add|list|passwd|disable|enable|promote|demote` : comptes nominatifs et leur rôle.
 fn run_user(args: &[String]) -> ExitCode {
     let Some((action, rest)) = args.split_first() else {
-        return usage_error("user attend add, list, passwd, disable ou enable");
+        return usage_error("user attend add, list, passwd, disable, enable, promote ou demote");
     };
     let mut args = rest.to_vec();
     let from_stdin = take_flag(&mut args, "--password-stdin");
+    let admin = take_flag(&mut args, "--admin");
     let display_name = match take_value(&mut args, "--display-name") {
         Ok(v) => v,
         Err(e) => return usage_error(&e),
@@ -645,8 +652,14 @@ fn run_user(args: &[String]) -> ExitCode {
         return usage_error(&format!("Option inconnue : {unknown}"));
     }
     let action = action.as_str();
-    if !matches!(action, "add" | "list" | "passwd" | "disable" | "enable") {
+    if !matches!(
+        action,
+        "add" | "list" | "passwd" | "disable" | "enable" | "promote" | "demote"
+    ) {
         return usage_error(&format!("user {action} : commande inconnue"));
+    }
+    if action != "add" && admin {
+        return usage_error("--admin ne sert qu'avec « user add »");
     }
     if action != "add" && display_name.is_some() {
         return usage_error("--display-name ne sert qu'avec « user add »");
@@ -681,9 +694,16 @@ fn run_user(args: &[String]) -> ExitCode {
     let result: anyhow::Result<()> = (|| {
         match action {
             "add" => {
-                let user = account::add(&dir, &username, display_name.as_deref(), &password)?;
+                let role = if admin { Role::Admin } else { Role::Member };
+                let user =
+                    account::add_as(&dir, &username, display_name.as_deref(), &password, role)?;
                 record_account(&dir, Action::UserCreated, &user.display_name);
-                println!("Compte « {} » créé ({}).", user.username, user.display_name);
+                println!(
+                    "Compte « {} » créé ({}, {}).",
+                    user.username,
+                    user.display_name,
+                    user.role.label()
+                );
             }
             "list" => {
                 let users = account::list(&dir)?;
@@ -692,10 +712,11 @@ fn run_user(args: &[String]) -> ExitCode {
                 }
                 for u in users {
                     println!(
-                        "{}\t{}\t{}",
+                        "{}\t{}\t{}\t{}",
                         u.username,
                         u.display_name,
-                        if u.active { "actif" } else { "désactivé" }
+                        if u.active { "actif" } else { "désactivé" },
+                        u.role.label()
                     );
                 }
             }
@@ -707,6 +728,16 @@ fn run_user(args: &[String]) -> ExitCode {
                      Les raccourcis, le widget et les agents seront à réinstaller.",
                     user.username
                 );
+            }
+            "promote" | "demote" => {
+                let role = if action == "promote" {
+                    Role::Admin
+                } else {
+                    Role::Member
+                };
+                let user = account::set_role(&dir, &username, role)?;
+                AuditLog::open(&dir).record(role_entry(&user, &Who::command_line()));
+                println!("« {} » est {}.", user.username, user.role.label());
             }
             "disable" => {
                 let user = account::set_active(&dir, &username, false)?;
@@ -929,6 +960,9 @@ fn run_agent(args: &[String]) -> ExitCode {
                     .ok_or_else(|| anyhow::anyhow!("aucun compte avec cet identifiant"))?;
                 if !user.active {
                     anyhow::bail!("ce compte est désactivé");
+                }
+                if user.role != Role::Admin {
+                    anyhow::bail!("les agents d'IA sont réservés aux administrateurs de la maison");
                 }
                 let (info, token) = agents::add(
                     &dir,

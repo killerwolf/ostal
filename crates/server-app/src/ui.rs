@@ -576,6 +576,9 @@ struct App {
     /// chaque changement d'onglet et après chaque enregistrement.
     public: Option<String>,
     public_loaded: bool,
+    /// Il reste à choisir qui est administrateur (relu de temps en temps).
+    roles_to_review: bool,
+    roles_checked: Option<std::time::Instant>,
     /// Ce qui est tapé dans la case de l'adresse publique, et le dernier message (vrai : réussi).
     public_input: String,
     public_message: Option<(bool, String)>,
@@ -662,6 +665,8 @@ impl App {
             menu_was_open: false,
             public: None,
             public_loaded: false,
+            roles_to_review: false,
+            roles_checked: None,
             public_input: String::new(),
             public_message: None,
             relays: Vec::new(),

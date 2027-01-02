@@ -120,6 +120,14 @@ impl FileMenuState {
         }
     }
 
+    /// Un membre n'exporte pas, n'importe pas et n'ajoute pas d'appareil.
+    pub fn for_admin(mut self, admin: bool) -> Self {
+        self.export &= admin;
+        self.import &= admin;
+        self.add_device &= admin;
+        self
+    }
+
     /// Le mode en cours (`None` : menu Mode grisé). Ignoré sans liaison.
     pub fn with_mode(mut self, mode: Option<HomeMode>) -> Self {
         self.mode = mode.filter(|_| self.views);
@@ -879,6 +887,22 @@ mod tests {
         assert!(off.allows(MenuCommand::Logout));
         let on = FileMenuState::new(true, true);
         assert!(on.allows(MenuCommand::Export) && on.allows(MenuCommand::Import));
+    }
+
+    #[test]
+    fn a_member_keeps_the_everyday_items_only() {
+        let s = FileMenuState::new(true, true)
+            .with_mode(Some(HomeMode::Nuit))
+            .for_admin(false);
+        for refused in [
+            MenuCommand::Export,
+            MenuCommand::Import,
+            MenuCommand::AddDevice,
+        ] {
+            assert!(!s.allows(refused));
+        }
+        assert!(s.allows(MenuCommand::Connections) && s.allows(MenuCommand::Go(Place::Rules)));
+        assert!(s.allows(MenuCommand::SetMode(HomeMode::Absent)));
     }
 
     #[test]

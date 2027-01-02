@@ -127,6 +127,8 @@ fn import_keeps_account_certificate_and_sessions() {
     .unwrap();
 
     let mut first = Server::start(&dir);
+    // Un membre : son rôle survit à l'import, comme les comptes (fichier comparé plus bas).
+    ostal_server::security::account::add(&dir.join("serveur"), "sam", None, PASSWORD).unwrap();
     let fingerprint = first.fingerprint.clone();
     let client = first.client();
     let secret_dir = dir.join("serveur");

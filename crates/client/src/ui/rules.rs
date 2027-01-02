@@ -37,6 +37,8 @@ pub struct RulesView {
     /// Les comptes qui ont donné leur accord à la reconnaissance des visages (identifiant, nom),
     /// pour le filtre « de … » du déclencheur « détection » : recopiés par la fenêtre.
     pub people: Vec<(String, String)>,
+    /// Compte membre : les règles se lisent sans se modifier.
+    pub locked: bool,
     set: RuleSet,
     selected: Option<u64>,
     confirm_delete: bool,
@@ -578,6 +580,7 @@ impl RulesView {
         Self {
             cameras: Vec::new(),
             people: Vec::new(),
+            locked: false,
             set: RuleSet::default(),
             selected: None,
             confirm_delete: false,
@@ -712,7 +715,7 @@ impl RulesView {
         let mut retry: Option<u64> = None;
 
         ui.horizontal(|ui| {
-            if ui.button("+ Nouvelle règle").clicked() {
+            if !self.locked && ui.button("+ Nouvelle règle").clicked() {
                 let id = self.set.next_id();
                 self.set.rules.push(Rule::new(id));
                 self.selected = Some(id);
@@ -720,9 +723,13 @@ impl RulesView {
             }
             // Une ligne discrète, au lieu d'un paragraphe sous le titre.
             ui.label(
-                RichText::new("Les règles s'exécutent sur le serveur, tant qu'il tourne.")
-                    .small()
-                    .color(theme::palette(ui).text_secondary),
+                RichText::new(if self.locked {
+                    "Vous voyez les règles. Seul un administrateur de la maison peut les modifier."
+                } else {
+                    "Les règles s'exécutent sur le serveur, tant qu'il tourne."
+                })
+                .small()
+                .color(theme::palette(ui).text_secondary),
             );
         });
         self.remote_banner(ui);
@@ -833,12 +840,16 @@ impl RulesView {
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
                                         ui.horizontal(|ui| {
-                                            let switch = theme::toggle_switch(
-                                                ui,
-                                                &mut rule.enabled,
-                                                "Activée",
-                                            )
-                                            .on_hover_text("Activée");
+                                            let switch = ui
+                                                .add_enabled_ui(!self.locked, |ui| {
+                                                    theme::toggle_switch(
+                                                        ui,
+                                                        &mut rule.enabled,
+                                                        "Activée",
+                                                    )
+                                                })
+                                                .inner
+                                                .on_hover_text("Activée");
                                             #[cfg(test)]
                                             if row == 0 {
                                                 self.first_switch = switch.rect;
@@ -890,7 +901,9 @@ impl RulesView {
                                                         .size(12.0)
                                                         .color(p.error),
                                                     );
-                                                    if ui.small_button("Réessayer").clicked() {
+                                                    if !self.locked
+                                                        && ui.small_button("Réessayer").clicked()
+                                                    {
                                                         retry = Some(rule.id);
                                                     }
                                                 });
@@ -928,7 +941,9 @@ impl RulesView {
             egui::ScrollArea::vertical()
                 .auto_shrink(false)
                 .show(ui, |ui| {
-                    let (c, a) = self.editor(ui, idx, devices);
+                    let (c, a) = ui
+                        .add_enabled_ui(!self.locked, |ui| self.editor(ui, idx, devices))
+                        .inner;
                     changed |= c;
                     if let Some(a) = a {
                         action = a;

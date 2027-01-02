@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, RichText};
 use ostal_server::hub::Hub;
 use ostal_server::net::Auth;
-use ostal_server::security::account::User;
+use ostal_server::security::account::{Role, User};
 use ostal_server_app::accounts::{self, ConnectionRow, NewAccount};
 use ostal_server_app::confirm::{self, Confirmation};
 use ostal_server_app::controller::Notice;
@@ -43,6 +43,7 @@ enum Job {
     Add,
     Password,
     Active(bool),
+    Role,
 }
 
 struct Done {
@@ -63,6 +64,8 @@ pub struct AccountsUi {
     users: Vec<User>,
     loaded_at: Option<Instant>,
     load_error: Option<String>,
+    /// Personne n'a encore choisi, sur ce Mac, qui est administrateur.
+    review: bool,
     add: NewAccount,
     password: PasswordForm,
     job: Option<Receiver<Done>>,
@@ -107,6 +110,7 @@ impl AccountsUi {
             Ok(users) => {
                 self.users = users;
                 self.load_error = None;
+                self.review = accounts::roles_to_review(data_dir);
             }
             Err(e) => self.load_error = Some(e),
         }
@@ -173,6 +177,12 @@ impl AccountsUi {
                     user.display_name
                 )));
             }
+            (Job::Role, Ok(user)) => {
+                self.notice = Some(Notice::Ok(match user.role {
+                    Role::Admin => format!("{} est administrateur.", user.display_name),
+                    Role::Member => format!("{} est membre.", user.display_name),
+                }));
+            }
             (_, Err(e)) => self.notice = Some(Notice::Err(e)),
         }
     }
@@ -202,7 +212,7 @@ impl AccountsUi {
         self.refresh(ctx, data_dir, auth);
         let busy = self.job.is_some();
         let ask = match self.view.clone() {
-            View::List => self.list(ui, busy),
+            View::List => self.list(ui, data_dir, busy),
             View::Detail(id) => self.detail(ui, ctx, data_dir, hub, &id, busy),
             View::Connections => {
                 self.connections_page(ui);
@@ -297,7 +307,7 @@ impl AccountsUi {
 
     // ---- la liste --------------------------------------------------------------------------
 
-    fn list(&mut self, ui: &mut egui::Ui, busy: bool) -> Option<Ask> {
+    fn list(&mut self, ui: &mut egui::Ui, data_dir: &Path, busy: bool) -> Option<Ask> {
         let p = theme::palette(ui);
         let mut ask = None;
         let count = match self.users.len() {
@@ -312,12 +322,48 @@ impl AccountsUi {
         if let Some(e) = &self.load_error {
             widgets::error_line(ui, e);
         }
+        let mut reviewed = false;
+        if self.review {
+            widgets::card(ui, |ui| {
+                ui.label(RichText::new("Qui est administrateur ?").strong());
+                let admins = self
+                    .users
+                    .iter()
+                    .filter(|u| u.active && u.role == Role::Admin)
+                    .count();
+                ui.label(format!("{admins} comptes sont administrateurs : chacun peut exporter les clés de la maison. La mise à jour n'a enlevé ce droit à personne. Ouvrez un compte pour en faire un membre."));
+                let asleep = self
+                    .users
+                    .iter()
+                    .filter(|u| !u.active && u.role == Role::Admin)
+                    .count();
+                if asleep > 0 {
+                    ui.label("Un compte désactivé garde son rôle : vérifiez aussi les comptes désactivés.");
+                }
+                ui.add_space(6.0);
+                reviewed = ui
+                    .add_enabled(!busy, egui::Button::new("J'ai choisi"))
+                    .clicked();
+            });
+        }
+        if reviewed {
+            self.notice = accounts::mark_roles_reviewed(data_dir)
+                .err()
+                .map(Notice::Err);
+            self.reload(data_dir);
+        }
         let mut open: Option<String> = None;
         if !self.users.is_empty() {
             widgets::section(ui, "Chacun a son identifiant et son mot de passe", |ui| {
                 for user in &self.users {
                     let n = self.rows.iter().filter(|r| r.user_id == user.id).count();
-                    let state = if user.active { "actif" } else { "désactivé" };
+                    let state = if user.active {
+                        user.role.label()
+                    } else if user.role == Role::Admin {
+                        "désactivé, administrateur"
+                    } else {
+                        "désactivé"
+                    };
                     let value = format!("{state} · {}", accounts::count_label(n));
                     let level = if user.active { Level::Ok } else { Level::Info };
                     if widgets::nav_row(ui, level, &user.display_name, &value) {
@@ -397,6 +443,15 @@ impl AccountsUi {
                 true,
                 "",
                 None,
+            );
+            ui.checkbox(&mut add.admin, "Administrateur de la maison");
+            widgets::hint(
+                ui,
+                if add.admin {
+                    accounts::ADMIN_HELP
+                } else {
+                    accounts::MEMBER_HELP
+                },
             );
             if let Err(e) = &check {
                 if dirty {
@@ -499,8 +554,23 @@ impl AccountsUi {
         }
 
         let last_active = accounts::is_last_active(&self.users, &user.id);
-        let (mut new_password, mut disable) = (false, false);
+        let last_admin = accounts::is_last_admin(&self.users, &user.id);
+        let (mut new_password, mut disable, mut change_role) = (false, false, false);
         widgets::section(ui, "Gérer le compte", |ui| {
+            let (help, action) = match user.role {
+                Role::Admin => (accounts::ADMIN_HELP, "Rendre membre…"),
+                Role::Member => (accounts::MEMBER_HELP, "Rendre administrateur…"),
+            };
+            let value = format!("{}. {help}", accounts::role_label(user.role));
+            change_role =
+                widgets::value_row(ui, "Rôle", &value, (!last_admin).then_some(action)) && !busy;
+            if last_admin {
+                widgets::hint(
+                    ui,
+                    "C'est le seul administrateur : nommez-en un autre avant de changer son rôle.",
+                );
+            }
+            ui.separator();
             new_password = widgets::value_row(
                 ui,
                 "Mot de passe",
@@ -512,7 +582,7 @@ impl AccountsUi {
                 ui.label("Désactivé, le compte reste là : ses connexions, ses raccourcis et son widget cessent de marcher jusqu'à sa réactivation.");
                 disable = ui
                     .add_enabled(
-                        !busy && !last_active,
+                        !busy && !last_active && !last_admin,
                         egui::Button::new("Désactiver le compte…"),
                     )
                     .clicked();
@@ -522,6 +592,11 @@ impl AccountsUi {
                         ui,
                         "C'est le seul compte actif : le désactiver empêcherait toute connexion.",
                     );
+                } else if last_admin {
+                    widgets::hint(
+                        ui,
+                        "C'est le seul administrateur : nommez-en un autre avant de le désactiver.",
+                    );
                 }
             }
         });
@@ -530,6 +605,18 @@ impl AccountsUi {
         if new_password {
             self.notice = None;
             self.password.open = true;
+        } else if change_role {
+            let name = user.display_name.clone();
+            let (role, question) = match user.role {
+                Role::Admin => (Role::Member, Confirmation::MakeMember { name }),
+                Role::Member => (Role::Admin, Confirmation::MakeAdmin { name }),
+            };
+            if confirm::ask(&question) {
+                let id = user.id.clone();
+                self.spawn(ctx, data_dir, Job::Role, move |dir| {
+                    accounts::set_role(&dir, &id, role)
+                });
+            }
         } else if disable
             && confirm::ask(&Confirmation::DisableAccount {
                 name: user.display_name.clone(),

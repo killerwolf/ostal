@@ -6,21 +6,21 @@
 //! | `GET /api/faces/status` | `FacesStatusView` : moteur, interrupteur (**lecture seule**), seuils |
 //! | `PUT /api/faces/settings` | **refusé à tous** (403) : l'interrupteur se règle dans Ostal Server, sur le Mac |
 //! | `GET /api/faces/groups` | `FaceGroupsResponse` : groupes d'inconnus, personnes, comptes qui ont accepté |
-//! | `POST /api/faces/groups/{id}/assign {person}` | « C'est… » : tout le groupe passe à ce compte (droit « commandes ») |
-//! | `POST /api/faces/groups/{a}/merge {b}` | réunit deux groupes (droit « commandes ») |
-//! | `POST /api/faces/groups/{id}/ignore {ignored}` | « Ne pas me le proposer » (droit « commandes ») |
-//! | `POST /api/faces/{signature}/assign {person}` | corrige une vignette ; `person: null` la renvoie aux inconnus (droit « commandes ») |
-//! | `POST /api/events/{id}/faces/{rang}/assign {person}` | corrige le visage d'un événement (« C'est… », « Ce n'est pas lui ») : la signature d'où il vient change de fiche (droit « commandes ») |
+//! | `POST /api/faces/groups/{id}/assign {person}` | « C'est… » : tout le groupe passe à ce compte (administrateurs) |
+//! | `POST /api/faces/groups/{a}/merge {b}` | réunit deux groupes (administrateurs) |
+//! | `POST /api/faces/groups/{id}/ignore {ignored}` | « Ne pas me le proposer » (administrateurs) |
+//! | `POST /api/faces/{signature}/assign {person}` | corrige une vignette ; `person: null` la renvoie aux inconnus (administrateurs) |
+//! | `POST /api/events/{id}/faces/{rang}/assign {person}` | corrige le visage d'un événement (« C'est… », « Ce n'est pas lui ») : la signature d'où il vient change de fiche (administrateurs) |
 //! | `GET /api/faces/thumb/{id}` | la vignette, `image/jpeg` (même contrôle d'accès que les captures d'événement) |
-//! | `POST /api/faces/contacts {display_name, agreed, child, counts_as_house}` | ajoute un contact sans compte ; `agreed` doit être vrai (« La personne a donné son accord ») et le compte de la session l'atteste (droit « commandes ») |
-//! | `PUT /api/faces/contacts/{id} {display_name?, counts_as_house?}` | renomme, ou change la case « Compter comme gens de la maison » (droit « commandes ») |
-//! | `DELETE /api/faces/contacts/{id}` | oubli complet du contact : visage, fichiers, accord, fiche et nom des passages (droit « commandes ») |
-//! | `DELETE /api/faces/accounts/{id}` | oublie le visage d'un compte **désactivé ou disparu** (refusé pour un compte actif : il s'oublie seul) (droit « commandes ») |
+//! | `POST /api/faces/contacts {display_name, agreed, child, counts_as_house}` | ajoute un contact sans compte ; `agreed` doit être vrai (« La personne a donné son accord ») et le compte de la session l'atteste (administrateurs) |
+//! | `PUT /api/faces/contacts/{id} {display_name?, counts_as_house?}` | renomme, ou change la case « Compter comme gens de la maison » (administrateurs) |
+//! | `DELETE /api/faces/contacts/{id}` | oubli complet du contact : visage, fichiers, accord, fiche et nom des passages (administrateurs) |
+//! | `DELETE /api/faces/accounts/{id}` | oublie le visage d'un compte **désactivé ou disparu** (refusé pour un compte actif : il s'oublie seul) (administrateurs) |
 //! | `POST /api/me/faces/consent {consent}` | accepte (ou retire, ce qui efface aussi son visage) : **son** compte seulement |
 //! | `DELETE /api/me/faces` | « Oublier mon visage » : **son** compte seulement, toujours possible |
 //!
-//! Le droit demandé pour nommer et corriger est `ControlDevices`, qui couvre déjà « les événements
-//! des caméras » (il n'y a pas de droit « caméras » à part). Chacun peut toujours effacer **son**
+//! Le droit demandé pour nommer et corriger est `ManageFaces`, réservé aux administrateurs. Chacun peut
+//! toujours dire « Ce n'est pas moi » sur un événement à son nom, et effacer **son**
 //! visage, allumée ou non, avec ou sans moteur. Les identifiants sont vérifiés avant de toucher au
 //! disque. Aucune signature ne sort jamais : seulement des identifiants de vignette.
 
@@ -117,7 +117,11 @@ async fn status(
 ) -> Result<Json<FacesStatusView>, ApiErr> {
     let hub = state.hub.clone();
     let me = session.user_id;
-    let view = blocking(move || Ok(hub.detection().faces().status(Some(&me)))).await?;
+    let manages = hub.rights().can(&me, Capability::ManageFaces);
+    let mut view = blocking(move || Ok(hub.detection().faces().status(Some(&me)))).await?;
+    if !manages {
+        view.unknown_groups = 0; // les inconnus se nomment avec ce droit
+    }
     Ok(Json(view))
 }
 
@@ -129,7 +133,28 @@ async fn on_the_mac() -> ApiErr {
     ))
 }
 
-async fn groups(State(state): State<AppState>) -> Result<Json<FaceGroupsResponse>, ApiErr> {
+/// Sans le droit `ManageFaces`, il reste les noms (les passages et les événements les écrivent) et ses
+/// propres vignettes : ni inconnus, ni visage d'un autre, ni compte désactivé.
+fn only_mine(view: &mut FaceGroupsResponse, me: &str) {
+    view.groups.clear();
+    view.disabled.clear();
+    view.contacts.clear(); // leurs noms restent dans `consenting`
+    for person in view.people.iter_mut().chain(&mut view.consenting) {
+        if person.person != me {
+            person.thumbs.clear();
+            person.count = 0;
+        }
+    }
+}
+
+async fn groups(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionInfo>,
+) -> Result<Json<FaceGroupsResponse>, ApiErr> {
+    let manages = state
+        .hub
+        .rights()
+        .can(&session.user_id, Capability::ManageFaces);
     let hub = state.hub.clone();
     let auth = state.auth.clone();
     let view = blocking(move || {
@@ -161,6 +186,9 @@ async fn groups(State(state): State<AppState>) -> Result<Json<FaceGroupsResponse
                 contact: false,
             })
             .collect();
+        if !manages {
+            only_mine(&mut view, &session.user_id);
+        }
         Ok(view)
     })
     .await?;
@@ -173,7 +201,7 @@ async fn assign_group(
     Path(id): Path<String>,
     ApiJson(request): ApiJson<FaceAssignRequest>,
 ) -> Result<Response, ApiErr> {
-    require(&state, &session.user_id, Capability::ControlDevices)?;
+    require(&state, &session.user_id, Capability::ManageFaces)?;
     let group = checked_id(&id)?;
     let person = request.person.ok_or_else(|| bad("compte manquant"))?;
     active_account(&state, &person)?;
@@ -194,7 +222,7 @@ async fn merge_groups(
     Path(id): Path<String>,
     ApiJson(request): ApiJson<FaceMergeRequest>,
 ) -> Result<Response, ApiErr> {
-    require(&state, &session.user_id, Capability::ControlDevices)?;
+    require(&state, &session.user_id, Capability::ManageFaces)?;
     let (a, b) = (checked_id(&id)?, checked_id(&request.b)?);
     let hub = state.hub.clone();
     blocking(move || {
@@ -213,7 +241,7 @@ async fn ignore_group(
     Path(id): Path<String>,
     ApiJson(request): ApiJson<FaceIgnoreRequest>,
 ) -> Result<Response, ApiErr> {
-    require(&state, &session.user_id, Capability::ControlDevices)?;
+    require(&state, &session.user_id, Capability::ManageFaces)?;
     let group = checked_id(&id)?;
     let hub = state.hub.clone();
     blocking(move || {
@@ -232,7 +260,7 @@ async fn assign_signature(
     Path(signature): Path<String>,
     ApiJson(request): ApiJson<FaceAssignRequest>,
 ) -> Result<Response, ApiErr> {
-    require(&state, &session.user_id, Capability::ControlDevices)?;
+    require(&state, &session.user_id, Capability::ManageFaces)?;
     let signature = checked_id(&signature)?;
     if let Some(person) = &request.person {
         active_account(&state, person)?;
@@ -255,7 +283,24 @@ async fn assign_event_face(
     Path((id, slot)): Path<(String, usize)>,
     ApiJson(request): ApiJson<FaceAssignRequest>,
 ) -> Result<Response, ApiErr> {
-    require(&state, &session.user_id, Capability::ControlDevices)?;
+    // « Ce n'est pas moi » reste permis à chacun : retirer son propre nom, sans en mettre un autre.
+    let manages = state
+        .hub
+        .rights()
+        .can(&session.user_id, Capability::ManageFaces);
+    let not_me = !manages
+        && request.person.is_none()
+        && wire::is_event_id(&id)
+        && state
+            .hub
+            .detection()
+            .store()
+            .get(&id)
+            .and_then(|e| e.faces.get(slot).and_then(|f| f.person.clone()))
+            .is_some_and(|p| p == session.user_id);
+    if !manages && !not_me {
+        require(&state, &session.user_id, Capability::ManageFaces)?;
+    }
     if !wire::is_event_id(&id) {
         return Err(bad("identifiant d'événement invalide").into());
     }
@@ -264,18 +309,46 @@ async fn assign_event_face(
     }
     let hub = state.hub.clone();
     blocking(move || {
-        hub.detection()
-            .faces()
-            .correct_event_face(&hub, &id, slot, request.person.as_deref())
-            .map_err(failed)
+        let faces = hub.detection().faces();
+        if not_me {
+            faces.not_me(&hub, &id, slot, &session.user_id)
+        } else {
+            faces.correct_event_face(&hub, &id, slot, request.person.as_deref())
+        }
+        .map_err(failed)
     })
     .await?;
     Ok(accepted())
 }
 
-async fn thumb(State(state): State<AppState>, Path(id): Path<String>) -> Result<Response, ApiErr> {
+async fn thumb(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionInfo>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiErr> {
     let id = checked_id(&id)?;
     let hub = state.hub.clone();
+    // Sans le droit : seulement ses propres vignettes. Le refus est le même que la vignette existe ou non.
+    if !state
+        .hub
+        .rights()
+        .can(&session.user_id, Capability::ManageFaces)
+    {
+        let (hub, id, me) = (hub.clone(), id.clone(), session.user_id.clone());
+        let mine = blocking(move || {
+            // Un nom vide suffit : sans nom, le compte passerait pour désactivé.
+            let view = hub.detection().faces().groups(&|_| Some(String::new()));
+            Ok(view
+                .people
+                .iter()
+                .chain(&view.consenting)
+                .any(|p| p.person == me && p.thumbs.contains(&id)))
+        })
+        .await?;
+        if !mine {
+            require(&state, &session.user_id, Capability::ManageFaces)?;
+        }
+    }
     let jpeg = blocking(move || Ok(hub.detection().faces().thumb(&id))).await?;
     let Some(jpeg) = jpeg else {
         return Err(ApiErr(ApiError::with_detail(
@@ -319,7 +392,7 @@ async fn forget_account(
     Extension(session): Extension<SessionInfo>,
     Path(id): Path<String>,
 ) -> Result<Response, ApiErr> {
-    require(&state, &session.user_id, Capability::ControlDevices)?;
+    require(&state, &session.user_id, Capability::ManageFaces)?;
     if !valid_account(&id) || is_contact_id(&id) {
         return Err(bad("compte invalide").into());
     }
@@ -344,7 +417,7 @@ async fn add_contact(
     Extension(session): Extension<SessionInfo>,
     ApiJson(request): ApiJson<FaceContactRequest>,
 ) -> Result<(StatusCode, Json<FaceContactView>), ApiErr> {
-    require(&state, &session.user_id, Capability::ControlDevices)?;
+    require(&state, &session.user_id, Capability::ManageFaces)?;
     if !request.agreed {
         return Err(bad("l'accord de la personne est requis").into());
     }
@@ -377,7 +450,7 @@ async fn update_contact(
     Path(id): Path<String>,
     ApiJson(request): ApiJson<FaceContactUpdate>,
 ) -> Result<Json<FaceContactView>, ApiErr> {
-    require(&state, &session.user_id, Capability::ControlDevices)?;
+    require(&state, &session.user_id, Capability::ManageFaces)?;
     let id = checked_contact(&id)?;
     let (hub, st) = (state.hub.clone(), state.clone());
     let view = blocking(move || {
@@ -404,7 +477,7 @@ async fn forget_contact(
     Extension(session): Extension<SessionInfo>,
     Path(id): Path<String>,
 ) -> Result<Response, ApiErr> {
-    require(&state, &session.user_id, Capability::ControlDevices)?;
+    require(&state, &session.user_id, Capability::ManageFaces)?;
     let id = checked_contact(&id)?;
     let hub = state.hub.clone();
     blocking(move || {

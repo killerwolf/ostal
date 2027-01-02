@@ -45,6 +45,7 @@ const state = {
   mode: DEFAULT_MODE, // le mode global de la maison, tenu par le serveur
   hasMode: false, // le serveur a annoncé un mode : sinon la pastille reste cachée
   serverVersion: "", // « 2.1.0-rc.10 », annoncée par le serveur (hello) : pied de Réglages
+  admin: true, // GET /api/me : ce compte est administrateur ; sinon un membre, à qui l'app ne propose pas ce que le serveur refuserait
   connection: "connecting", // « connecting », « connected » ou « lost » (voir api.connectEvents)
   loaded: false,
   updatedAt: null, // l'heure du dernier état ou événement reçu (« À jour à 18:42 »)
@@ -1912,7 +1913,7 @@ function openEvent(ev) {
       del.textContent = error?.detail ? `Suppression impossible : ${reasonOf(error)}` : "Suppression impossible";
     }
   });
-  body.appendChild(del);
+  if (state.admin) body.appendChild(del);
   showSheet();
 }
 
@@ -2547,7 +2548,10 @@ function renderSettingsRoot() {
   const stack = make("div", "stack");
   const foot = make("p", "sheet-foot", "Agents IA et journal : dans Ostal Server, sur le Mac. Plan : à dessiner dans l'app de bureau.");
   foot.appendChild(make("span", "server-version"));
-  stack.append(first, second, foot);
+  const member = make("p", "sheet-foot", "Vous êtes membre de la maison : les réglages communs sont réservés aux administrateurs.");
+  member.id = "member-note";
+  member.hidden = true;
+  stack.append(first, second, member, foot);
   body.replaceChildren(stack);
   refreshSettingsRoot();
 }
@@ -2568,7 +2572,8 @@ function refreshSettingsRoot() {
   set("phone", presence.phoneValue(state.phones));
   set("widgets", widgetsValue(state.tokens));
   set("extensions", ext.activeValue(extUi.list));
-  rows.faces.hidden = facesUi.loaded && !facesUi.status; // un serveur sans visages : rien à montrer
+  $("#member-note").hidden = state.admin;
+  rows.faces.hidden = !state.admin || (facesUi.loaded && !facesUi.status); // les membres gèrent leur visage dans Compte ; un serveur sans visages : rien à montrer
   set("faces", faces.statusValue(facesUi.status));
   rows.account.querySelector(".row-text").textContent = api.account() || "Compte";
   set("account", countValue(connUi.list));
@@ -2808,8 +2813,9 @@ function drawPush() {
       return;
     }
     pushAction(() => api.request("PUT", "/api/push", { enabled: on }));
-  }, { disabled: pushUi.busy }));
+  }, { disabled: pushUi.busy || !state.admin }));
   house.appendChild(houseList);
+  if (!state.admin) note(house, "Seul un administrateur de la maison peut changer ce réglage.");
   note(house, st.enabled ? "Coupe ou rallume les notifications de tout le monde." : "Coupées : rien n'est envoyé, à aucun appareil.");
   stack.appendChild(house);
 
@@ -2943,13 +2949,16 @@ let facesTimer = null;
 /** Relit l'état et les groupes ; un serveur sans visages (404) cache la rangée. */
 async function loadFaces({ quiet = false } = {}) {
   if (!api.hasToken()) return;
+  const session = api.sessionNumber();
   try {
     const [status, groups] = await Promise.all([faces.loadStatus(), faces.loadGroups()]);
+    if (session !== api.sessionNumber()) return; // la réponse d'un compte ne sert pas au suivant
     facesUi.status = status;
     facesUi.groups = groups;
     faceNames = faces.namesFrom(groups);
     facesUi.error = "";
   } catch (error) {
+    if (session !== api.sessionNumber()) return;
     facesUi.error = reasonOf(error, "Visages indisponibles pour l'instant.");
   }
   facesUi.loaded = true;
@@ -3393,8 +3402,9 @@ function renderEventFaces() {
       b.addEventListener("click", onClick);
       row.appendChild(b);
     };
-    if (labels.not) act(labels.not, () => correctEventFace(ev, slot, null));
-    act(labels.pick, () => { eventSheet.menu = eventSheet.menu === slot ? null : slot; renderEventFaces(); }, "accent");
+    // Un membre ne retire que son propre nom.
+    if (labels.not && (state.admin || face.person === facesUi.status?.me)) act(labels.not, () => correctEventFace(ev, slot, null));
+    if (state.admin) act(labels.pick, () => { eventSheet.menu = eventSheet.menu === slot ? null : slot; renderEventFaces(); }, "accent");
     list.appendChild(row);
     if (eventSheet.menu === slot) list.appendChild(accountMenu((person) => correctEventFace(ev, slot, person)));
   });
@@ -4099,6 +4109,11 @@ function showLogin(message, info = false) {
   state.lostAt = null;
   state.startedAt = null;
   state.tokens = null;
+  state.admin = true;
+  clearTimeout(facesTimer);
+  Object.assign(facesUi, { open: false, status: null, groups: null, loaded: false, error: "", busy: false, menu: null, adding: false, form: null });
+  faceNames = {};
+  faceThumbs.clear();
   orders.clear();
   stopPresence();
   stopRequests();
@@ -4123,7 +4138,7 @@ function start() {
   coldTimer = setTimeout(() => scheduleRender(false), api.COLD_START_MS + 50); // 3 s sans premier état : « Plus de connexion à la maison »
   selectTab(tab);
   events = api.connectEvents({
-    onHello: (hello) => { state.serverVersion = typeof hello.server_version === "string" ? hello.server_version : ""; refreshSettingsRoot(); },
+    onHello: (hello) => { state.serverVersion = typeof hello.server_version === "string" ? hello.server_version : ""; refreshSettingsRoot(); loadRights(); },
     onSnapshot: applySnapshot,
     onEvent: applyEvent,
     onStatus: (s) => {
@@ -4143,6 +4158,22 @@ function start() {
   if (isPlanHash(location.hash)) openPlanFromHash();
   else if (location.hash) openFromUrl(location.href);
   syncPush();
+}
+
+/** Les droits de ce compte, relus à chaque liaison (le serveur la coupe quand le rôle change) et après un refus. */
+let rightsAsked = null; // la session dont les droits sont en train d'être lus
+async function loadRights() {
+  const session = api.sessionNumber();
+  if (rightsAsked === session || !api.hasToken()) return;
+  rightsAsked = session;
+  const admin = await api.loadAdmin(state.admin);
+  if (rightsAsked === session) rightsAsked = null;
+  if (session !== api.sessionNumber() || admin === state.admin) return;
+  state.admin = admin;
+  if (!admin && facesUi.open) goPage("root");
+  if (pushUi.open) renderPush();
+  if (eventSheet) renderEventFaces();
+  refreshSettingsRoot();
 }
 
 /** Les accès (raccourcis et widget) : la valeur de la rangée « Raccourcis et widget » de Réglages. Un
@@ -4192,6 +4223,7 @@ $("#login-form").addEventListener("submit", async (event) => {
   }
 });
 
+api.onForbidden(() => loadRights());
 api.onUnauthorized(() => showLogin("Session expirée : reconnectez-vous.", true));
 
 $("#tabs").addEventListener("click", (event) => {
