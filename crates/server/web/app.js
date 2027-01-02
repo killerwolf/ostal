@@ -308,9 +308,13 @@ let presenceTimer = null;
  *  on ne montre rien, sans erreur. */
 async function loadPresence() {
   if (!api.hasToken()) return;
+  const session = api.sessionNumber();
   try {
-    state.presence = await api.request("GET", "/api/presence/people");
+    const view = await api.request("GET", "/api/presence/people");
+    if (session !== api.sessionNumber()) return;
+    state.presence = view;
   } catch (error) {
+    if (session !== api.sessionNumber()) return;
     if (presence.isMissingRoute(error)) state.presence = null;
     // Autre échec (réseau coupé) : on garde ce qu'on savait.
   }
@@ -333,9 +337,13 @@ async function loadEnergy(force = false) {
   if (!api.hasToken()) return;
   if (!force && Date.now() - energyAt < 10 * 60_000) return;
   energyAt = Date.now();
+  const session = api.sessionNumber();
   try {
-    state.energy = await api.request("GET", "/api/energy");
+    const view = await api.request("GET", "/api/energy");
+    if (session !== api.sessionNumber()) return;
+    state.energy = view;
   } catch (error) {
+    if (session !== api.sessionNumber()) return;
     if (en.isMissingRoute(error)) state.energy = null;
     else energyAt = 0; // réseau coupé : on réessaie au prochain tour, en gardant ce qu'on savait
   }
@@ -346,9 +354,13 @@ async function loadEnergy(force = false) {
 /** La météo extérieure (GET /api/weather), pour l'étiquette du plan : en même temps que la présence. */
 async function loadWeather() {
   if (!api.hasToken()) return;
+  const session = api.sessionNumber();
   try {
-    state.weather = await api.request("GET", "/api/weather");
+    const view = await api.request("GET", "/api/weather");
+    if (session !== api.sessionNumber()) return;
+    state.weather = view;
   } catch (error) {
+    if (session !== api.sessionNumber()) return;
     if (ext.isMissingRoute(error)) state.weather = null;
     // Autre échec (réseau coupé) : on garde ce qu'on savait.
   }
@@ -464,14 +476,17 @@ function patchRequests() {
 async function decideRequest(id, verb) {
   guardRequests(); // la carte a pu bouger sans nouveau rendu : sa place est revue au moment du toucher
   if (requestUi.busy.has(id) || requestUi.guard.held()) return;
+  const session = api.sessionNumber();
   requestUi.guard.hold();
   requestUi.busy.add(id);
   requestUi.error.delete(id);
   scheduleRender(false);
   try {
     await api.request("POST", `/api/agent-requests/${id}/${verb}`);
+    if (session !== api.sessionNumber()) return;
     state.requests = state.requests.filter((c) => c.id !== id);
   } catch (error) {
+    if (session !== api.sessionNumber()) return;
     // La demande n'est plus à valider : sa carte part, le message reste (notification brève).
     if (error?.status === 404 || error?.status === 400) {
       state.requests = state.requests.filter((c) => c.id !== id);
@@ -493,9 +508,13 @@ async function loadRequests() {
     requestUi.timer = setTimeout(loadRequests, agents.refreshDelay(state.requests));
     return;
   }
+  const session = api.sessionNumber();
   try {
-    state.requests = agents.requestCards(await api.request("GET", "/api/agent-requests"));
+    const view = await api.request("GET", "/api/agent-requests");
+    if (session !== api.sessionNumber()) return;
+    state.requests = agents.requestCards(view);
   } catch (error) {
+    if (session !== api.sessionNumber()) return;
     if (agents.isMissingRoute(error)) state.requests = [];
     // Autre échec (réseau coupé) : on garde ce qu'on savait.
   }
@@ -542,10 +561,14 @@ function stopRequests() {
 const pick = { open: false, first: false, choice: "", phones: null, busy: false, error: "", asked: false };
 
 async function loadPhones(refresh = false) {
+  const session = api.sessionNumber();
   try {
-    state.phones = await api.request(refresh ? "POST" : "GET", refresh ? "/api/wifi/refresh" : "/api/wifi/phones", undefined, { timeout: 60_000 });
+    const view = await api.request(refresh ? "POST" : "GET", refresh ? "/api/wifi/refresh" : "/api/wifi/phones", undefined, { timeout: 60_000 });
+    if (session !== api.sessionNumber()) return null;
+    state.phones = view;
     pick.error = "";
   } catch (error) {
+    if (session !== api.sessionNumber()) return null;
     if (presence.isMissingRoute(error)) state.phones = null;
     else if (refresh) pick.error = "La liste n'a pas pu être actualisée.";
   }
@@ -654,14 +677,18 @@ async function confirmPhonePick() {
   pick.busy = true;
   pick.error = "";
   renderPhonePick();
+  const session = api.sessionNumber();
   try {
-    state.phones = await api.request("PUT", "/api/wifi/phone", { phone: name });
+    const view = await api.request("PUT", "/api/wifi/phone", { phone: name });
+    if (session !== api.sessionNumber()) return;
+    state.phones = view;
     presence.clearLater();
     pick.busy = false;
     closePhonePick();
     scheduleRender(true);
     loadPresence();
   } catch (error) {
+    if (session !== api.sessionNumber()) return;
     pick.busy = false;
     pick.error = presence.chooseError(error);
     await loadPhones();
@@ -2661,30 +2688,40 @@ async function loadRegistration() {
 
 /** Au démarrage : l'abonnement de cet appareil, s'il a été renouvelé, repart au serveur. */
 async function syncPush() {
+  const session = api.sessionNumber();
   try {
     const permission = "Notification" in window ? Notification.permission : "default";
     const view = await push.syncOnStart(permission, async () => {
       if (!push.pushSupport(pushEnv()).ok) return null;
-      pushUi.status = await api.request("GET", "/api/push");
+      const status = await api.request("GET", "/api/push");
+      if (session !== api.sessionNumber()) return null;
+      pushUi.status = status;
       return (await loadRegistration()) ? pushDeps() : null;
     });
-    if (view) pushUi.mine = view;
+    if (view && session === api.sessionNumber()) pushUi.mine = view;
   } catch { /* serveur ancien ou injoignable : réessayé au prochain démarrage */ }
 }
 
 /** La clé du serveur et l'abonnement de cet appareil, chargés avant tout toucher sur « Autoriser » (la
  *  demande de permission doit être la première attente de ce toucher, exigence de Safari). */
 async function loadPushState() {
+  const session = api.sessionNumber();
   try {
-    pushUi.status = await api.request("GET", "/api/push");
+    let status = await api.request("GET", "/api/push");
+    if (session !== api.sessionNumber()) return;
+    pushUi.status = status;
     const support = push.pushSupport(pushEnv());
     if (support.ok) await loadRegistration();
-    pushUi.mine = support.ok && pushUi.registration && Notification.permission === "granted"
+    const mine = support.ok && pushUi.registration && Notification.permission === "granted"
       ? await push.currentSubscription(pushDeps()).catch(() => null)
       : null;
-    if (pushUi.mine) pushUi.status = await api.request("GET", "/api/push");
+    if (mine) status = await api.request("GET", "/api/push");
+    if (session !== api.sessionNumber()) return;
+    pushUi.mine = mine;
+    pushUi.status = status;
     pushUi.error = "";
   } catch (error) {
+    if (session !== api.sessionNumber()) return;
     pushUi.error = error?.status === 404 ? "Ce serveur ne gère pas encore les notifications : mettez-le à jour." : reasonOf(error, "Réglages indisponibles pour l'instant.");
   }
   if (pushUi.open) renderPush();
@@ -2697,10 +2734,14 @@ async function pushAction(work) {
   pushUi.error = "";
   pushUi.message = "";
   renderPush();
+  const session = api.sessionNumber();
   try {
     await work();
-    pushUi.status = await api.request("GET", "/api/push");
+    const status = await api.request("GET", "/api/push");
+    if (session !== api.sessionNumber()) return;
+    pushUi.status = status;
   } catch (error) {
+    if (session !== api.sessionNumber()) return;
     pushUi.error = error?.status === 0 ? reasonOf(error) : (error?.detail || error?.message || "Échec, réessayez.");
   } finally {
     pushUi.busy = false;
@@ -2857,10 +2898,14 @@ function drawPush() {
 const connUi = { open: false, list: null, error: "", busy: false };
 
 async function loadConnections() {
+  const session = api.sessionNumber();
   try {
-    connUi.list = (await api.request("GET", "/api/me/installations")).connections;
+    const view = await api.request("GET", "/api/me/installations");
+    if (session !== api.sessionNumber()) return;
+    connUi.list = view.connections;
     connUi.error = "";
   } catch (error) {
+    if (session !== api.sessionNumber()) return;
     connUi.error = error?.status === 404
       ? "Ce serveur ne gère pas encore les connexions : mettez-le à jour."
       : reasonOf(error, "Liste indisponible pour l'instant.");
@@ -3472,10 +3517,14 @@ function faceAccountGroup() {
 const extUi = { open: false, list: null, error: "", page: null };
 
 async function loadExtensions() {
+  const session = api.sessionNumber();
   try {
-    extUi.list = (await api.request("GET", "/api/extensions")).extensions;
+    const view = await api.request("GET", "/api/extensions");
+    if (session !== api.sessionNumber()) return;
+    extUi.list = view.extensions;
     extUi.error = "";
   } catch (error) {
+    if (session !== api.sessionNumber()) return;
     extUi.error = ext.errorText(error);
   }
   if (extUi.open) renderExtensions();
@@ -3555,11 +3604,15 @@ function renderExtensions() {
 const widgetsUi = { open: false, tokens: null, links: null, busy: "", message: "", error: "", copied: false };
 
 async function refreshTokens() {
+  const session = api.sessionNumber();
   try {
-    widgetsUi.tokens = await api.request("GET", "/api/tokens");
+    const view = await api.request("GET", "/api/tokens");
+    if (session !== api.sessionNumber()) return;
+    widgetsUi.tokens = view;
     state.tokens = widgetsUi.tokens; // la valeur de « Raccourcis et widget » suit les accès
     api.rememberPublicOrigin(widgetsUi.tokens?.public_origin);
   } catch (error) {
+    if (session !== api.sessionNumber()) return;
     widgetsUi.tokens = null;
     if (widgetsUi.open && error?.status !== 401) widgetsUi.error = error?.message || "État des accès indisponible.";
   }
@@ -3592,14 +3645,18 @@ async function installShortcuts() {
     action: "Continuer",
     plain: true,
   })) return;
+  const session = api.sessionNumber();
   widgetsUi.busy = "shortcuts";
   widgetsUi.error = "";
   widgetsUi.message = "Signature des raccourcis sur le Mac…";
   renderWidgets();
   try {
-    widgetsUi.links = await prepareShortcuts(api.request, location.origin);
+    const links = await prepareShortcuts(api.request, location.origin);
+    if (session !== api.sessionNumber()) return; // ces liens portent un accès de la personne
+    widgetsUi.links = links;
     widgetsUi.message = "";
   } catch (error) {
+    if (session !== api.sessionNumber()) return;
     widgetsUi.message = "";
     widgetsUi.error = error?.message || "Raccourcis indisponibles.";
   }
@@ -3609,6 +3666,7 @@ async function installShortcuts() {
 
 async function installWidget() {
   // Safari : la copie doit partir pendant le geste, avant toute attente (rien d'`await` avant cette ligne).
+  const session = api.sessionNumber();
   widgetsUi.busy = "widget";
   widgetsUi.error = "";
   widgetsUi.message = "";
@@ -3617,6 +3675,7 @@ async function installWidget() {
   let manual = "";
   try {
     const { result, text } = await copyLater(pending, clipboardDeps());
+    if (session !== api.sessionNumber()) return;
     widgetsUi.copied = true;
     if (result === "copied") widgetsUi.message = "Widget copié : collez-le dans Scriptable.";
     else {
@@ -3624,6 +3683,7 @@ async function installWidget() {
       manual = text;
     }
   } catch (error) {
+    if (session !== api.sessionNumber()) return;
     widgetsUi.error = error?.message || "Widget indisponible.";
   }
   widgetsUi.busy = "";
@@ -3639,13 +3699,16 @@ async function revokeToken(token) {
     ? { title: "Retirer l'accès des raccourcis ?", text: "Les raccourcis et les automatismes de ce téléphone qui l'utilisent ne marcheront plus.", action: "Retirer l'accès" }
     : { title: "Retirer l'accès du widget ?", text: "Le widget cessera de marcher jusqu'à ce qu'il soit réinstallé.", action: "Retirer l'accès" });
   if (!ok) return;
+  const session = api.sessionNumber();
   try {
     await api.request("DELETE", `/api/tokens/${encodeURIComponent(token.id)}`);
+    if (session !== api.sessionNumber()) return;
     if (shortcuts) widgetsUi.links = null;
     else widgetsUi.copied = false;
     widgetsUi.error = "";
     widgetsUi.message = shortcuts ? "Accès des raccourcis retiré." : "Accès du widget retiré.";
   } catch (error) {
+    if (session !== api.sessionNumber()) return;
     widgetsUi.error = error?.message || "Retrait impossible.";
   }
   await refreshTokens();
@@ -4109,6 +4172,8 @@ function showLogin(message, info = false) {
   state.lostAt = null;
   state.startedAt = null;
   state.tokens = null;
+  state.rules = null; // les adresses des webhooks qu'un administrateur a reçues ne restent pas pour le compte suivant
+  state.ruleRuns = [];
   state.admin = true;
   clearTimeout(facesTimer);
   Object.assign(facesUi, { open: false, status: null, groups: null, loaded: false, error: "", busy: false, menu: null, adding: false, form: null });
@@ -4117,11 +4182,10 @@ function showLogin(message, info = false) {
   orders.clear();
   stopPresence();
   stopRequests();
-  pick.asked = false;
-  pushUi.mine = null;
-  pushUi.status = null;
-  connUi.list = null;
-  extUi.list = null;
+  Object.assign(pick, { asked: false, busy: false, phones: null, choice: "", error: "" });
+  Object.assign(pushUi, { mine: null, status: null, message: "", error: "" });
+  Object.assign(connUi, { list: null, error: "" });
+  Object.assign(extUi, { list: null, error: "", page: null });
   Object.assign(widgetsUi, { tokens: null, links: null, busy: "", message: "", error: "", copied: false });
   modeChip._key = null;
   historyCache.clear();
@@ -4179,10 +4243,16 @@ async function loadRights() {
 /** Les accès (raccourcis et widget) : la valeur de la rangée « Raccourcis et widget » de Réglages. Un
  *  serveur plus ancien ou injoignable : pas de valeur. */
 async function loadTokens() {
+  const session = api.sessionNumber();
   try {
-    state.tokens = await api.request("GET", "/api/tokens");
+    const view = await api.request("GET", "/api/tokens");
+    if (session !== api.sessionNumber()) return;
+    state.tokens = view;
     api.rememberPublicOrigin(state.tokens?.public_origin);
-  } catch { state.tokens = null; }
+  } catch {
+    if (session !== api.sessionNumber()) return;
+    state.tokens = null;
+  }
   scheduleRender(false);
 }
 

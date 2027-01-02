@@ -22,6 +22,7 @@ Les téléchargements de chaque version sont sur la
 
 - **Un volet ou une lampe qu'une règle n'a pas pu commander est bien réessayé, même si vous demandez la même chose entre-temps** ([doc](docs/automatisations.md)) : avant, votre ordre annulait le second essai de la règle, même quand il échouait lui aussi, et le volet restait ouvert. Demander le contraire l'annule toujours. Si le service Somfy reste en panne, le second essai peut encore échouer.
 - **Un blocage rare du serveur est évité** quand il cherche le nom d'un contact.
+- **App web : changer de compte sur le même appareil ne laisse plus rien du compte précédent.** Une réponse arrivée en retard est ignorée, et les automatismes sont oubliés à la déconnexion.
 
 ## [2.2.0] - 2026-12-24
 
