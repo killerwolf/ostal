@@ -266,7 +266,7 @@ pub fn compute_stats<'a>(samples: impl IntoIterator<Item = &'a Sample>) -> Optio
         min = min.min(s.value);
         max = max.max(s.value);
     }
-    (count > 0).then(|| Stats {
+    (count > 0).then_some(Stats {
         min,
         max,
         mean: sum / count as f64,

@@ -530,11 +530,15 @@ impl Hub {
     /// Le nom d'affichage d'un compte actif, ou d'un contact sans compte (« Quelqu'un » s'il est
     /// inconnu ou effacé).
     pub fn account_name(&self, id: &str) -> String {
-        self.account_names
+        // Le verrou des noms est rendu avant de chercher un contact : la reconnaissance prend les deux
+        // dans l'autre ordre.
+        let account = self
+            .account_names
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
-            .and_then(|f| f(id))
+            .and_then(|f| f(id));
+        account
             .or_else(|| self.detection().faces().contact_name(id))
             .unwrap_or_else(|| "Quelqu'un".to_string())
     }
