@@ -422,7 +422,7 @@ mod tests {
         assert!(!state.exists());
     }
 
-    /// Un ordre donné à la main à un volet Somfy annule le second essai d'une règle ; l'ordre d'une
+    /// Un ordre donné à la main à un volet Somfy est dit aux règles, avec son sens ; l'ordre d'une
     /// règle, premier ou second essai, n'annule rien et n'écrit à personne.
     #[test]
     fn an_order_by_hand_to_a_somfy_shutter_is_told_to_the_rules() {
@@ -444,7 +444,7 @@ mod tests {
         let id = hub.extensions().somfy().exposed()[0].id;
         let mut by_hand = || {
             std::iter::from_fn(|| commands.try_recv().ok())
-                .filter(|c| matches!(c, Command::ExtensionOrder(n) if *n == id))
+                .filter(|c| matches!(c, Command::ExtensionOrder(n, CoverCommand::Open) if *n == id))
                 .count()
         };
         assert_eq!(by_hand(), 0);
@@ -516,7 +516,7 @@ mod tests {
         hub.set_cover(ids[0], protocol::automation::CoverCommand::Open)
             .unwrap();
         let ordered = heard(|c| match c {
-            Command::ExtensionOrder(id) => Some(*id),
+            Command::ExtensionOrder(id, _) => Some(*id),
             _ => None,
         });
         assert_eq!(ordered, ids[..1]);

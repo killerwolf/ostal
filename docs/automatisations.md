@@ -160,7 +160,10 @@ service, chez tout le monde, et l'app dit que l'enregistrement a échoué. Il en
   répond tout de suite, sans second essai.
 - **Le second essai ne défait rien.** Il est abandonné si la règle n'est plus voulue, si un ordre **plus
   récent** a été donné à l'appareil (dans l'app ou par une autre règle : le dernier ordre demandé gagne),
-  ou, pour « Quand le mode devient X », si la maison n'est plus en X. À son retour, l'appareil dit
+  même si cet ordre a échoué. Une personne qui demande **la même chose** que la règle n'annule rien : si
+  son ordre échoue aussi, la règle réessaie quand même. Pour un volet Somfy dont le service reste en
+  panne, ce second essai peut être refusé sans être envoyé : la notification le dit. Il est aussi abandonné,
+  pour « Quand le mode devient X », si la maison n'est plus en X. À son retour, l'appareil dit
   d'abord son état (30 secondes au plus) : le même qu'avant la panne, l'ordre part ; déjà celui voulu, il
   n'y a rien à faire ; un autre, quelqu'un y a touché (au mur, par exemple) et l'ordre est abandonné. Une
   prise ou une lampe qui ne dit rien est commandée. Un **volet**, lui, n'est renvoyé que si sa position
@@ -169,8 +172,8 @@ service, chez tout le monde, et l'app dit que l'enregistrement a échoué. Il en
   journal en donne la cause et une notification « Mode non changé » part.
 - **Volets Somfy (extension)** : la règle attend la réponse de Somfy (une minute au plus) avant de
   se dire réussie. Si Somfy ne répond pas, l'ordre est réessayé **une fois**, environ une minute plus
-  tard, et seulement si la règle est toujours voulue et si aucun ordre plus récent n'a été donné à ce
-  volet (Ostal ne voit pas la télécommande Somfy) ; en cas d'échec, le
+  tard, et seulement si la règle est toujours voulue et si aucun autre ordre n'a été donné depuis à ce
+  volet (la même demande faite par une personne ne compte pas ; Ostal ne voit pas la télécommande Somfy) ; en cas d'échec, le
   journal de la règle le dit et une notification « Volet non commandé » part. Un mot de passe refusé
   n'est jamais réessayé. Un ordre plus récent pour le même volet remplace celui qui attend : la règle
   dont l'ordre est remplacé le dit (« abandonné »).

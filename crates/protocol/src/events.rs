@@ -74,8 +74,9 @@ pub enum Command {
     /// Somfy) : le backend ne le connaît pas, le moteur d'automatisations en a besoin pour son nom et
     /// pour « injoignable ».
     ExtensionDevice(Box<Event>),
-    /// Quelqu'un vient de commander ce volet d'extension : l'ordre raté d'une règle n'est plus à refaire.
-    ExtensionOrder(u64),
+    /// Quelqu'un vient de commander ce volet d'extension : l'ordre raté d'une règle n'est plus à refaire,
+    /// sauf si la personne demande la même chose.
+    ExtensionOrder(u64, CoverCommand),
     /// Nom et icône choisis par l'utilisateur ; `None` = revenir à l'automatique.
     Customize {
         node_id: u64,

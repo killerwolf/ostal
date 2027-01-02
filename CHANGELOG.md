@@ -8,6 +8,12 @@ respecte le [versionnage sémantique](https://semver.org/lang/fr/).
 Les téléchargements de chaque version sont sur la
 [page des versions](https://github.com/killerwolf/ostal/releases).
 
+## [Unreleased]
+
+### Corrections
+
+- **Un volet ou une lampe qu'une règle n'a pas pu commander est bien réessayé, même si vous demandez la même chose entre-temps** ([doc](docs/automatisations.md)) : avant, votre ordre annulait le second essai de la règle, même quand il échouait lui aussi, et le volet restait ouvert. Demander le contraire l'annule toujours. Si le service Somfy reste en panne, le second essai peut encore échouer.
+
 ## [2.2.0] - 2026-12-24
 
 Une version de fiabilité : elle corrige un audit complet d'Ostal 2.1.0. Rien à refaire dans vos réglages ; vos appareils restent appairés.
